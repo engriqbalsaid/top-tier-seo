@@ -94,7 +94,8 @@ build step. It reads its settings from an **env file**, because cron jobs do not
    | `report_daily` | `0 17 * * *` | 21:00 daily |
    | `report_weekly` | `0 4 * * 1` | Mon 08:00 |
 
-   Implemented so far: `gsc_sync`, `ga4_sync` and `index_inspection` (phase 2, set up with `docs/GOOGLE.md`).
+   Implemented so far: `gsc_sync`, `ga4_sync` and `index_inspection` (phase 2, set up with `docs/GOOGLE.md`);
+   `moz_weekly` and `rank_tracking` (phase 3, set up with `docs/MOZ.md`).
    A job only does work when it is **enabled** in Settings → Scheduled jobs and has been implemented (phases 2–7).
    Until then a run is recorded as `skipped` or exits immediately. The cron jobs can therefore be created now or
    phase by phase.

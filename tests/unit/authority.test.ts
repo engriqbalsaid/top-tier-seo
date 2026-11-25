@@ -1,0 +1,205 @@
+import { describe, expect, it } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { bareDomain, keywordMetrics, linkingDomains, MOZ_ENDPOINT, MozApiError, MozShapeError, pick, siteMetrics } from "@/lib/moz/client";
+import { positionOf, serperSearch } from "@/lib/serp/serper";
+import { mozWeekly } from "@/lib/runner/jobs/moz-weekly";
+import { rankTracking } from "@/lib/runner/jobs/rank-tracking";
+import type { TaskContext } from "@/lib/runner/tasks";
+
+const SITE = "https://www.toptiertechservices.com/";
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+type Rpc = { method: string; params: { data: Record<string, unknown> } };
+
+/** Fake Moz endpoint: answers by JSON-RPC method and records every request. */
+function fakeMoz(handlers: Record<string, (data: Record<string, unknown>) => unknown>) {
+  const requests: { headers: Headers; body: Rpc }[] = [];
+  const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    expect(String(url)).toBe(MOZ_ENDPOINT);
+    const body = JSON.parse(String(init!.body)) as Rpc;
+    requests.push({ headers: new Headers(init!.headers), body });
+    const h = handlers[body.method];
+    if (!h) return json({ jsonrpc: "2.0", error: { code: -32601, message: "Method not found" } });
+    return json({ jsonrpc: "2.0", id: 1, result: h(body.params.data) });
+  }) as typeof fetch;
+  return { fetchImpl, requests };
+}
+
+describe("Moz client", () => {
+  it("sends JSON-RPC with the token header and reads site metrics", async () => {
+    const { fetchImpl, requests } = fakeMoz({
+      "data.site.metrics.fetch": () => ({ site_metrics: { domain_authority: 21, page_authority: 30, spam_score: 2, root_domains_to_root_domain: 57, external_pages_to_root_domain: 900 } }),
+    });
+    let rows = 0;
+    const m = await siteMetrics({ token: "secret-token", fetchImpl, onRows: (n) => { rows += n; } }, "toptiertechservices.com");
+    expect(m).toMatchObject({ domain_authority: 21, spam_score: 2, linking_root_domains: 57, external_links: 900 });
+    expect(rows).toBe(1);
+    expect(requests[0].headers.get("x-moz-token")).toBe("secret-token");
+    expect(requests[0].body).toMatchObject({ jsonrpc: "2.0", method: "data.site.metrics.fetch", params: { data: { site_query: { query: "toptiertechservices.com", scope: "domain" } } } });
+  });
+
+  it("explains an unexpected response shape by listing the fields Moz returned", async () => {
+    const { fetchImpl } = fakeMoz({ "data.site.metrics.fetch": () => ({ something_else: { a: 1 } }) });
+    await expect(siteMetrics({ token: "t", fetchImpl }, "x.com")).rejects.toThrow(MozShapeError);
+    await expect(siteMetrics({ token: "t", fetchImpl }, "x.com")).rejects.toThrow(/something_else/);
+  });
+
+  it("surfaces Moz errors with their message and code", async () => {
+    const fetchImpl = (async () => json({ jsonrpc: "2.0", error: { code: 401, message: "Invalid token" } })) as unknown as typeof fetch;
+    await expect(siteMetrics({ token: "bad", fetchImpl }, "x.com")).rejects.toThrow(MozApiError);
+    await expect(siteMetrics({ token: "bad", fetchImpl }, "x.com")).rejects.toThrow(/Invalid token \(code 401\)/);
+  });
+
+  it("pages through linking domains and says whether the list is complete", async () => {
+    const all = Array.from({ length: 120 }, (_, i) => ({ root_domain: `site${i}.ae`, domain_authority: 100 - i, spam_score: 1 }));
+    const { fetchImpl, requests } = fakeMoz({
+      "data.site.linking-domain.list": (d) => {
+        const start = d.next_token ? Number(d.next_token) : 0;
+        const page = all.slice(start, start + Number(d.limit));
+        return { linking_domains: page, next_token: start + page.length < all.length ? String(start + page.length) : null };
+      },
+    });
+    const full = await linkingDomains({ token: "t", fetchImpl }, "toptiertechservices.com", 1000);
+    expect(full.items.length).toBe(120);
+    expect(full.complete).toBe(true);
+    expect(requests.length).toBe(3);
+    const capped = await linkingDomains({ token: "t", fetchImpl }, "toptiertechservices.com", 70);
+    expect([capped.items.length, capped.complete]).toEqual([70, false]);
+    expect(capped.items[0]).toEqual({ domain: "site0.ae", domain_authority: 100, spam_score: 1, links_count: null });
+  });
+
+  it("accepts the alternative field names Moz uses", async () => {
+    const { fetchImpl } = fakeMoz({
+      "data.site.linking-domain.list": () => ({ results: [{ domain: "https://www.Dir.ae/path", site_metrics: { domain_authority: "33" } }] }),
+      "data.keyword.metrics.fetch": () => ({ keyword_metrics: { volume: 1300, difficulty: 41, organic_ctr: 0.7, priority: 60 } }),
+    });
+    expect((await linkingDomains({ token: "t", fetchImpl }, "x.com", 10)).items).toEqual([{ domain: "dir.ae", domain_authority: 33, spam_score: null, links_count: null }]);
+    expect(await keywordMetrics({ token: "t", fetchImpl }, "ac repair dubai", "en-US")).toEqual({ volume: 1300, difficulty: 41, organic_ctr: 0.7, priority: 60 });
+  });
+
+  it("normalises domains and numbers", () => {
+    expect(bareDomain("https://www.TopTierTechServices.com/services?x=1")).toBe("toptiertechservices.com");
+    expect(pick({ a: "12.5", b: 3 }, ["x", "a"])).toBe(12.5);
+    expect(pick({ a: "" }, ["a"])).toBeNull();
+    expect(pick(null, ["a"])).toBeNull();
+  });
+});
+
+describe("Serper", () => {
+  it("returns organic results and SERP features for Dubai", async () => {
+    let sent: Record<string, unknown> = {};
+    const fetchImpl = (async (_: RequestInfo | URL, init?: RequestInit) => {
+      sent = JSON.parse(String(init!.body));
+      expect(new Headers(init!.headers).get("x-api-key")).toBe("k");
+      return json({ organic: [{ position: 1, link: "https://rival.ae/" }, { position: 4, link: "https://www.toptiertechservices.com/services/ac" }], places: [{}], peopleAlsoAsk: [] });
+    }) as typeof fetch;
+    const page = await serperSearch({ apiKey: "k", fetchImpl }, "صيانة مكيفات", "ar");
+    expect(sent).toMatchObject({ q: "صيانة مكيفات", gl: "ae", hl: "ar", num: 100 });
+    expect(page.features).toEqual(["local_pack"]);
+    expect(positionOf(page.organic, "toptiertechservices.com")?.position).toBe(4);
+    expect(positionOf(page.organic, "www.rival.ae")?.position).toBe(1);
+    expect(positionOf(page.organic, "val.ae")).toBeNull(); // suffix of another domain is not a match
+  });
+});
+
+// ------------------------------------------------------------------ jobs
+
+interface Call { fn: string; args: Record<string, unknown> }
+function fakeDb(tables: Record<string, unknown>, rpc: Record<string, unknown> = {}) {
+  const calls: Call[] = [];
+  const chain = (t: string) => {
+    const result = { data: tables[t] ?? null, error: null };
+    const c: Record<string, unknown> = {};
+    for (const m of ["select", "eq", "is", "or", "order", "limit"]) c[m] = () => c;
+    c.maybeSingle = async () => result;
+    c.then = (res: (v: unknown) => unknown) => Promise.resolve(result).then(res);
+    return c;
+  };
+  const db = {
+    from: chain,
+    rpc: async (fn: string, args: Record<string, unknown>) => { calls.push({ fn, args }); const r = rpc[fn]; return { data: typeof r === "function" ? r(args) : r ?? null, error: null }; },
+  } as unknown as SupabaseClient;
+  return { db, calls };
+}
+const ctx = (db: SupabaseClient, fetchImpl: typeof fetch, extra: Partial<TaskContext> = {}): TaskContext => ({
+  db, runId: "r", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {},
+  env: { MOZ_API_TOKEN: "moz", SERPER_API_KEY: "serp" }, fetch: fetchImpl, now: () => new Date("2026-11-29T05:00:00Z"), ...extra,
+});
+const settings = { site_url: SITE, gsc_site_url: null, ga4_property_id: null };
+
+describe("moz_weekly job", () => {
+  const moz = () => fakeMoz({
+    "data.site.metrics.fetch": (d) => ({ site_metrics: { domain_authority: (d.site_query as { query: string }).query === "toptiertechservices.com" ? 20 : 30, root_domains_to_root_domain: 40 } }),
+    "data.site.linking-domain.list": () => ({ linking_domains: [{ root_domain: "dir.ae", domain_authority: 30 }] }),
+    "data.keyword.metrics.fetch": () => ({ keyword_metrics: { volume: 500, difficulty: 35 } }),
+  });
+
+  it("skips without a token", async () => {
+    const { db } = fakeDb({});
+    expect((await mozWeekly(ctx(db, fetch, { env: {} }))).status).toBe("skipped");
+  });
+
+  it("measures our site and competitors, links and keywords, and records Moz rows used", async () => {
+    const { db, calls } = fakeDb(
+      { seo_settings: settings, competitors: [{ id: "c1", domain: "rival.ae" }], seo_keywords: [{ id: "k1", keyword: "ac repair dubai", locale: "en" }] },
+      { moz_quota_status: { used: 0, limit: 10000 }, ingest_referring_domains: { new: 1, lost: 0 } },
+    );
+    const r = await mozWeekly(ctx(db, moz().fetchImpl));
+    expect(r.status).toBe("succeeded");
+    expect(calls.find((c) => c.fn === "ingest_domain_metrics")?.args.p_rows).toMatchObject([
+      { domain: "toptiertechservices.com", domain_authority: 20, snapshot_date: "2026-11-29" }, { domain: "rival.ae", domain_authority: 30 }]);
+    expect(calls.find((c) => c.fn === "ingest_referring_domains")?.args).toMatchObject({ p_complete: true, p_snapshot: "2026-11-29" });
+    expect(calls.find((c) => c.fn === "ingest_competitor_linking_domains")?.args).toMatchObject({ p_competitor_id: "c1" });
+    expect(calls.find((c) => c.fn === "ingest_keyword_metrics")?.args.p_rows).toEqual([{ keyword_id: "k1", search_volume: 500, difficulty: 35, locale: "en-US" }]);
+    expect(calls.find((c) => c.fn === "record_api_usage")?.args).toMatchObject({ p_provider: "moz", p_units: 5 });
+  });
+
+  it("stops before exceeding the monthly quota", async () => {
+    const { db, calls } = fakeDb({ seo_settings: settings, competitors: [] }, { moz_quota_status: { used: 9999, limit: 10000 } });
+    const r = await mozWeekly(ctx(db, moz().fetchImpl));
+    expect(calls.some((c) => c.fn === "ingest_referring_domains")).toBe(false);
+    expect(r.errors?.some((e) => /skipped: needs/.test((e as { message: string }).message))).toBe(true);
+    expect(r.status).toBe("partial");
+  });
+
+  it("keeps going when one step fails, and reports the shape problem", async () => {
+    const broken = fakeMoz({
+      "data.site.metrics.fetch": () => ({ site_metrics: { domain_authority: 20 } }),
+      "data.site.linking-domain.list": () => ({ unexpected: true }),
+    });
+    const { db } = fakeDb({ seo_settings: settings, competitors: [], seo_keywords: [] }, { moz_quota_status: { used: 0, limit: null } });
+    const r = await mozWeekly(ctx(db, broken.fetchImpl));
+    expect(r.status).toBe("partial");
+    expect(r.errors).toContainEqual({ step: "linking_domains", message: "Moz linking domains: no list in {unexpected}" });
+    expect(r.counts).toMatchObject({ domains_measured: 1 });
+  });
+});
+
+describe("rank_tracking job", () => {
+  it("records our position, competitor positions and features for each tracked keyword", async () => {
+    const { db, calls } = fakeDb({ seo_settings: settings, seo_keywords: [{ id: "k1", keyword: "ac repair dubai", locale: "en" }], competitors: [{ id: "c1", domain: "rival.ae" }] });
+    const fetchImpl = (async () => json({ organic: [{ position: 2, link: "https://rival.ae/ac" }, { position: 5, link: "https://www.toptiertechservices.com/services/ac-maintenance-dubai" }], answerBox: { a: 1 } })) as unknown as typeof fetch;
+    const r = await rankTracking(ctx(db, fetchImpl, { params: { pause_ms: 0 } }));
+    expect(r.status).toBe("succeeded");
+    expect(calls.find((c) => c.fn === "ingest_rankings")?.args.p_rows).toEqual([{
+      keyword_id: "k1", checked_on: "2026-11-29", device: "desktop", position: 5,
+      ranking_url: "https://www.toptiertechservices.com/services/ac-maintenance-dubai", serp_features: ["answer_box"],
+      competitors: [{ competitor_id: "c1", position: 2, url: "https://rival.ae/ac" }],
+    }]);
+  });
+
+  it("skips without a Serper key or without tracked keywords", async () => {
+    const { db } = fakeDb({ seo_settings: settings, seo_keywords: [] });
+    expect((await rankTracking(ctx(db, fetch, { env: {} }))).summary).toMatch(/SERPER_API_KEY/);
+    expect((await rankTracking(ctx(db, fetch))).summary).toMatch(/No tracked keywords/);
+  });
+
+  it("stops early on repeated errors (bad key or quota) and fails the run", async () => {
+    const kws = Array.from({ length: 10 }, (_, i) => ({ id: `k${i}`, keyword: `kw ${i}`, locale: "en" }));
+    const { db } = fakeDb({ seo_settings: settings, seo_keywords: kws, competitors: [] });
+    let n = 0;
+    const fetchImpl = (async () => { n++; return json({ message: "Unauthorized." }, 403); }) as unknown as typeof fetch;
+    const r = await rankTracking(ctx(db, fetchImpl, { params: { pause_ms: 0 } }));
+    expect(n).toBe(5);
+    expect(r.status).toBe("failed");
+  });
+});

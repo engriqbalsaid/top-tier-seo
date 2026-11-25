@@ -3,6 +3,8 @@ import type { LogFn } from "./log";
 import { ga4Sync } from "./jobs/ga4-sync";
 import { gscSync } from "./jobs/gsc-sync";
 import { indexInspection } from "./jobs/index-inspection";
+import { mozWeekly } from "./jobs/moz-weekly";
+import { rankTracking } from "./jobs/rank-tracking";
 
 export interface TaskContext {
   db: SupabaseClient;
@@ -36,4 +38,6 @@ export const TASK_HANDLERS: Record<string, TaskHandler> = {
   gsc_sync: gscSync,
   ga4_sync: ga4Sync,
   index_inspection: indexInspection,
+  moz_weekly: mozWeekly,
+  rank_tracking: rankTracking,
 };

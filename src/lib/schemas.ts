@@ -46,3 +46,39 @@ export function fieldErrors(err: z.ZodError): Record<string, string> {
   for (const issue of err.issues) out[String(issue.path[0] ?? "_")] ??= issue.message;
   return out;
 }
+
+// ------------------------------------------------------------------ phase 3
+const uuidOrNull = z.preprocess((v) => (v === "" || v == null ? null : v), z.uuid().nullable());
+
+export const addKeywordsSchema = z.object({
+  keywords: z.string().transform((s) => [...new Set(s.split(/[\n,]+/).map((k) => k.trim().replace(/\s+/g, " ")).filter(Boolean))])
+    .pipe(z.array(z.string().max(200, "A keyword is longer than 200 characters")).min(1, "Enter at least one keyword").max(200, "At most 200 keywords at a time")),
+  locale: z.enum(["en", "ar"]),
+  tracked: checkbox,
+  cluster: optionalText(z.string().max(80)),
+});
+
+export const updateKeywordSchema = z.object({
+  id: z.uuid(),
+  tracked: checkbox,
+  intent: z.preprocess((v) => (v === "" ? null : v), z.enum(["informational", "commercial", "transactional", "navigational", "local"]).nullable()),
+  cluster: optionalText(z.string().max(80)),
+  target_page_id: uuidOrNull,
+});
+
+export const trackQuerySchema = z.object({ query: z.string().trim().min(1).max(200), locale: z.enum(["en", "ar"]) });
+
+export const competitorSchema = z.object({
+  domain: z.string().trim().toLowerCase()
+    .transform((d) => d.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[/?#].*$/, ""))
+    .pipe(z.string().regex(/^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/, "Enter a domain such as example.ae")),
+  name: optionalText(z.string().max(100)),
+});
+
+export const opportunitySchema = z.object({
+  domain: z.string().trim().toLowerCase().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/),
+  status: z.enum(["new", "contacting", "won", "rejected"]),
+  notes: optionalText(z.string().max(2000)),
+});
+
+export const dismissSchema = z.object({ query_id: z.uuid(), note: optionalText(z.string().max(500)) });

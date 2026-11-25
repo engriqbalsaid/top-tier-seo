@@ -1,0 +1,71 @@
+# Moz, rankings and competitors (phase 3)
+
+Phase 3 adds:
+* **Backlinks:** Domain Authority, linking domains, new and lost referring domains, spam scores, and the
+  **link gap** (sites linking to your competitors but not to you).
+* **Competitors:** their authority and how they rank against you.
+* **Keywords & rankings:** daily Google positions in Dubai.
+* **Cannibalization:** queries where your own pages compete with each other.
+
+Cannibalization and the Search Console figures on the Keywords page need no extra service: they use the
+Search Console data from phase 2.
+
+| Job | Schedule (Dubai) | Needs | What it does |
+|---|---|---|---|
+| `moz_weekly` | Sun 09:00 | `MOZ_API_TOKEN` | DA / spam score / linking root domains for your site and each active competitor; your linking domains; each competitor's linking domains; volume and difficulty for keywords without fresh metrics |
+| `rank_tracking` | daily 06:00 | `SERPER_API_KEY` (optional) | One Google search per tracked keyword (UAE, Dubai, English or Arabic): your position and each competitor's, plus SERP features |
+
+Both keys go in the **cron env file** (`$HOME/seo-runner.env`), not the web app. See `.env.runner.example`.
+
+## 1. Moz
+
+1. Buy a **Moz API** plan (it is sold separately from Moz Pro), sized for about 5,000–10,000 rows a month.
+2. Moz API dashboard → create a token. Add it to the cron env file: `MOZ_API_TOKEN=…`
+3. Dashboard → **Settings → Moz monthly quota (rows)**: enter your plan's monthly rows. The job stops before
+   exceeding it, and also uses at most `max_rows_per_run` (default 5,000) per run.
+4. **First run: a dry run.** It reads from Moz but writes nothing:
+   ```
+   <node_binary> --env-file=$HOME/seo-runner.env <script_absolute_path> --task moz_weekly --dry-run --force
+   ```
+   **Please send me the output of this first run.** Moz's API reference could not be reached while this phase
+   was built. The endpoint, the token header and the site/keyword metrics methods are confirmed by several
+   sources. The linking-domain list method and some field names are best evidence only. Everything
+   Moz-specific is in one file (`src/lib/moz/client.ts`). If Moz answers in a different shape, the run prints
+   `moz_shape_error` with the fields Moz actually returned, and that file is a small, quick fix. Steps that
+   work are kept, so a problem in one step does not block the others.
+5. When the dry run looks right: enable `moz_weekly` in Settings → Scheduled jobs and add its cron line.
+
+**Search volume and the UAE.** Moz's keyword data covers a limited set of markets, so volume and difficulty
+are requested for `en-US` by default (the market is shown with each figure). Treat them as a relative guide to
+demand and competition, not as UAE numbers. For real UAE demand, use the **Search Console impressions** shown
+next to each keyword. To try another market, set `moz_locale` in the job's params (e.g. `en-GB`).
+
+Quota use per weekly run, roughly: 1 row per measured domain, 1 row per linking domain returned (up to
+`max_linking_domains`, default 1,000, for your site and `max_competitor_linking_domains`, default 300, per
+competitor), and 1 row per keyword measured (up to `max_keywords`, default 100). The Backlinks page shows
+the rows used this month.
+
+## 2. Daily rankings (Serper, optional)
+
+Without this, the Keywords page still shows each keyword's **Search Console** position, which is free. With it,
+you also get the exact daily Google position in Dubai, competitors' positions and SERP features.
+
+1. Create an account at https://serper.dev and copy the API key. Add it to the cron env file:
+   `SERPER_API_KEY=…`
+2. Test it: `… --task rank_tracking --dry-run --force`
+3. Enable `rank_tracking` and add its cron line. Each tracked keyword costs one search a day
+   (100 keywords ≈ 3,000 searches a month). Keep `tracked` on for the keywords that matter.
+
+## 3. Using the pages
+
+* **Keywords:** add keywords (one per line, English or Arabic), or click **Track** on queries suggested from
+  Search Console. On a keyword's page, set its target page (the page that should rank), intent and group.
+* **Competitors:** add the domains you compete with. **Pause** a competitor to stop spending Moz rows on it
+  without losing its history.
+* **Backlinks → Link gap:** record what you decide for each site (contacting, won, not suitable) with notes.
+  Decisions are kept even when the list is refreshed.
+* **Cannibalization:** each case shows the competing pages and how impressions are split.
+  * **Dismiss as intended** when the overlap is fine, e.g. a service page and its area page.
+  * Otherwise make one page the clear target. Phase 4 adds content suggestions for this.
+* Every change is recorded in the Activity log. Editors can change things, viewers can only look, and only
+  admins can delete keywords.
