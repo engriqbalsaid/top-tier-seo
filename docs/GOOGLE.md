@@ -1,0 +1,72 @@
+# Connecting Google Search Console and Google Analytics 4
+
+The dashboard reads Google data with a **service account**: a robot Google account that you give read-only
+access to your Search Console property and GA4 property. There are no login screens, and you can revoke
+access at any time by removing its email address from both products.
+
+The key is only used by the scheduled jobs (cron). It goes in the cron env file, **not** in the web app.
+
+## 1. Create the service account (Google Cloud, about 5 minutes)
+
+1. Open https://console.cloud.google.com/ and create a project, e.g. `top-tier-seo`.
+2. **APIs & Services → Library**: enable
+   * **Google Search Console API**
+   * **Google Analytics Data API**
+   * **PageSpeed Insights API** (used in phase 4; enabling it now saves a step)
+3. **IAM & Admin → Service Accounts → Create service account**: name `seo-dashboard`, no roles needed. Create.
+4. Open the new account → **Keys → Add key → Create new key → JSON**. A `.json` file downloads.
+   Keep it private. Never email it, commit it or paste it into a chat.
+5. Copy the account's email address. It looks like `seo-dashboard@top-tier-seo.iam.gserviceaccount.com`.
+
+## 2. Give it access
+
+**Search Console:** https://search.google.com/search-console → property `toptiertechservices.com` →
+Settings → **Users and permissions → Add user**. Paste the service account email, permission **Restricted**
+(read-only is enough).
+
+**Google Analytics 4:** https://analytics.google.com → Admin → *Property* → **Property access management → +
+→ Add users**. Paste the email, role **Viewer**, untick "Notify new users". Note the **Property ID**
+(Admin → Property details): a number such as `412345678`.
+
+## 3. Configure the dashboard
+
+1. Dashboard → **Settings**:
+   * **Search Console property**: `sc-domain:toptiertechservices.com` for a Domain property (the default), or
+     `https://www.toptiertechservices.com/` for a URL-prefix property. It must match the property in Search Console exactly.
+   * **GA4 property ID**: the number from step 2.
+2. On the server, base64-encode the key on one line and add it to the cron env file (`$HOME/seo-runner.env`):
+   ```
+   base64 -w0 seo-dashboard-key.json        # Linux;  macOS: base64 -i seo-dashboard-key.json
+   ```
+   ```
+   GOOGLE_SERVICE_ACCOUNT_JSON_B64=<the long base64 string>
+   ```
+   Then delete the downloaded `.json` file from any shared location.
+3. Test each job once by hand (`--dry-run` reads from Google but writes nothing):
+   ```
+   <node_binary> --env-file=$HOME/seo-runner.env <script_absolute_path> --task gsc_sync --dry-run
+   <node_binary> --env-file=$HOME/seo-runner.env <script_absolute_path> --task ga4_sync --dry-run
+   <node_binary> --env-file=$HOME/seo-runner.env <script_absolute_path> --task index_inspection --dry-run
+   ```
+   Each prints JSON lines ending in `run_finished` with `"status":"succeeded"`. A Google error is printed as is,
+   e.g. *"User does not have sufficient permission for site"* means step 2 is missing or the property in
+   Settings does not match.
+4. **Settings → Scheduled jobs**: enable `gsc_sync`, `ga4_sync` and `index_inspection`, and create their cron
+   jobs (see `docs/HOSTINGER.md`).
+
+## What the jobs do
+
+| Job | Schedule (Dubai) | What it imports |
+|---|---|---|
+| `gsc_sync` | daily 05:30 | Search Console clicks, impressions, CTR, position by day for the whole site (by device), each page, each query, and each query × page. Re-imports the last 7 days on every run (Google revises them); the first run backfills **16 months** of history, newest first (if it reaches the 25-minute limit, the next run continues where it stopped) |
+| `ga4_sync` | daily 05:45 | GA4 sessions, engaged sessions, users and key events by landing page and channel. Last 3 days every run, plus 16 months of history |
+| `index_inspection` | daily 07:00 | Downloads the sitemap (EN/AR pages and their hreflang pairs, added/removed pages), then inspects up to 200 pages a day with the URL Inspection API, oldest-checked first, so every page is checked about every two weeks. Google allows 2,000 a day; raise `max_inspections` in the job's params if needed |
+
+Search Console data lags by 2–3 days, so the reports always end on the newest day Google has published,
+never "today". All imports can be repeated safely: re-importing a day replaces it instead of adding to it.
+
+### Key events
+
+The Analytics page counts GA4 **key events** (formerly conversions). Mark the events that matter as key events
+in GA4 (Admin → Data display → Events → *Mark as key event*), e.g. the quote form submission, WhatsApp click and
+phone click, so they show up here.

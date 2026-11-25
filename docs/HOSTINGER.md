@@ -15,6 +15,8 @@ the trigger that gives the first user the admin role.
    * Supabase → SQL Editor: paste and run each file from `supabase/migrations/` in name order
      (`…000001_core_schema.sql`, `…000002_core_functions.sql`, `…000003_core_rls.sql`), or
    * the Supabase CLI: `supabase link --project-ref <ref>` then `supabase db push`.
+
+   Later phases add new migration files; apply each new file the same way before deploying that phase.
 2. **Authentication → Sign In / Providers → Email:** turn **off** "Allow new users to sign up".
 3. **Authentication → URL Configuration:** set the Site URL to `https://seo.toptiertechservices.com`.
 4. **Authentication → Users → Add user:** create your account (email + password, auto-confirm).
@@ -92,12 +94,16 @@ build step. It reads its settings from an **env file**, because cron jobs do not
    | `report_daily` | `0 17 * * *` | 21:00 daily |
    | `report_weekly` | `0 4 * * 1` | Mon 08:00 |
 
+   Implemented so far: `gsc_sync`, `ga4_sync` and `index_inspection` (phase 2, set up with `docs/GOOGLE.md`).
    A job only does work when it is **enabled** in Settings → Scheduled jobs and has been implemented (phases 2–7).
    Until then a run is recorded as `skipped` or exits immediately. The cron jobs can therefore be created now or
    phase by phase.
 
 Runner exit codes: `0` ok or nothing to do, `1` failed, `2` configuration error, `3` partial (time limit) or
 another run of the same job still active. Results appear in Settings → Scheduled jobs and in the `research_runs` table.
+
+While the first 16-month backfill is running you can run `gsc_sync` and `ga4_sync` by hand a few times
+(same command) instead of waiting for the next day; each run continues where the previous one stopped.
 
 ## 4. Updates and rollback
 

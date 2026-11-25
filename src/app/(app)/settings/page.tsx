@@ -17,7 +17,7 @@ export default async function SettingsPage() {
     supabase.from("scheduled_tasks").select("task_key, description, schedule, enabled, last_run_at, last_status").order("schedule"),
     supabase.from("profiles").select("id, email, full_name, role, created_at").order("created_at"),
   ]);
-  const integrations = integrationStatus();
+  const integrations = integrationStatus((tasks ?? []).filter((t) => t.last_status === "succeeded").map((t) => t.task_key));
 
   return (
     <>

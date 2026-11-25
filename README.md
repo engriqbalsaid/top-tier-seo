@@ -9,14 +9,15 @@ https://www.toptiertechservices.com/ (repo `engriqbalsaid/top-tier`).
 Stack: Next.js 16 (App Router, webpack build) · TypeScript · Tailwind CSS 4 · Supabase (Postgres, Auth, Row Level Security) ·
 Zod · Vitest. Later phases add the Claude API, Google Search Console/GA4, PageSpeed, Moz and a GitHub App.
 
-## Status: phase 1 (foundation)
+## Status: phase 2 (Google data)
 
 | Area | What exists |
 |---|---|
 | Login | Supabase email/password; sign-ups disabled; roles `admin`, `editor`, `viewer` (the first user becomes admin) |
 | Pages | Executive dashboard (setup checklist, job status, AI budget, activity), Settings (site config, integrations, scheduled jobs, users and roles), Activity log, a "coming in phase N" page for every later module |
-| Database | `supabase/migrations/2026120100000{1,2,3}_*.sql`: core tables, functions, Row Level Security |
+| Database | `supabase/migrations/`: core tables, functions, RLS (phase 1); Google data tables, idempotent ingest and report functions (phase 2) |
 | Scheduled jobs | `scripts/seo-runner.mjs`: one-shot runner for Hostinger cron (job lock, 25-minute limit, run log) |
+| Google (phase 2) | Search Console, GA4, sitemap and URL Inspection imports (`gsc_sync`, `ga4_sync`, `index_inspection`); Search Console, Analytics and Sitemap & indexing pages; executive dashboard with 28-day trends. Setup: [docs/GOOGLE.md](docs/GOOGLE.md) |
 | Security | noindex on everything, security headers, secrets only in server env vars, append-only activity log, admin-only settings and roles |
 
 ## Local development
@@ -60,7 +61,9 @@ src/app/(app)/         signed-in pages (dashboard, settings, activity, [module] 
 src/app/login/         sign-in
 src/app/actions/       server actions (auth, settings)
 src/lib/               auth, roles, env status, module registry, schemas, Supabase clients
-src/lib/runner/        scheduled runner (config, run lifecycle, db check, task registry)
+src/lib/runner/        scheduled runner (config, run lifecycle, db check, task registry, jobs/)
+src/lib/google/        service-account auth, Search Console and GA4 API clients (no SDK)
+src/lib/seo/           URL normalisation, page types, sitemap parsing, dates
 scripts/               seo-runner.ts (source), seo-runner.mjs (generated bundle), build-runner.mjs
 tests/db, tests/unit   tests
 ```

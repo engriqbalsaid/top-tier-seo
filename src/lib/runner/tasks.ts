@@ -1,5 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { LogFn } from "./log";
+import { ga4Sync } from "./jobs/ga4-sync";
+import { gscSync } from "./jobs/gsc-sync";
+import { indexInspection } from "./jobs/index-inspection";
 
 export interface TaskContext {
   db: SupabaseClient;
@@ -8,6 +11,10 @@ export interface TaskContext {
   signal: AbortSignal;   // aborted when the time limit is reached: stop, save the cursor, return "partial"
   cursor: Record<string, unknown>;
   log: LogFn;
+  params: Record<string, unknown>;              // scheduled_tasks.params
+  env: Record<string, string | undefined>;      // process.env in production; injected in tests
+  fetch: typeof fetch;                          // global fetch in production; injected in tests
+  now: () => Date;
 }
 
 export interface TaskResult {
@@ -25,4 +32,8 @@ export type TaskHandler = (ctx: TaskContext) => Promise<TaskResult>;
  * Task implementations by task_key. Each later phase registers its jobs here (gsc_sync and ga4_sync
  * in phase 2, Moz and rankings in phase 3, …). A scheduled task without a handler is recorded as skipped.
  */
-export const TASK_HANDLERS: Record<string, TaskHandler> = {};
+export const TASK_HANDLERS: Record<string, TaskHandler> = {
+  gsc_sync: gscSync,
+  ga4_sync: ga4Sync,
+  index_inspection: indexInspection,
+};
