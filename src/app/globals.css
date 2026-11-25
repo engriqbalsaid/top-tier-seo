@@ -1,0 +1,48 @@
+@import "tailwindcss";
+
+/* Top Tier brand palette (same tokens as www.toptiertechservices.com) */
+@theme {
+  --color-red-50: #fef2f3;
+  --color-red-100: #fde3e4;
+  --color-red-200: #fbcbce;
+  --color-red-500: #ea001e;
+  --color-red-600: #d4001c;
+  --color-red-700: #b3001a;
+
+  --color-ink-50: #f7f6f6;
+  --color-ink-100: #edeaea;
+  --color-ink-200: #d8d3d3;
+  --color-ink-300: #b5afaf;
+  --color-ink-400: #8f8888;
+  --color-ink-500: #6e6767;
+  --color-ink-600: #524c4c;
+  --color-ink-700: #3a3636;
+  --color-ink-800: #262323;
+  --color-ink-900: #1a1819;
+  --color-ink-950: #0f0e0e;
+
+  --color-success: #15803d;
+  --color-warning: #b45309;
+  --color-error: #b3001a;
+
+  --color-primary: var(--color-red-600);
+  --color-primary-foreground: #ffffff;
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans Arabic", sans-serif;
+}
+
+html {
+  color-scheme: light;
+}
+
+body {
+  background: var(--color-ink-50);
+  color: var(--color-ink-900);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-red-600);
+  outline-offset: 2px;
+}
