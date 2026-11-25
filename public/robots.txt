@@ -1,0 +1,3 @@
+# Private dashboard: nothing here should be crawled or indexed.
+User-agent: *
+Disallow: /

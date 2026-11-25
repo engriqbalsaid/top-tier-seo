@@ -1,0 +1,45 @@
+import { LogOut } from "lucide-react";
+import { signOut } from "@/app/actions/auth";
+import { Sidebar } from "@/components/sidebar";
+import { SetupNotice } from "@/components/setup-notice";
+import { Badge } from "@/components/ui";
+import { requireUser } from "@/lib/auth";
+import { supabaseConfigured } from "@/lib/env";
+
+// Every signed-in page is rendered per request: the layout checks the session and role on each request,
+// so nothing under (app) may be prerendered at build time.
+export const dynamic = "force-dynamic";
+
+export default async function AppLayout({ children }: { children: React.ReactNode }) {
+  if (!supabaseConfigured()) return <SetupNotice />;
+  const { user, profile } = await requireUser();
+
+  const footer = (
+    <div className="flex items-center gap-2">
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-xs text-white">{profile?.email ?? user.email}</p>
+        <Badge tone={profile ? "neutral" : "error"} className="mt-0.5 bg-ink-800 text-ink-300">{profile?.role ?? "no role"}</Badge>
+      </div>
+      <form action={signOut}>
+        <button type="submit" aria-label="Sign out" title="Sign out" className="rounded-lg p-2 text-ink-300 hover:bg-ink-800 hover:text-white">
+          <LogOut className="size-4" />
+        </button>
+      </form>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen">
+      <Sidebar footer={footer} />
+      <main className="lg:ps-64">
+        <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+          {profile ? children : (
+            <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-sm text-red-700">
+              Your account has no role yet. Ask an administrator to give you access.
+            </div>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}

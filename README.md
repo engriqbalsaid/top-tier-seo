@@ -1,5 +1,66 @@
 # Top Tier SEO
 
-AI SEO dashboard for Top Tier Technical Services LLC, served at `seo.toptiertechservices.com`.
+Private AI SEO dashboard for **Top Tier Technical Services LLC**, served at `seo.toptiertechservices.com`, for the website
+https://www.toptiertechservices.com/ (repo `engriqbalsaid/top-tier`).
 
-The plan is in [docs/PLAN.md](docs/PLAN.md).
+* The plan, modules and phases are in [docs/PLAN.md](docs/PLAN.md).
+* Deployment on Hostinger: [docs/HOSTINGER.md](docs/HOSTINGER.md).
+
+Stack: Next.js 16 (App Router, webpack build) · TypeScript · Tailwind CSS 4 · Supabase (Postgres, Auth, Row Level Security) ·
+Zod · Vitest. Later phases add the Claude API, Google Search Console/GA4, PageSpeed, Moz and a GitHub App.
+
+## Status: phase 1 (foundation)
+
+| Area | What exists |
+|---|---|
+| Login | Supabase email/password; sign-ups disabled; roles `admin`, `editor`, `viewer` (the first user becomes admin) |
+| Pages | Executive dashboard (setup checklist, job status, AI budget, activity), Settings (site config, integrations, scheduled jobs, users and roles), Activity log, a "coming in phase N" page for every later module |
+| Database | `supabase/migrations/2026120100000{1,2,3}_*.sql`: core tables, functions, Row Level Security |
+| Scheduled jobs | `scripts/seo-runner.mjs`: one-shot runner for Hostinger cron (job lock, 25-minute limit, run log) |
+| Security | noindex on everything, security headers, secrets only in server env vars, append-only activity log, admin-only settings and roles |
+
+## Local development
+
+```bash
+npm install
+cp .env.example .env.local      # fill in the Supabase values
+npm run dev                     # http://localhost:3000
+```
+
+Without Supabase variables the app shows a setup screen; nothing is mocked.
+
+## Checks
+
+```bash
+npm test             # database tests (real migrations in an in-process Postgres) + unit tests
+npm run typecheck
+npm run lint
+npm run build        # production build (webpack, same as Hostinger)
+```
+
+After changing anything under `src/lib/runner/` or `scripts/seo-runner.ts`, run `npm run build:runner` and commit
+`scripts/seo-runner.mjs` (a test fails if the bundle is out of date).
+
+## Security rules
+
+* API keys and tokens live **only** in server-side environment variables. Never in the database, the code or the browser.
+  Only `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` reach the browser, and they are public by design.
+* The service-role key (bypasses RLS) is used only by server jobs (`src/lib/supabase/admin.ts`, the runner).
+  Pages and server actions use the signed-in user's session, so Row Level Security applies.
+* Every table has RLS. Viewers read; editors manage SEO data; admins change settings, roles and schedules.
+* The activity log is append-only (enforced by a database trigger), and logged actors come from the session, never from input.
+* The dashboard never changes the live website. From phase 6, approved changes become a pull request on `top-tier`
+  that a person merges.
+
+## Project layout
+
+```
+supabase/migrations/   schema, functions, RLS
+src/app/(app)/         signed-in pages (dashboard, settings, activity, [module] placeholders)
+src/app/login/         sign-in
+src/app/actions/       server actions (auth, settings)
+src/lib/               auth, roles, env status, module registry, schemas, Supabase clients
+src/lib/runner/        scheduled runner (config, run lifecycle, db check, task registry)
+scripts/               seo-runner.ts (source), seo-runner.mjs (generated bundle), build-runner.mjs
+tests/db, tests/unit   tests
+```

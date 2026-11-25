@@ -1,0 +1,112 @@
+import type { Metadata } from "next";
+import { CircleCheck, CircleDashed } from "lucide-react";
+import { Badge, Card, CardBody, CardHeader, PageHeader, RunStatus } from "@/components/ui";
+import { requireUser, roleAtLeast } from "@/lib/auth";
+import { integrationStatus } from "@/lib/env";
+import { formatDubai } from "@/lib/utils";
+import { RoleForm, SettingsForm, TaskToggle, type SettingsValues } from "./forms";
+
+export const metadata: Metadata = { title: "Settings" };
+
+export default async function SettingsPage() {
+  const { supabase, user, profile } = await requireUser();
+  const isAdmin = roleAtLeast(profile?.role, "admin");
+
+  const [{ data: settings }, { data: tasks }, { data: users }] = await Promise.all([
+    supabase.from("seo_settings").select("gsc_site_url, ga4_property_id, target_location, ai_monthly_budget_usd, moz_monthly_row_limit, report_recipients, daily_report_enabled, weekly_report_enabled").maybeSingle(),
+    supabase.from("scheduled_tasks").select("task_key, description, schedule, enabled, last_run_at, last_status").order("schedule"),
+    supabase.from("profiles").select("id, email, full_name, role, created_at").order("created_at"),
+  ]);
+  const integrations = integrationStatus();
+
+  return (
+    <>
+      <PageHeader title="Settings" description="Site configuration, integrations, scheduled jobs, users and roles." />
+      <div className="space-y-6">
+        <Card>
+          <CardHeader title="Site configuration" description="https://www.toptiertechservices.com/ · English and Arabic · Asia/Dubai" />
+          <CardBody>
+            {settings ? (
+              <SettingsForm
+                canEdit={isAdmin}
+                values={{ ...(settings as SettingsValues), ai_monthly_budget_usd: Number(settings.ai_monthly_budget_usd) }}
+              />
+            ) : <p className="text-sm text-error">Settings could not be loaded. Have the database migrations been applied?</p>}
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardHeader
+            title="Integrations"
+            description="API keys are stored only in the server's environment variables. They are never saved in the database or shown here."
+          />
+          <CardBody>
+            <ul className="divide-y divide-ink-100">
+              {integrations.map((i) => (
+                <li key={i.key} className="flex flex-wrap items-center gap-3 py-2.5">
+                  {i.configured ? <CircleCheck className="size-4 text-success" aria-hidden /> : <CircleDashed className="size-4 text-ink-400" aria-hidden />}
+                  <span className="min-w-48 flex-1 text-sm text-ink-800">{i.label}</span>
+                  <code className="text-xs text-ink-500">{i.hint}</code>
+                  {i.configured ? <Badge tone="success">configured</Badge> : <Badge>phase {i.phase}</Badge>}
+                </li>
+              ))}
+            </ul>
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardHeader title="Scheduled jobs" description="Run by Hostinger cron jobs (times in UTC; Dubai is UTC+4). Enable a job once its integration is configured." />
+          <CardBody className="overflow-x-auto p-0">
+            <table className="w-full min-w-[640px] text-sm">
+              <thead className="border-b border-ink-100 text-xs uppercase tracking-wide text-ink-500">
+                <tr>
+                  <th className="px-5 py-3 text-start font-medium">Job</th>
+                  <th className="px-5 py-3 text-start font-medium">Schedule (UTC)</th>
+                  <th className="px-5 py-3 text-start font-medium">Last run</th>
+                  <th className="px-5 py-3 text-end font-medium">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-ink-100">
+                {(tasks ?? []).map((t) => (
+                  <tr key={t.task_key}>
+                    <td className="px-5 py-3">
+                      <p className="font-medium text-ink-900">{t.description}</p>
+                      <code className="text-xs text-ink-500">{t.task_key}</code>
+                    </td>
+                    <td className="px-5 py-3"><code className="text-xs">{t.schedule}</code></td>
+                    <td className="px-5 py-3 text-ink-600">
+                      <div className="flex items-center gap-2"><RunStatus status={t.last_status} /><span className="text-xs">{formatDubai(t.last_run_at)}</span></div>
+                    </td>
+                    <td className="px-5 py-3"><TaskToggle taskKey={t.task_key} enabled={t.enabled} disabled={!isAdmin} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardHeader
+            title="Users and roles"
+            description="New users are added in Supabase → Authentication → Users (sign-ups are disabled). Admin: everything incl. approvals · Editor: manage SEO data · Viewer: read only."
+          />
+          <CardBody className="overflow-x-auto p-0">
+            <table className="w-full min-w-[520px] text-sm">
+              <tbody className="divide-y divide-ink-100">
+                {(users ?? []).map((u) => (
+                  <tr key={u.id}>
+                    <td className="px-5 py-3">
+                      <p className="font-medium text-ink-900">{u.email}{u.id === user.id && <span className="ms-2 text-xs text-ink-500">(you)</span>}</p>
+                      <p className="text-xs text-ink-500">since {formatDubai(u.created_at)}</p>
+                    </td>
+                    <td className="px-5 py-3"><RoleForm userId={u.id} role={u.role} disabled={!isAdmin} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardBody>
+        </Card>
+      </div>
+    </>
+  );
+}
