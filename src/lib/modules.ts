@@ -1,7 +1,7 @@
 // The dashboard's modules, in navigation order. `phase` is the delivery phase from docs/PLAN.md;
 // a module whose phase is later than CURRENT_PHASE shows a "coming in phase N" page.
 
-export const CURRENT_PHASE = 1;
+export const CURRENT_PHASE = 2;
 
 export type ModuleGroup = "Overview" | "Performance" | "Optimisation" | "Authority" | "Workflow" | "Admin";
 

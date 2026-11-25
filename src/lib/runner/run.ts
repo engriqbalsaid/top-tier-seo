@@ -16,6 +16,9 @@ interface Options {
   host?: string;
   log: LogFn;
   handlers?: Record<string, TaskHandler>;
+  env?: Record<string, string | undefined>;
+  fetchImpl?: typeof fetch;
+  now?: () => Date;
 }
 
 /** Runs one scheduled task: checks it is enabled, takes the per-module lock, enforces the time limit, records the result. */
@@ -49,7 +52,11 @@ export async function runTask(db: SupabaseClient, o: Options): Promise<RunOutcom
   let result: TaskResult;
   try {
     result = handler
-      ? await handler({ db, runId: runId as string, dryRun: o.dryRun, signal: controller.signal, cursor: {}, log: o.log })
+      ? await handler({
+          db, runId: runId as string, dryRun: o.dryRun, signal: controller.signal, cursor: {}, log: o.log,
+          params: (task.params as Record<string, unknown>) ?? {}, env: o.env ?? process.env,
+          fetch: o.fetchImpl ?? fetch, now: o.now ?? (() => new Date()),
+        })
       : { status: "skipped", summary: "Not implemented yet in this phase" };
     if (controller.signal.aborted && result.status === "succeeded") result = { ...result, status: "partial", summary: `${result.summary ?? ""} (time limit reached)`.trim() };
   } catch (e) {

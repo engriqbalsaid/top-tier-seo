@@ -25,12 +25,24 @@ export interface IntegrationStatus {
 
 const has = (...names: string[]) => names.every((n) => !!process.env[n] && process.env[n]!.trim() !== "");
 
-export function integrationStatus(): IntegrationStatus[] {
+/**
+ * Integrations used only by the scheduled runner keep their keys in the cron env file, not the web app's
+ * environment. For those, a successful job run counts as "configured". Pass the task keys that succeeded.
+ */
+const RUNNER_TASKS: Partial<Record<IntegrationKey, string[]>> = { google: ["gsc_sync", "ga4_sync", "index_inspection"] };
+
+export function integrationStatus(succeededTasks: string[] = []): IntegrationStatus[] {
+  return integrationList().map((i) => (
+    i.configured || !(RUNNER_TASKS[i.key] ?? []).some((t) => succeededTasks.includes(t)) ? i : { ...i, configured: true }
+  ));
+}
+
+function integrationList(): IntegrationStatus[] {
   return [
     { key: "supabase", label: "Supabase (database & login)", configured: supabaseConfigured(), required: true, phase: 1, hint: "NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY" },
     { key: "service_role", label: "Supabase service role (server jobs)", configured: serviceRoleConfigured(), required: true, phase: 1, hint: "SUPABASE_SERVICE_ROLE_KEY" },
     { key: "cron", label: "Scheduled jobs secret", configured: (process.env.CRON_SECRET ?? "").length >= 32, required: true, phase: 1, hint: "CRON_SECRET (at least 32 characters)" },
-    { key: "google", label: "Google Search Console & GA4", configured: has("GOOGLE_SERVICE_ACCOUNT_JSON_B64"), required: true, phase: 2, hint: "GOOGLE_SERVICE_ACCOUNT_JSON_B64" },
+    { key: "google", label: "Google Search Console & GA4", configured: has("GOOGLE_SERVICE_ACCOUNT_JSON_B64"), required: true, phase: 2, hint: "GOOGLE_SERVICE_ACCOUNT_JSON_B64 (cron env file)" },
     { key: "pagespeed", label: "PageSpeed Insights", configured: has("PAGESPEED_API_KEY"), required: false, phase: 4, hint: "PAGESPEED_API_KEY" },
     { key: "moz", label: "Moz API", configured: has("MOZ_API_TOKEN"), required: true, phase: 3, hint: "MOZ_API_TOKEN" },
     { key: "serper", label: "Serper (daily rank tracking)", configured: has("SERPER_API_KEY"), required: false, phase: 3, hint: "SERPER_API_KEY" },

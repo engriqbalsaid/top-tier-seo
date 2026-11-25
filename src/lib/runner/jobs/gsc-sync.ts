@@ -1,0 +1,83 @@
+import { SCOPES, serviceAccountFromEnv, tokenProvider } from "@/lib/google/auth";
+import { searchAnalytics, type GscDimension, type GscRow } from "@/lib/google/gsc";
+import { addDays, addMonths, chunkRange, daysBetween, isoDate } from "@/lib/seo/dates";
+import { classifyPath, queryLocale, toPageRef } from "@/lib/seo/urls";
+import type { TaskHandler } from "../tasks";
+import { ingestInBatches, loadDataRange, loadSettings, numParam, planRanges, recordUsage } from "./common";
+
+type Kind = "site" | "page" | "query" | "query_page";
+const DIMENSIONS: Record<Kind, GscDimension[]> = {
+  site: ["date", "device"], page: ["date", "page"], query: ["date", "query"], query_page: ["date", "query", "page"],
+};
+
+/** Maps Search Console rows to the shape ingest_gsc expects. Rows for other hosts are dropped. */
+export function gscRowsFor(kind: Kind, rows: GscRow[], siteOrigin: string): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const r of rows) {
+    const base = { date: r.keys[0], clicks: r.clicks, impressions: r.impressions, position: r.position };
+    if (kind === "site") { out.push({ ...base, device: r.keys[1] }); continue; }
+    const pageKey = kind === "page" ? r.keys[1] : kind === "query_page" ? r.keys[2] : null;
+    const queryKey = kind === "query" || kind === "query_page" ? r.keys[1] : null;
+    const row: Record<string, unknown> = { ...base };
+    if (pageKey !== null) {
+      const ref = toPageRef(pageKey, siteOrigin);
+      if (!ref) continue;
+      Object.assign(row, ref, { page_type: classifyPath(ref.path) });
+    }
+    if (queryKey !== null) Object.assign(row, { query: queryKey, query_locale: queryLocale(queryKey) });
+    out.push(row);
+  }
+  return out;
+}
+
+/**
+ * Imports Search Console data: the last few days on every run (Google finalises them late), any missed days,
+ * and up to 16 months of history, newest first. Safe to stop at any point and re-run.
+ */
+export const gscSync: TaskHandler = async (ctx) => {
+  const settings = await loadSettings(ctx.db);
+  if (!settings.gsc_site_url) return { status: "skipped", summary: "Search Console property is not set in Settings" };
+  const sa = serviceAccountFromEnv(ctx.env);
+  let requests = 0;
+  const client = {
+    siteUrl: settings.gsc_site_url, token: tokenProvider(sa, SCOPES.searchConsole, ctx.fetch),
+    fetchImpl: ctx.fetch, signal: ctx.signal, onRequest: () => { requests++; },
+  };
+
+  const end = addDays(isoDate(ctx.now()), -numParam(ctx.params, "lag_days", 2, 1, 5));
+  const earliest = addDays(addMonths(end, -16), 1);
+  const range = await loadDataRange(ctx.db);
+  const ranges = planRanges({
+    end, earliest, refreshDays: numParam(ctx.params, "refresh_days", 7, 1, 30), chunkDays: numParam(ctx.params, "chunk_days", 30, 1, 90),
+    first: range.gsc_first, last: range.gsc_last, addDays, daysBetween, chunk: chunkRange,
+  });
+  const maxRanges = numParam(ctx.params, "max_ranges_per_run", 20, 1, 100);
+
+  const counts: Record<Kind, number> = { site: 0, page: 0, query: 0, query_page: 0 };
+  let done = 0;
+  let stopped = false;
+  try {
+    for (const r of ranges.slice(0, maxRanges)) {
+      if (ctx.signal.aborted) { stopped = true; break; }
+      for (const kind of Object.keys(DIMENSIONS) as Kind[]) {
+        const rows = gscRowsFor(kind, await searchAnalytics(client, r.start, r.end, DIMENSIONS[kind]), settings.site_url);
+        if (!ctx.dryRun) counts[kind] += await ingestInBatches(ctx.db, "ingest_gsc", rows, (b) => ({ p_kind: kind, p_rows: b }));
+        else counts[kind] += rows.length;
+      }
+      done++;
+      ctx.log("gsc_range_done", { start: r.start, end: r.end, kind: r.kind });
+    }
+  } catch (e) {
+    if (!ctx.signal.aborted) throw e;
+    stopped = true;
+  } finally {
+    await recordUsage(ctx.db, "google_gsc", "search_analytics", requests);
+  }
+
+  const remaining = Math.max(ranges.length - done, 0);
+  return {
+    status: stopped ? "partial" : "succeeded",
+    counts: { ...counts, ranges_done: done, ranges_remaining: remaining, requests, through: end },
+    summary: `Imported ${done} date range(s) through ${end}` + (remaining ? `; ${remaining} older range(s) continue next run` : "; history complete"),
+  };
+};
