@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { change, ctr, fmtPct } from "@/lib/format";
 import { channelValue, localeParam, parseFilters, periodRange } from "@/lib/periods";
-import { niceTicks } from "@/components/charts/line-chart";
+import { niceTicks, rankTicks } from "@/components/charts/line-chart";
 import { integrationStatus } from "@/lib/env";
 
 describe("report filters", () => {
@@ -45,5 +45,13 @@ describe("integration status", () => {
     expect(integrationStatus([]).find((i) => i.key === "google")?.configured).toBe(false);
     expect(integrationStatus(["gsc_sync"]).find((i) => i.key === "google")?.configured).toBe(true);
     expect(integrationStatus(["gsc_sync"]).find((i) => i.key === "moz")?.configured).toBe(false);
+  });
+});
+
+describe("ranking chart ticks", () => {
+  it("starts at 1 without a cramped second tick", () => {
+    expect(rankTicks(niceTicks(8))).toEqual([1, 4, 6, 8]);
+    expect(rankTicks(niceTicks(4))).toEqual([1, 2, 3, 4]);
+    expect(rankTicks(niceTicks(18))).toEqual([1, 5, 10, 15, 20]);
   });
 });

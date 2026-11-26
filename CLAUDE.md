@@ -12,4 +12,7 @@
   Rebuild the bundle with `npm run build:runner` and commit it.
 * The dashboard never modifies the live website directly; approved changes become PRs on `engriqbalsaid/top-tier`,
   which must follow that repo's bilingual (EN + AR) rules.
+* Server pages must not pass functions (render props, formatters, callbacks) to client components; Next.js rejects them
+  at render time, which typecheck and build do not catch. Use named options (`valueFormat="decimal"`) and the
+  `ActionForm` / `SubmitButton` / `FieldError` helpers. Render each changed page before committing.
 * Run `npm test && npm run typecheck && npm run lint && npm run build` before committing.

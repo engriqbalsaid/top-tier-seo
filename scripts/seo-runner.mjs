@@ -27149,11 +27149,336 @@ var indexInspection = async (ctx) => {
   };
 };
 
+// src/lib/moz/client.ts
+var MOZ_ENDPOINT = "https://api.moz.com/jsonrpc";
+var MOZ_METHODS = {
+  siteMetrics: "data.site.metrics.fetch",
+  linkingDomains: "data.site.linking-domain.list",
+  keywordMetrics: "data.keyword.metrics.fetch"
+};
+var MozApiError = class extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+  code;
+};
+var MozShapeError = class extends Error {
+};
+var isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+function pick(obj, keys) {
+  if (!isObj(obj)) return null;
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === "number" && Number.isFinite(v)) return v;
+    if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) return Number(v);
+  }
+  return null;
+}
+var describe = (v) => isObj(v) ? `{${Object.keys(v).slice(0, 15).join(", ")}}` : Array.isArray(v) ? `array(${v.length})` : typeof v;
+async function mozCall(o, method, data) {
+  const fetchImpl = o.fetchImpl ?? fetch;
+  for (let attempt = 0; ; attempt++) {
+    const timeout = AbortSignal.timeout(6e4);
+    const res = await fetchImpl(MOZ_ENDPOINT, {
+      method: "POST",
+      headers: { "x-moz-token": o.token, "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: `${method}-${Date.now()}-${attempt}`, method, params: { data } }),
+      signal: o.signal ? AbortSignal.any([o.signal, timeout]) : timeout
+    });
+    const body = await res.json().catch(() => null);
+    if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+      await new Promise((r) => setTimeout(r, 2 ** attempt * 1500));
+      continue;
+    }
+    if (body?.error) throw new MozApiError(body.error.code, `Moz ${method}: ${body.error.message ?? "error"} (code ${body.error.code ?? res.status})`);
+    if (!res.ok) throw new MozApiError(res.status, `Moz ${method}: HTTP ${res.status}`);
+    if (!isObj(body?.result)) throw new MozShapeError(`Moz ${method}: unexpected response ${describe(body)}`);
+    return body.result;
+  }
+}
+async function siteMetrics(o, domain) {
+  const result = await mozCall(o, MOZ_METHODS.siteMetrics, { site_query: { query: domain, scope: "domain" } });
+  const m = result.site_metrics ?? result.metrics ?? result;
+  if (!isObj(m)) throw new MozShapeError(`Moz site metrics: unexpected result ${describe(result)}`);
+  o.onRows?.(1);
+  const out = {
+    domain,
+    domain_authority: pick(m, ["domain_authority", "da"]),
+    page_authority: pick(m, ["page_authority", "pa"]),
+    spam_score: pick(m, ["spam_score"]),
+    linking_root_domains: pick(m, ["root_domains_to_root_domain", "linking_root_domains", "root_domains_to_page"]),
+    external_links: pick(m, ["external_pages_to_root_domain", "pages_to_root_domain", "external_links"]),
+    raw: m
+  };
+  if (out.domain_authority === null && out.linking_root_domains === null) {
+    throw new MozShapeError(`Moz site metrics: no authority fields in ${describe(m)}`);
+  }
+  return out;
+}
+function itemsOf(result) {
+  for (const k of ["linking_domains", "results", "domains", "items"]) if (Array.isArray(result[k])) return result[k];
+  return null;
+}
+function domainOf(item) {
+  for (const k of ["root_domain", "domain", "source_root_domain", "site"]) {
+    const v = item[k];
+    if (typeof v === "string" && v.includes(".")) return v.toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
+    if (isObj(v) && typeof v.query === "string") return v.query.toLowerCase();
+  }
+  return null;
+}
+async function linkingDomains(o, domain, max, pageSize = 50) {
+  const items = [];
+  let nextToken = null;
+  while (items.length < max) {
+    const limit = Math.min(pageSize, max - items.length);
+    const data = { site_query: { query: domain, scope: "domain" }, sort: "source_domain_authority", limit };
+    if (nextToken) data.next_token = nextToken;
+    const result = await mozCall(o, MOZ_METHODS.linkingDomains, data);
+    const list = itemsOf(result);
+    if (!list) throw new MozShapeError(`Moz linking domains: no list in ${describe(result)}`);
+    o.onRows?.(Math.max(list.length, 1));
+    for (const raw of list) {
+      if (!isObj(raw)) continue;
+      const d = domainOf(raw);
+      if (!d) continue;
+      items.push({
+        domain: d,
+        domain_authority: pick(raw, ["domain_authority", "source_domain_authority"]) ?? pick(raw.site_metrics, ["domain_authority"]),
+        spam_score: pick(raw, ["spam_score", "source_spam_score"]) ?? pick(raw.site_metrics, ["spam_score"]),
+        links_count: pick(raw, ["links", "link_count", "pages_to_root_domain", "to_target_links"])
+      });
+    }
+    nextToken = typeof result.next_token === "string" && result.next_token ? result.next_token : null;
+    if (!nextToken || list.length < limit) return { items, complete: true };
+  }
+  return { items, complete: false };
+}
+async function keywordMetrics(o, keyword, locale) {
+  const result = await mozCall(o, MOZ_METHODS.keywordMetrics, { serp_query: { keyword, locale, device: "desktop", engine: "google" } });
+  const m = result.keyword_metrics ?? result.metrics ?? result;
+  if (!isObj(m)) throw new MozShapeError(`Moz keyword metrics: unexpected result ${describe(result)}`);
+  o.onRows?.(1);
+  return {
+    volume: pick(m, ["volume", "search_volume", "monthly_volume"]),
+    difficulty: pick(m, ["difficulty"]),
+    organic_ctr: pick(m, ["organic_ctr"]),
+    priority: pick(m, ["priority"])
+  };
+}
+function bareDomain(input) {
+  return input.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[/?#].*$/, "");
+}
+
+// src/lib/runner/jobs/moz-weekly.ts
+var mozWeekly = async (ctx) => {
+  const token = ctx.env.MOZ_API_TOKEN?.trim();
+  if (!token) return { status: "skipped", summary: "MOZ_API_TOKEN is not set in the cron env file" };
+  const settings = await loadSettings(ctx.db);
+  const ownDomain = bareDomain(settings.site_url);
+  const snapshot = isoDate(ctx.now());
+  const { data: quota } = await ctx.db.rpc("moz_quota_status");
+  const q = quota ?? {};
+  const perRun = numParam(ctx.params, "max_rows_per_run", 5e3, 10, 1e6);
+  let budget = Math.min(perRun, q.limit ? Math.max(Number(q.limit) - Number(q.used ?? 0), 0) : perRun);
+  let rowsUsed = 0, requests = 0;
+  const moz = {
+    token,
+    fetchImpl: ctx.fetch,
+    signal: ctx.signal,
+    onRows: (n) => {
+      rowsUsed += n;
+      budget -= n;
+      requests++;
+    }
+  };
+  const counts = {};
+  const errors = [];
+  const step = async (name, needs, fn) => {
+    if (ctx.signal.aborted) return;
+    if (budget < needs) {
+      errors.push({ step: name, message: `skipped: needs about ${needs} Moz rows, ${Math.max(budget, 0)} left this run/month` });
+      return;
+    }
+    try {
+      await fn();
+    } catch (e) {
+      errors.push({ step: name, message: e.message });
+      if (e instanceof MozShapeError) ctx.log("moz_shape_error", { step: name, message: e.message });
+    }
+  };
+  const { data: competitors } = await ctx.db.from("competitors").select("id, domain").eq("active", true);
+  const comps = competitors ?? [];
+  await step("domain_metrics", 1 + comps.length, async () => {
+    const rows = [];
+    for (const d of [ownDomain, ...comps.map((c) => c.domain)]) {
+      if (ctx.signal.aborted) break;
+      rows.push({ ...await siteMetrics(moz, d), snapshot_date: snapshot });
+    }
+    if (!ctx.dryRun) {
+      const { error } = await ctx.db.rpc("ingest_domain_metrics", { p_rows: rows });
+      if (error) throw new Error(error.message);
+    }
+    counts.domains_measured = rows.length;
+    counts.domain_authority = rows[0]?.domain_authority ?? null;
+  });
+  const maxOwn = numParam(ctx.params, "max_linking_domains", 1e3, 10, 5e4);
+  await step("linking_domains", Math.min(maxOwn, 50), async () => {
+    const { items, complete } = await linkingDomains(moz, ownDomain, Math.min(maxOwn, Math.max(budget, 0)));
+    counts.linking_domains = items.length;
+    counts.linking_domains_complete = complete;
+    if (!ctx.dryRun) {
+      const { data, error } = await ctx.db.rpc("ingest_referring_domains", { p_rows: items, p_snapshot: snapshot, p_complete: complete });
+      if (error) throw new Error(error.message);
+      Object.assign(counts, { referring_new: data.new, referring_lost: data.lost });
+    }
+  });
+  const maxComp = numParam(ctx.params, "max_competitor_linking_domains", 300, 10, 1e4);
+  for (const c of comps) {
+    await step(`competitor_links:${c.domain}`, Math.min(maxComp, 50), async () => {
+      const { items } = await linkingDomains(moz, c.domain, Math.min(maxComp, Math.max(budget, 0)));
+      if (!ctx.dryRun) {
+        const { error } = await ctx.db.rpc("ingest_competitor_linking_domains", { p_competitor_id: c.id, p_rows: items, p_snapshot: snapshot });
+        if (error) throw new Error(error.message);
+      }
+      counts[`competitor_links_${c.domain}`] = items.length;
+    });
+  }
+  const maxKw = numParam(ctx.params, "max_keywords", 100, 0, 5e3);
+  const locale = typeof ctx.params.moz_locale === "string" ? ctx.params.moz_locale : "en-US";
+  if (maxKw > 0) {
+    await step("keyword_metrics", 1, async () => {
+      const staleBefore = new Date(ctx.now().getTime() - 30 * 864e5).toISOString();
+      const { data: kws, error } = await ctx.db.from("seo_keywords").select("id, keyword, locale").or(`metrics_updated_at.is.null,metrics_updated_at.lt.${staleBefore}`).order("tracked", { ascending: false }).limit(Math.min(maxKw, Math.max(budget, 0)));
+      if (error) throw new Error(error.message);
+      const rows = [];
+      for (const k of kws ?? []) {
+        if (ctx.signal.aborted || budget < 1) break;
+        const m = await keywordMetrics(moz, k.keyword, locale);
+        rows.push({ keyword_id: k.id, search_volume: m.volume, difficulty: m.difficulty, locale });
+      }
+      if (!ctx.dryRun && rows.length) {
+        const { error: e2 } = await ctx.db.rpc("ingest_keyword_metrics", { p_rows: rows });
+        if (e2) throw new Error(e2.message);
+      }
+      counts.keywords_measured = rows.length;
+      counts.keyword_locale = locale;
+    });
+  }
+  if (requests) await ctx.db.rpc("record_api_usage", { p_provider: "moz", p_operation: "weekly", p_requests: requests, p_units: rowsUsed, p_cost_usd: 0 });
+  counts.moz_rows_used = rowsUsed;
+  const anyDone = counts.domains_measured !== void 0 || counts.linking_domains !== void 0 || counts.keywords_measured !== void 0;
+  return {
+    status: ctx.signal.aborted ? "partial" : errors.length === 0 ? "succeeded" : anyDone ? "partial" : "failed",
+    counts,
+    errors,
+    summary: `DA ${counts.domain_authority ?? "\u2013"}; ${counts.linking_domains ?? 0} linking domains (+${counts.referring_new ?? 0} / -${counts.referring_lost ?? 0}); ${counts.keywords_measured ?? 0} keywords; ${rowsUsed} Moz rows`
+  };
+};
+
+// src/lib/serp/serper.ts
+var FEATURES = {
+  answerBox: "answer_box",
+  knowledgeGraph: "knowledge_graph",
+  peopleAlsoAsk: "people_also_ask",
+  places: "local_pack",
+  localResults: "local_pack",
+  topStories: "top_stories",
+  images: "images",
+  videos: "videos"
+};
+async function serperSearch(o, q, hl, location2 = "Dubai,Dubai,United Arab Emirates", num = 100) {
+  const fetchImpl = o.fetchImpl ?? fetch;
+  const timeout = AbortSignal.timeout(45e3);
+  const res = await fetchImpl("https://google.serper.dev/search", {
+    method: "POST",
+    headers: { "X-API-KEY": o.apiKey, "content-type": "application/json" },
+    body: JSON.stringify({ q, gl: "ae", hl, location: location2, num }),
+    signal: o.signal ? AbortSignal.any([o.signal, timeout]) : timeout
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok || !body) throw new Error(`Serper HTTP ${res.status}: ${String(body?.message ?? "no response")}`);
+  const organic = (Array.isArray(body.organic) ? body.organic : []).map((r) => r).filter((r) => typeof r.position === "number" && typeof r.link === "string");
+  const features = [...new Set(Object.keys(body).filter((k) => FEATURES[k] && (Array.isArray(body[k]) ? body[k].length > 0 : !!body[k])).map((k) => FEATURES[k]))];
+  return { organic, features };
+}
+var hostMatches = (link, domain) => {
+  try {
+    const h = bareDomain(new URL(link).hostname);
+    return h === domain || h.endsWith(`.${domain}`);
+  } catch {
+    return false;
+  }
+};
+function positionOf(organic, domain) {
+  const d = bareDomain(domain);
+  return organic.filter((r) => hostMatches(r.link, d)).sort((a, b) => a.position - b.position)[0] ?? null;
+}
+
+// src/lib/runner/jobs/rank-tracking.ts
+var rankTracking = async (ctx) => {
+  const apiKey = ctx.env.SERPER_API_KEY?.trim();
+  if (!apiKey) return { status: "skipped", summary: "SERPER_API_KEY is not set: daily SERP tracking is off (Search Console positions are still shown)" };
+  const settings = await loadSettings(ctx.db);
+  const own = bareDomain(settings.site_url);
+  const checkedOn = isoDate(ctx.now());
+  const max = numParam(ctx.params, "max_keywords", 200, 1, 2e3);
+  const pause = numParam(ctx.params, "pause_ms", 250, 0, 5e3);
+  const [{ data: kws, error }, { data: comps }] = await Promise.all([
+    ctx.db.from("seo_keywords").select("id, keyword, locale").eq("tracked", true).order("keyword").limit(max),
+    ctx.db.from("competitors").select("id, domain").eq("active", true)
+  ]);
+  if (error) throw new Error(`Could not list keywords: ${error.message}`);
+  if (!kws?.length) return { status: "skipped", summary: "No tracked keywords yet" };
+  const rows = [];
+  const errors = [];
+  let requests = 0, ranked = 0;
+  for (const k of kws) {
+    if (ctx.signal.aborted) break;
+    try {
+      requests++;
+      const page = await serperSearch({ apiKey, fetchImpl: ctx.fetch, signal: ctx.signal }, k.keyword, k.locale === "ar" ? "ar" : "en");
+      const ours = positionOf(page.organic, own);
+      if (ours) ranked++;
+      rows.push({
+        keyword_id: k.id,
+        checked_on: checkedOn,
+        device: "desktop",
+        position: ours?.position ?? null,
+        ranking_url: ours ? toPageRef(ours.link, settings.site_url)?.url ?? ours.link : null,
+        serp_features: page.features,
+        competitors: (comps ?? []).map((c) => ({ c, hit: positionOf(page.organic, c.domain) })).filter((x) => x.hit).map((x) => ({ competitor_id: x.c.id, position: x.hit.position, url: x.hit.link }))
+      });
+    } catch (e) {
+      if (ctx.signal.aborted) break;
+      errors.push({ keyword: k.keyword, message: e.message });
+      if (errors.length >= 5 && rows.length === 0) break;
+    }
+    if (pause) await new Promise((r) => setTimeout(r, pause));
+  }
+  if (!ctx.dryRun) {
+    for (let i = 0; i < rows.length; i += 50) {
+      const { error: e } = await ctx.db.rpc("ingest_rankings", { p_rows: rows.slice(i, i + 50) });
+      if (e) throw new Error(`ingest_rankings failed: ${e.message}`);
+    }
+  }
+  if (requests) await ctx.db.rpc("record_api_usage", { p_provider: "serper", p_operation: "search", p_requests: requests, p_units: requests, p_cost_usd: 0 });
+  return {
+    status: ctx.signal.aborted ? "partial" : errors.length === 0 ? "succeeded" : rows.length ? "partial" : "failed",
+    counts: { keywords_checked: rows.length, in_top_100: ranked, requests },
+    errors: errors.slice(0, 10),
+    summary: `Checked ${rows.length} keyword(s): ${ranked} in Google's top 100 for Dubai`
+  };
+};
+
 // src/lib/runner/tasks.ts
 var TASK_HANDLERS = {
   gsc_sync: gscSync,
   ga4_sync: ga4Sync,
-  index_inspection: indexInspection
+  index_inspection: indexInspection,
+  moz_weekly: mozWeekly,
+  rank_tracking: rankTracking
 };
 
 // src/lib/runner/run.ts

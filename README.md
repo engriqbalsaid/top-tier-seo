@@ -9,7 +9,7 @@ https://www.toptiertechservices.com/ (repo `engriqbalsaid/top-tier`).
 Stack: Next.js 16 (App Router, webpack build) · TypeScript · Tailwind CSS 4 · Supabase (Postgres, Auth, Row Level Security) ·
 Zod · Vitest. Later phases add the Claude API, Google Search Console/GA4, PageSpeed, Moz and a GitHub App.
 
-## Status: phase 2 (Google data)
+## Status: phase 3 (authority, keywords, competitors)
 
 | Area | What exists |
 |---|---|
@@ -18,6 +18,7 @@ Zod · Vitest. Later phases add the Claude API, Google Search Console/GA4, PageS
 | Database | `supabase/migrations/`: core tables, functions, RLS (phase 1); Google data tables, idempotent ingest and report functions (phase 2) |
 | Scheduled jobs | `scripts/seo-runner.mjs`: one-shot runner for Hostinger cron (job lock, 25-minute limit, run log) |
 | Google (phase 2) | Search Console, GA4, sitemap and URL Inspection imports (`gsc_sync`, `ga4_sync`, `index_inspection`); Search Console, Analytics and Sitemap & indexing pages; executive dashboard with 28-day trends. Setup: [docs/GOOGLE.md](docs/GOOGLE.md) |
+| Phase 3 | Keywords & rankings (library, Search Console figures, daily Dubai ranks via Serper), Backlinks (Moz DA, referring domains, link gap), Competitors, Cannibalization; jobs `moz_weekly`, `rank_tracking`. Setup: [docs/MOZ.md](docs/MOZ.md) |
 | Security | noindex on everything, security headers, secrets only in server env vars, append-only activity log, admin-only settings and roles |
 
 ## Local development
@@ -64,6 +65,7 @@ src/lib/               auth, roles, env status, module registry, schemas, Supaba
 src/lib/runner/        scheduled runner (config, run lifecycle, db check, task registry, jobs/)
 src/lib/google/        service-account auth, Search Console and GA4 API clients (no SDK)
 src/lib/seo/           URL normalisation, page types, sitemap parsing, dates
+src/lib/moz/, serp/    Moz API adapter (all Moz-specific details in one file), Serper client
 scripts/               seo-runner.ts (source), seo-runner.mjs (generated bundle), build-runner.mjs
 tests/db, tests/unit   tests
 ```

@@ -36,3 +36,8 @@ export function chunkRange(fromIso: string, toIso: string, size: number): { star
 export function ga4Date(yyyymmdd: string): string {
   return `${yyyymmdd.slice(0, 4)}-${yyyymmdd.slice(4, 6)}-${yyyymmdd.slice(6, 8)}`;
 }
+
+/** Today's date minus `days`, as YYYY-MM-DD (UTC). */
+export function isoDaysAgo(days: number, now: Date = new Date()): string {
+  return addDays(isoDate(now), -days);
+}

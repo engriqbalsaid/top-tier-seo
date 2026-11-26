@@ -23,12 +23,30 @@ export function niceTicks(max: number, count = 4): number[] {
   return ticks;
 }
 
+/** Rankings start at 1: label the top "1" and drop the next tick if it would sit cramped right under it. */
+export function rankTicks(raw: number[]): number[] {
+  const step = raw[1] - raw[0];
+  return [1, ...raw.slice(1).filter((t, i) => i > 0 || t - 1 >= step * 0.75)];
+}
+
 /**
  * Single-series daily line chart (one measure per chart: two measures of different scale get two charts).
  * Hover or arrow keys move a crosshair that snaps to the nearest day; the tooltip shows the value.
  * A table view of the same numbers is always available below the chart.
  */
-export function LineChart({ data, label, format = fmtInt }: { data: Point[]; label: string; format?: (n: number) => string }) {
+const FORMATS = { int: fmtInt, decimal: (n: number) => n.toFixed(1) } as const;
+
+export function LineChart({ data, label, valueFormat = "int", invert = false, summary }: {
+  data: Point[]; label: string;
+  /** What the table-view summary shows: a sum for counts (clicks, sessions), the latest value for scores
+   *  (Domain Authority), the best value for rankings. Defaults to "best" when inverted, else "total". */
+  summary?: "total" | "latest" | "best";
+  /** A name, not a function: server pages cannot pass functions to this client component. */
+  valueFormat?: keyof typeof FORMATS;
+  /** For rankings: 1 at the top, larger (worse) numbers further down. */
+  invert?: boolean;
+}) {
+  const format = FORMATS[valueFormat];
   const wrap = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(640);
   const [active, setActive] = useState<number | null>(null);
@@ -44,19 +62,22 @@ export function LineChart({ data, label, format = fmtInt }: { data: Point[]; lab
 
   const { ticks, x, y, path } = useMemo(() => {
     const values = data.map((d) => d.value ?? 0);
-    const ticks = niceTicks(Math.max(...values, 0));
-    const top = ticks[ticks.length - 1] || 1;
+    const raw = niceTicks(Math.max(...values, 0));
+    const ticks = invert ? rankTicks(raw) : raw;
+    const top = raw[raw.length - 1] || 1;
     const innerW = width - PAD.left - PAD.right;
     const innerH = HEIGHT - PAD.top - PAD.bottom;
     const x = (i: number) => PAD.left + (data.length <= 1 ? innerW / 2 : (i / (data.length - 1)) * innerW);
-    const y = (v: number) => PAD.top + innerH - (v / top) * innerH;
+    const y = invert
+      ? (v: number) => PAD.top + ((v - 1) / Math.max(top - 1, 1)) * innerH
+      : (v: number) => PAD.top + innerH - (v / top) * innerH;
     let path = "";
     data.forEach((d, i) => {
       if (d.value == null) return;
       path += `${path && data[i - 1]?.value != null ? "L" : "M"}${x(i).toFixed(1)},${y(d.value).toFixed(1)}`;
     });
     return { ticks, x, y, path };
-  }, [data, width]);
+  }, [data, width, invert]);
 
   if (!data.length) return <p className="py-8 text-center text-sm text-ink-500">No data for this period.</p>;
 
@@ -76,6 +97,12 @@ export function LineChart({ data, label, format = fmtInt }: { data: Point[]; lab
   };
   const a = active != null ? data[active] : null;
   const total = data.reduce((s, d) => s + (d.value ?? 0), 0);
+  const known = data.filter((d) => d.value != null);
+  const mode = summary ?? (invert ? "best" : "total");
+  const summaryText = !known.length ? "no data"
+    : mode === "total" ? `total ${format(total)}`
+    : mode === "latest" ? `latest ${format(known[known.length - 1].value!)}`
+    : `best ${format(invert ? Math.min(...known.map((d) => d.value!)) : Math.max(...known.map((d) => d.value!)))}`;
   const last = data[data.length - 1];
 
   return (
@@ -99,6 +126,8 @@ export function LineChart({ data, label, format = fmtInt }: { data: Point[]; lab
           </text>
         ) : null)}
         <path d={path} fill="none" stroke={SERIES} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+        {data.map((d, i) => d.value != null && data[i - 1]?.value == null && data[i + 1]?.value == null
+          ? <circle key={`p${d.date}`} cx={x(i)} cy={y(d.value)} r={3} fill={SERIES} /> : null)}
         {a && active != null && (
           <g pointerEvents="none">
             <line x1={x(active)} x2={x(active)} y1={PAD.top} y2={HEIGHT - PAD.bottom} stroke="#8f8888" strokeWidth={1} />
@@ -120,7 +149,7 @@ export function LineChart({ data, label, format = fmtInt }: { data: Point[]; lab
         </div>
       )}
       <details className="mt-1 text-xs text-ink-500">
-        <summary className="cursor-pointer select-none hover:text-ink-700">Table view · total {format(total)}</summary>
+        <summary className="cursor-pointer select-none hover:text-ink-700">Table view · {summaryText}</summary>
         <div className="mt-2 max-h-56 overflow-y-auto">
           <table id={tableId} className="w-full text-start">
             <thead><tr><th className="py-1 text-start font-medium">Date</th><th className="py-1 text-end font-medium">{label}</th></tr></thead>
