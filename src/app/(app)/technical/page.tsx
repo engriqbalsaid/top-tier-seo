@@ -1,0 +1,164 @@
+import type { Metadata } from "next";
+import { CircleAlert, Info, TriangleAlert } from "lucide-react";
+import { NoDataYet } from "@/components/no-data";
+import { Badge, Card, CardBody, CardHeader, EmptyState, PageHeader, Stat } from "@/components/ui";
+import { ISSUE_INFO } from "@/lib/audit/analyze";
+import { requireUser } from "@/lib/auth";
+import { fmtInt } from "@/lib/format";
+import { formatDubai } from "@/lib/utils";
+
+export const metadata: Metadata = { title: "Technical audit" };
+
+interface Overview {
+  pages: number; audited: number; last_audit: string | null; critical: number; warning: number; info: number; pages_with_critical: number;
+  by_code: { code: string; severity: "critical" | "warning" | "info"; pages: number }[];
+  psi_tested: number; psi_avg: number | null; cwv_poor: number; duplicate_titles: number; duplicate_meta: number; orphans: number; broken_links: number;
+}
+interface SiteIssues {
+  duplicate_titles: { value: string; locale: string; paths: string[] }[]; duplicate_meta: { value: string; locale: string; paths: string[] }[];
+  broken_links: { source: string; target: string; status: number; anchor: string | null }[];
+  orphans: { path: string; locale: string; page_type: string }[]; hreflang_not_returned: { page: string; points_to: string }[];
+}
+
+const SEV = {
+  critical: { tone: "error", Icon: CircleAlert, label: "critical" },
+  warning: { tone: "warning", Icon: TriangleAlert, label: "warning" },
+  info: { tone: "neutral", Icon: Info, label: "info" },
+} as const;
+
+function Sev({ s }: { s: keyof typeof SEV }) {
+  const { tone, Icon, label } = SEV[s];
+  return <Badge tone={tone}><Icon className="me-1 size-3" aria-hidden />{label}</Badge>;
+}
+
+const cwv = (v: number | null, good: number, poor: number, fmt: (n: number) => string) => {
+  if (v == null) return <span className="text-ink-400">–</span>;
+  const n = Number(v);
+  return <span className={n > poor ? "font-medium text-error" : n > good ? "text-warning" : "text-success"}>{fmt(n)}</span>;
+};
+
+export default async function TechnicalPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const { supabase } = await requireUser();
+  const sp = await searchParams;
+  const { data } = await supabase.rpc("technical_overview");
+  const o = data as Overview | null;
+  const header = <PageHeader title="Technical audit" description="Every page in the sitemap is crawled weekly: status, redirects, indexing, canonical, hreflang, titles, headings, structured data, images and speed." />;
+  if (!o?.audited) return <>{header}<NoDataYet source="audit" task="technical_audit" /></>;
+
+  const code = typeof sp.issue === "string" && ISSUE_INFO[sp.issue] ? sp.issue : null;
+  const [{ data: site }, { data: issuePages }, { data: speed }] = await Promise.all([
+    supabase.rpc("site_issues"),
+    code ? supabase.from("audit_issues").select("id, details, first_seen_at, seo_pages(path, url, locale)").eq("issue_code", code).is("resolved_at", null).limit(300)
+      : Promise.resolve({ data: null }),
+    supabase.from("seo_pages").select("id, path, url, locale, performance_score, lcp_ms, cls, inp_ms, cwv_source, psi_tested_at")
+      .not("psi_tested_at", "is", null).order("performance_score", { ascending: true }).limit(50),
+  ]);
+  const s = site as SiteIssues | null;
+
+  return (
+    <>
+      {header}
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <Stat label="Pages audited" value={`${fmtInt(o.audited)} / ${fmtInt(o.pages)}`} hint={`last crawl ${formatDubai(o.last_audit)}`} />
+        <Stat label="Critical issues" value={fmtInt(o.critical)} hint={`on ${fmtInt(o.pages_with_critical)} page(s)`} />
+        <Stat label="Warnings · info" value={`${fmtInt(o.warning)} · ${fmtInt(o.info)}`} />
+        <Stat label="PageSpeed (mobile)" value={o.psi_avg == null ? "–" : `${o.psi_avg} / 100`} hint={`${o.psi_tested} page(s) tested · ${o.cwv_poor} with poor Core Web Vitals`} />
+      </div>
+
+      <Card className="mt-6">
+        <CardHeader title="Issues by type" description="Select an issue to see the affected pages. Issues close automatically when a later crawl no longer finds them." />
+        <CardBody className="overflow-x-auto p-0">
+          {!o.by_code.length ? <div className="p-5"><EmptyState title="No page issues found" /></div> : (
+            <table className="w-full min-w-[640px] text-sm">
+              <tbody className="divide-y divide-ink-100">
+                {o.by_code.map((c) => (
+                  <tr key={c.code} className={c.code === code ? "bg-red-50/40" : "hover:bg-ink-50"}>
+                    <td className="px-4 py-2.5"><Sev s={c.severity} /></td>
+                    <td className="px-4 py-2.5">
+                      <a href={`/technical?issue=${c.code}#pages`} className="font-medium text-ink-900 hover:text-red-700">{ISSUE_INFO[c.code]?.title ?? c.code}</a>
+                      <p className="text-xs text-ink-500">{ISSUE_INFO[c.code]?.fix}</p>
+                    </td>
+                    <td className="px-4 py-2.5 text-end tabular-nums text-ink-800">{fmtInt(c.pages)} page(s)</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </CardBody>
+      </Card>
+
+      {code && (
+        <Card className="mt-6" id="pages">
+          <CardHeader title={`${ISSUE_INFO[code].title}: ${(issuePages ?? []).length} page(s)`} description={ISSUE_INFO[code].fix} />
+          <CardBody className="p-0">
+            <ul className="divide-y divide-ink-100 text-sm">
+              {(issuePages ?? []).map((i) => {
+                const pg = i.seo_pages as unknown as { path: string; url: string; locale: string } | null;
+                const details = Object.entries((i.details ?? {}) as Record<string, unknown>).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(" → ") : String(v)}`).join(" · ");
+                return (
+                  <li key={i.id} className="px-4 py-2.5">
+                    <a href={pg?.url} target="_blank" rel="noreferrer" className="text-ink-900 hover:text-red-700"><Badge className="me-1.5">{pg?.locale.toUpperCase()}</Badge><bdi>{pg?.path}</bdi></a>
+                    {details && <p className="mt-0.5 break-all text-xs text-ink-500">{details}</p>}
+                  </li>
+                );
+              })}
+            </ul>
+          </CardBody>
+        </Card>
+      )}
+
+      <div className="mt-6 grid gap-6 xl:grid-cols-2">
+        <SiteList title={`Duplicate titles (${s?.duplicate_titles.length ?? 0})`} description="Pages in the same language sharing a title compete with each other."
+          items={(s?.duplicate_titles ?? []).map((d) => ({ key: d.value, main: d.value, sub: d.paths.join(" · ") }))} />
+        <SiteList title={`Duplicate meta descriptions (${s?.duplicate_meta.length ?? 0})`} description="Write a unique description for each page."
+          items={(s?.duplicate_meta ?? []).map((d) => ({ key: d.value, main: d.value, sub: d.paths.join(" · ") }))} />
+        <SiteList title={`Broken internal links (${s?.broken_links.length ?? 0})`} description="Links from your pages to pages that return an error."
+          items={(s?.broken_links ?? []).map((b, i) => ({ key: `${b.source}${b.target}${i}`, main: `${b.source} → ${b.target}`, sub: `HTTP ${b.status}${b.anchor ? ` · anchor "${b.anchor}"` : ""}` }))} />
+        <SiteList title={`hreflang not returned (${s?.hreflang_not_returned.length ?? 0})`} description="A page names its other-language version, but that page does not point back."
+          items={(s?.hreflang_not_returned ?? []).map((h, i) => ({ key: `${h.page}${i}`, main: h.page, sub: `points to ${h.points_to}, which does not link back` }))} />
+      </div>
+
+      <Card className="mt-6">
+        <CardHeader title="Core Web Vitals (mobile)" description="Worst first. Field = real visitors (Chrome UX Report); lab = a single Lighthouse test. Good: LCP ≤ 2.5 s, CLS ≤ 0.1, INP ≤ 200 ms." />
+        <CardBody className="overflow-x-auto p-0">
+          {!speed?.length ? <div className="p-5"><EmptyState title="No PageSpeed results yet">Run the pagespeed job.</EmptyState></div> : (
+            <table className="w-full min-w-[640px] text-sm">
+              <thead className="border-b border-ink-100 text-xs uppercase tracking-wide text-ink-500">
+                <tr>{["Page", "Score", "LCP", "CLS", "INP", "Data"].map((h, i) => <th key={h} className={`px-4 py-2.5 font-medium ${i ? "text-end" : "text-start"}`}>{h}</th>)}</tr>
+              </thead>
+              <tbody className="divide-y divide-ink-100">
+                {speed.map((p) => (
+                  <tr key={p.id}>
+                    <td className="px-4 py-2"><a href={p.url} target="_blank" rel="noreferrer" className="text-ink-900 hover:text-red-700"><bdi>{p.path}</bdi></a></td>
+                    <td className="px-4 py-2 text-end tabular-nums">{cwv(p.performance_score == null ? null : 100 - Number(p.performance_score), 10, 50, (n) => String(100 - n))}</td>
+                    <td className="px-4 py-2 text-end tabular-nums">{cwv(p.lcp_ms, 2500, 4000, (n) => `${(n / 1000).toFixed(1)} s`)}</td>
+                    <td className="px-4 py-2 text-end tabular-nums">{cwv(p.cls, 0.1, 0.25, (n) => n.toFixed(2))}</td>
+                    <td className="px-4 py-2 text-end tabular-nums">{cwv(p.inp_ms, 200, 500, (n) => `${Math.round(n)} ms`)}</td>
+                    <td className="px-4 py-2 text-end text-xs text-ink-500">{p.cwv_source}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </CardBody>
+      </Card>
+    </>
+  );
+}
+
+function SiteList({ title, description, items }: { title: string; description: string; items: { key: string; main: string; sub: string }[] }) {
+  return (
+    <Card>
+      <CardHeader title={title} description={description} />
+      <CardBody>
+        {!items.length ? <EmptyState title="None found" /> : (
+          <ul className="max-h-72 space-y-2 overflow-y-auto text-sm">
+            {items.slice(0, 50).map((i) => (
+              <li key={i.key}><p className="text-ink-900" dir="auto">{i.main}</p><p className="break-all text-xs text-ink-500" dir="auto">{i.sub}</p></li>
+            ))}
+          </ul>
+        )}
+      </CardBody>
+    </Card>
+  );
+}

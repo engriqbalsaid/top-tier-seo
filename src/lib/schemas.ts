@@ -82,3 +82,9 @@ export const opportunitySchema = z.object({
 });
 
 export const dismissSchema = z.object({ query_id: z.uuid(), note: optionalText(z.string().max(500)) });
+
+// ------------------------------------------------------------------ phase 4
+export const suggestionStatusSchema = z.object({
+  id: z.uuid(),
+  status: z.enum(["new", "planned", "done", "dismissed"]),
+});
