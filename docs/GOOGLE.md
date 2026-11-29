@@ -23,7 +23,23 @@ option A in `docs/HOSTINGER.md`), and also in the cron env file if you use the s
 
 **Search Console:** https://search.google.com/search-console → property `toptiertechservices.com` →
 Settings → **Users and permissions → Add user**. Paste the service account email, permission **Restricted**
-(read-only is enough).
+(read-only is enough for the reports). To let the `index_submit` job resubmit the sitemap, choose **Full**
+instead (or change it later: click the user → Full). Full lets it submit sitemaps; it never changes the website.
+
+### Submitting unindexed pages
+
+The `index_submit` job (Sitemap & indexing → **Submit now**, or daily at 07:30 Dubai when enabled) uses only methods
+allowed for ordinary pages:
+
+* **Google:** resubmits the sitemap with the Search Console API, so Google re-reads it. Needs **Full** permission above.
+* **IndexNow** (Bing, Yandex, Seznam, Naver): sends every unindexed page that a crawl can help. Set `INDEXNOW_KEY` to
+  `a85bbfcf40344e9995002bbdec5aec9b`; the website already serves the matching file at `/a85bbfcf40344e9995002bbdec5aec9b.txt`.
+* Pages Google rejected for a reason on the page (noindex, redirect, 404, canonical, robots.txt) are **not** submitted:
+  the page lists each one with the fix. A page is re-sent at most once every 7 days.
+
+Google's **Indexing API is not used**: Google allows it only for job-posting and livestream pages and can revoke access
+if it is used for other pages. For a few important pages, open **Inspect in Search Console** from the list and click
+**Request indexing**.
 
 **Google Analytics 4:** https://analytics.google.com → Admin → *Property* → **Property access management → +
 → Add users**. Paste the email, role **Viewer**, untick "Notify new users". Note the **Property ID**

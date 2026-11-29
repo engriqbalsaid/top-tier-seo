@@ -83,6 +83,7 @@ curl -fsS -X POST -H "Authorization: Bearer YOUR_CRON_SECRET" "https://seo.topti
 | `ga4_sync` | `45 1 * * *` | 05:45 daily |
 | `rank_tracking` | `0 2 * * *` | 06:00 daily |
 | `index_inspection` | `0 3 * * *` | 07:00 daily |
+| `index_submit` | `30 3 * * *` | 07:30 daily (sitemap to Google, unindexed pages to IndexNow) |
 | `moz_weekly` | `0 5 * * 0` | Sun 09:00 |
 | `technical_audit` | `0 */2 * * 6,0` | every 2 h at weekends (re-checks the pages audited longest ago) |
 | `pagespeed` | `0 6 * * 6` | Sat 10:00 |

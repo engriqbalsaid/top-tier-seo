@@ -4,7 +4,10 @@ import { CircleAlert, CircleCheck, CircleDashed } from "lucide-react";
 import { FilterGroup, FilterRow } from "@/components/filters";
 import { NoDataYet } from "@/components/no-data";
 import { Badge, Card, CardBody, CardHeader, EmptyState, PageHeader, Stat } from "@/components/ui";
-import { requireUser } from "@/lib/auth";
+import { runTaskNow } from "@/app/actions/settings";
+import { ActionForm, SubmitButton } from "@/components/action-form";
+import { requireUser, roleAtLeast } from "@/lib/auth";
+import { classifyIndexState } from "@/lib/seo/index-submit";
 import { fmtInt } from "@/lib/format";
 import { formatDubai } from "@/lib/utils";
 
@@ -39,7 +42,8 @@ function VerdictBadge({ verdict }: { verdict: string | null }) {
 }
 
 export default async function IndexingPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const { supabase } = await requireUser();
+  const { supabase, profile } = await requireUser();
+  const isAdmin = roleAtLeast(profile?.role, "admin");
   const sp = await searchParams;
   const view = VIEWS.find((v) => v.key === sp.view)?.key ?? "problems";
   const { data } = await supabase.rpc("indexing_overview");
@@ -54,7 +58,24 @@ export default async function IndexingPage({ searchParams }: { searchParams: Pro
   if (view === "problems") query = query.not("index_verdict", "is", null).neq("index_verdict", "PASS");
   if (view === "unpaired") query = query.is("alternate_page_id", null);
   if (view === "uninspected") query = query.is("last_inspected_at", null);
-  const { data: pages } = await query.order("path").limit(500);
+  const [{ data: pages }, { data: subs }, { data: settings }] = await Promise.all([
+    query.order("path").limit(500),
+    supabase.from("index_submissions").select("page_id, url, channel, status, message, run_id, submitted_at").order("submitted_at", { ascending: false }).limit(2000),
+    supabase.from("seo_settings").select("gsc_site_url").maybeSingle(),
+  ]);
+  type Sub = { page_id: string | null; url: string; channel: string; status: string; message: string | null; run_id: string | null; submitted_at: string };
+  const subRows = (subs ?? []) as Sub[];
+  const lastSent = new Map<string, string>();
+  for (const r of subRows) if (r.page_id && r.status === "sent" && !lastSent.has(r.page_id)) lastSent.set(r.page_id, r.submitted_at);
+  const lastSitemap = subRows.find((r) => r.channel === "google_sitemap");
+  const lastIndexNow = subRows.find((r) => r.channel === "indexnow");
+  const lastIndexNowRun = lastIndexNow ? subRows.filter((r) => r.channel === "indexnow" && r.run_id === lastIndexNow.run_id) : [];
+  const { data: unindexed } = await supabase.from("seo_pages").select("index_verdict, index_coverage_state")
+    .eq("in_sitemap", true).is("removed_at", null).not("index_verdict", "is", null).neq("index_verdict", "PASS").limit(10000);
+  const fixCount = (unindexed ?? []).filter((p) => classifyIndexState(p.index_coverage_state, p.index_verdict).action === "fix").length;
+  const gscProperty = settings?.gsc_site_url ?? null;
+  const inspectLink = (url: string) => gscProperty
+    ? `https://search.google.com/search-console/inspect?resource_id=${encodeURIComponent(gscProperty)}&id=${encodeURIComponent(url)}` : null;
 
   const snap = o.last_snapshot;
   return (
@@ -106,6 +127,38 @@ export default async function IndexingPage({ searchParams }: { searchParams: Pro
         </Card>
       </div>
 
+      <Card className="mt-6">
+        <CardHeader title="Submit unindexed pages"
+          description="Resubmits the sitemap to Google (Search Console API) and sends unindexed pages to IndexNow (Bing, Yandex and others). Pages with a problem on the page itself are not submitted until it is fixed."
+          action={isAdmin ? (
+            <ActionForm action={runTaskNow} className="flex flex-col items-end gap-1">
+              <input type="hidden" name="task_key" value="index_submit" />
+              <SubmitButton pendingText="Starting…">Submit now</SubmitButton>
+            </ActionForm>
+          ) : undefined} />
+        <CardBody className="grid gap-4 text-sm sm:grid-cols-3">
+          <div>
+            <p className="text-xs uppercase tracking-wide text-ink-500">Not indexed</p>
+            <p className="mt-1 text-ink-900"><span className="text-lg font-semibold tabular-nums">{fmtInt(o.not_indexed - fixCount)}</span> to submit · <span className="tabular-nums">{fmtInt(fixCount)}</span> need a fix first</p>
+          </div>
+          <div>
+            <p className="text-xs uppercase tracking-wide text-ink-500">Google sitemap</p>
+            <p className="mt-1 text-ink-900">{lastSitemap ? <>{lastSitemap.status === "sent" ? "Resubmitted" : <span className="text-error">Failed</span>} {formatDubai(lastSitemap.submitted_at)}</> : "Not submitted yet"}</p>
+            {lastSitemap?.status === "failed" && <p className="mt-0.5 text-xs text-error">{lastSitemap.message}</p>}
+          </div>
+          <div>
+            <p className="text-xs uppercase tracking-wide text-ink-500">IndexNow</p>
+            <p className="mt-1 text-ink-900">{lastIndexNow ? <>{fmtInt(lastIndexNowRun.filter((r) => r.status === "sent").length)} page(s) sent {formatDubai(lastIndexNow.submitted_at)}</> : "Not sent yet"}</p>
+            {lastIndexNow?.status === "failed" && <p className="mt-0.5 text-xs text-error">{lastIndexNow.message}</p>}
+          </div>
+          <p className="text-xs text-ink-500 sm:col-span-3">
+            Google&apos;s Indexing API is not used: Google allows it only for job postings and livestreams, and using it for other pages can get access revoked.
+            For an important page, use <b>Inspect</b> below and click &ldquo;Request indexing&rdquo; in Search Console (a few per day).
+            {isAdmin ? " The job also runs daily at 07:30 Dubai when enabled in Settings; a page is re-sent at most once a week." : ""}
+          </p>
+        </CardBody>
+      </Card>
+
       <div className="mt-6">
         <FilterRow note={`${pages?.length ?? 0} page(s)${(pages?.length ?? 0) === 500 ? " (first 500)" : ""}`}>
           <FilterGroup basePath="/indexing" param="view" options={VIEWS} current={view} params={{ view }} label="Pages to show" />
@@ -120,6 +173,7 @@ export default async function IndexingPage({ searchParams }: { searchParams: Pro
                     <th className="px-4 py-2.5 text-start font-medium">Type</th>
                     <th className="px-4 py-2.5 text-start font-medium">Index status</th>
                     <th className="px-4 py-2.5 text-start font-medium">Last inspected</th>
+                    {view === "problems" && <th className="px-4 py-2.5 text-start font-medium">What to do</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-ink-100">
@@ -136,7 +190,21 @@ export default async function IndexingPage({ searchParams }: { searchParams: Pro
                         <VerdictBadge verdict={p.index_verdict} />
                         {p.index_coverage_state && <p className="mt-0.5 text-xs text-ink-500">{p.index_coverage_state}</p>}
                       </td>
-                      <td className="px-4 py-2 text-xs text-ink-500">{formatDubai(p.last_inspected_at)}</td>
+                      <td className="px-4 py-2 text-xs text-ink-500">
+                        {formatDubai(p.last_inspected_at)}
+                        {lastSent.has(p.id) && <p className="mt-0.5">submitted {formatDubai(lastSent.get(p.id)!)}</p>}
+                      </td>
+                      {view === "problems" && (() => {
+                        const a = classifyIndexState(p.index_coverage_state, p.index_verdict);
+                        const link = inspectLink(p.url);
+                        return (
+                          <td className="max-w-sm px-4 py-2 text-xs">
+                            <Badge tone={a.action === "fix" ? "warning" : "neutral"}>{a.action === "fix" ? `Fix: ${a.reason}` : "Submitted automatically"}</Badge>
+                            <p className="mt-1 text-ink-600">{a.advice}</p>
+                            {link && <a href={link} target="_blank" rel="noreferrer" className="mt-1 inline-block font-medium text-red-700 hover:underline">Inspect in Search Console</a>}
+                          </td>
+                        );
+                      })()}
                     </tr>
                   ))}
                 </tbody>

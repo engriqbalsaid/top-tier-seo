@@ -4,6 +4,8 @@ import { createSign } from "node:crypto";
 
 export const SCOPES = {
   searchConsole: "https://www.googleapis.com/auth/webmasters.readonly",
+  /** Read-write Search Console scope: needed only to submit sitemaps (the service account needs Full or Owner permission). */
+  searchConsoleWrite: "https://www.googleapis.com/auth/webmasters",
   analytics: "https://www.googleapis.com/auth/analytics.readonly",
 } as const;
 
