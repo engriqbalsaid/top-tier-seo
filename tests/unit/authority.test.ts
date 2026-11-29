@@ -34,6 +34,8 @@ describe("Moz client", () => {
     expect(m).toMatchObject({ domain_authority: 21, spam_score: 2, linking_root_domains: 57, external_links: 900 });
     expect(rows).toBe(1);
     expect(requests[0].headers.get("x-moz-token")).toBe("secret-token");
+    // Moz rejects request IDs with anything but letters, digits and hyphens (error -32654)
+    expect(String((requests[0].body as unknown as { id: string }).id)).toMatch(/^[A-Za-z0-9-]+$/);
     expect(requests[0].body).toMatchObject({ jsonrpc: "2.0", method: "data.site.metrics.fetch", params: { data: { site_query: { query: "toptiertechservices.com", scope: "domain" } } } });
   });
 
