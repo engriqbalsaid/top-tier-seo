@@ -86,6 +86,8 @@ curl -fsS -X POST -H "Authorization: Bearer YOUR_CRON_SECRET" "https://seo.topti
 | `moz_weekly` | `0 5 * * 0` | Sun 09:00 |
 | `technical_audit` | `0 */2 * * 6,0` | every 2 h at weekends (re-checks the pages audited longest ago) |
 | `pagespeed` | `0 6 * * 6` | Sat 10:00 |
+| `report_daily` | `0 17 * * *` | 21:00 daily (AI summary + email) |
+| `report_weekly` | `0 4 * * 1` | Mon 08:00 (AI summary + email) |
 
 Only jobs **enabled** in Settings run this way (others answer "disabled"). The call returns at once (HTTP 202)
 and the job continues in the background. Note that the secret is visible to anyone with access to your hPanel cron
@@ -114,7 +116,7 @@ another run of the same job still active.
 
 Implemented so far: `gsc_sync`, `ga4_sync`, `index_inspection` (set up with `docs/GOOGLE.md`), `moz_weekly`,
 `rank_tracking` (set up with `docs/MOZ.md`), and `technical_audit`, `pagespeed` (phase 4: run `index_inspection` first so the
-audit knows the pages; `pagespeed` uses `PAGESPEED_API_KEY`). Reports and AI jobs arrive in later phases.
+audit knows the pages; `pagespeed` uses `PAGESPEED_API_KEY`). `report_daily` and `report_weekly` (phase 5) use `ANTHROPIC_API_KEY` and, for email, `RESEND_API_KEY` and `NOTIFY_EMAIL_FROM`; without a Claude key they still save the figures.
 
 ## 4. Updates and rollback
 

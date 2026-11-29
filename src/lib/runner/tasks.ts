@@ -6,6 +6,7 @@ import { indexInspection } from "./jobs/index-inspection";
 import { mozWeekly } from "./jobs/moz-weekly";
 import { pagespeed } from "./jobs/pagespeed";
 import { rankTracking } from "./jobs/rank-tracking";
+import { reportDaily, reportWeekly } from "./jobs/reports";
 import { technicalAudit } from "./jobs/technical-audit";
 
 export interface TaskContext {
@@ -44,4 +45,6 @@ export const TASK_HANDLERS: Record<string, TaskHandler> = {
   rank_tracking: rankTracking,
   technical_audit: technicalAudit,
   pagespeed,
+  report_daily: reportDaily,
+  report_weekly: reportWeekly,
 };
