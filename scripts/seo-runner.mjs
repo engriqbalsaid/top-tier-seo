@@ -27274,7 +27274,7 @@ function bareDomain(input) {
 // src/lib/runner/jobs/moz-weekly.ts
 var mozWeekly = async (ctx) => {
   const token = ctx.env.MOZ_API_TOKEN?.trim();
-  if (!token) return { status: "skipped", summary: "MOZ_API_TOKEN is not set in the cron env file" };
+  if (!token) return { status: "skipped", summary: "MOZ_API_TOKEN is not set (add it to the web app environment variables)" };
   const settings = await loadSettings(ctx.db);
   const ownDomain = bareDomain(settings.site_url);
   const snapshot = isoDate(ctx.now());
@@ -27497,7 +27497,7 @@ async function runTask(db, o) {
   const { data: runId, error: startErr } = await db.rpc("start_run", {
     p_module: task.module,
     p_mode: task.task_key,
-    p_trigger: "cron",
+    p_trigger: o.trigger ?? "cron",
     p_dry_run: o.dryRun,
     p_host: o.host ?? null
   });

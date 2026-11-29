@@ -4,7 +4,8 @@ The dashboard reads Google data with a **service account**: a robot Google accou
 access to your Search Console property and GA4 property. There are no login screens, and you can revoke
 access at any time by removing its email address from both products.
 
-The key is only used by the scheduled jobs (cron). It goes in the cron env file, **not** in the web app.
+The key is only used by the scheduled jobs. Put it in the **web app's environment variables** (for *Run now* and
+option A in `docs/HOSTINGER.md`), and also in the cron env file if you use the standalone runner (option B).
 
 ## 1. Create the service account (Google Cloud, about 5 minutes)
 
@@ -34,7 +35,8 @@ Settings → **Users and permissions → Add user**. Paste the service account e
    * **Search Console property**: `sc-domain:toptiertechservices.com` for a Domain property (the default), or
      `https://www.toptiertechservices.com/` for a URL-prefix property. It must match the property in Search Console exactly.
    * **GA4 property ID**: the number from step 2.
-2. On the server, base64-encode the key on one line and add it to the cron env file (`$HOME/seo-runner.env`):
+2. Base64-encode the key on one line and add it to the web app's environment variables in hPanel (and to the cron
+   env file `$HOME/seo-runner.env` if you use the standalone runner):
    ```
    base64 -w0 seo-dashboard-key.json        # Linux;  macOS: base64 -i seo-dashboard-key.json
    ```
@@ -42,7 +44,9 @@ Settings → **Users and permissions → Add user**. Paste the service account e
    GOOGLE_SERVICE_ACCOUNT_JSON_B64=<the long base64 string>
    ```
    Then delete the downloaded `.json` file from any shared location.
-3. Test each job once by hand (`--dry-run` reads from Google but writes nothing):
+3. Test: **Settings → Scheduled jobs → Run now** on `gsc_sync`, `ga4_sync` and `index_inspection`, then refresh after a
+   minute. Each row shows the result or Google's exact error. With the standalone runner you can instead do a
+   dry run (`--dry-run` reads from Google but writes nothing):
    ```
    <node_binary> --env-file=$HOME/seo-runner.env <script_absolute_path> --task gsc_sync --dry-run
    <node_binary> --env-file=$HOME/seo-runner.env <script_absolute_path> --task ga4_sync --dry-run

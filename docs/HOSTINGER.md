@@ -59,52 +59,59 @@ the trigger that gives the first user the admin role.
 The dashboard must never be indexed. Every response carries `X-Robots-Tag: noindex`, `robots.txt` disallows
 everything, and the subdomain must not be added to the website's sitemap or to Search Console.
 
-## 3. Scheduled jobs (cron)
+## 3. Scheduled jobs
 
-The runner is `scripts/seo-runner.mjs`, a single self-contained file committed to the repo, so cron needs no
-build step. It reads its settings from an **env file**, because cron jobs do not see the web app's variables.
+**Run a job once:** Settings → Scheduled jobs → **Run now** (admins). The job runs in the background inside the
+web app, using the keys in the web app's environment variables. Refresh after a minute or two: the job's row shows
+its status, a summary and any problems (e.g. a missing key, or Google refusing access).
+**Run `gsc_sync`, `ga4_sync` and `index_inspection` once after setting up Google**, so the reports fill straight away.
 
-1. **Find the exact paths on the server.** Do not guess them. Create a temporary cron job (every minute) or
-   use the terminal if your plan has one:
+**Run jobs on a schedule** (pick one option):
+
+### Option A (simplest): cron calls the web app
+
+The web app already has all the keys, so a cron job only needs to call it. In hPanel → **Advanced → Cron Jobs**,
+add one job per task (times in UTC; Dubai is UTC+4), using your `CRON_SECRET`:
+
+```
+curl -fsS -X POST -H "Authorization: Bearer YOUR_CRON_SECRET" "https://seo.toptiertechservices.com/api/cron/run?task=gsc_sync"
+```
+
+| task | Schedule (UTC) | Dubai |
+|---|---|---|
+| `gsc_sync` | `30 1 * * *` | 05:30 daily |
+| `ga4_sync` | `45 1 * * *` | 05:45 daily |
+| `rank_tracking` | `0 2 * * *` | 06:00 daily |
+| `index_inspection` | `0 3 * * *` | 07:00 daily |
+| `moz_weekly` | `0 5 * * 0` | Sun 09:00 |
+
+Only jobs **enabled** in Settings run this way (others answer "disabled"). The call returns at once (HTTP 202)
+and the job continues in the background. Note that the secret is visible to anyone with access to your hPanel cron
+list; if that is a concern, use option B.
+
+### Option B: the standalone runner
+
+`scripts/seo-runner.mjs` runs a job directly with Node, outside the web app. It is useful if the web app restarts
+often or a job needs the full 25 minutes. It reads its settings from an **env file**, because cron jobs do not
+see the web app's variables.
+
+1. Find the exact paths on the server (a temporary cron job, or the terminal if your plan has one):
    ```
    cd <APP_DIR> && node scripts/seo-runner.mjs --print-deploy-info
    ```
-   `<APP_DIR>` is the folder holding `package.json`. The output gives `node_binary`, `script_absolute_path`,
-   `home`, `server_timezone` and a `suggested_cron_command`. Delete the temporary job afterwards.
-2. **Create the env file** at `<home>/seo-runner.env` from `.env.runner.example` (outside the web root), then
-   `chmod 600 <home>/seo-runner.env`.
-3. **Test the connection** (read-only, writes nothing). It must print only ✔ lines:
-   ```
-   <node_binary> --env-file=<home>/seo-runner.env <script_absolute_path> --db-test
-   ```
-4. **Create the cron jobs** (times are UTC; Dubai is UTC+4), each with this command shape:
+   Use `node_binary`, `script_absolute_path` and `home` from the output.
+2. Create `<home>/seo-runner.env` from `.env.runner.example` (outside the web root), then `chmod 600` it.
+3. Test it (read-only): `<node_binary> --env-file=<home>/seo-runner.env <script_absolute_path> --db-test`
+4. Add one cron job per task, with the schedules above:
    ```
    <node_binary> --env-file=<home>/seo-runner.env <script_absolute_path> --task <task_key> >> <home>/seo-runner.log 2>&1
    ```
 
-   | task_key | Schedule (UTC) | Dubai |
-   |---|---|---|
-   | `gsc_sync` | `30 1 * * *` | 05:30 daily |
-   | `ga4_sync` | `45 1 * * *` | 05:45 daily |
-   | `rank_tracking` | `0 2 * * *` | 06:00 daily |
-   | `index_inspection` | `0 3 * * *` | 07:00 daily |
-   | `technical_audit` | `0 */2 * * 6,0` | every 2 h at weekends (resumes until done) |
-   | `moz_weekly` | `0 5 * * 0` | Sun 09:00 |
-   | `ai_visibility` | `0 5 * * 3` | Wed 09:00 |
-   | `report_daily` | `0 17 * * *` | 21:00 daily |
-   | `report_weekly` | `0 4 * * 1` | Mon 08:00 |
-
-   Implemented so far: `gsc_sync`, `ga4_sync` and `index_inspection` (phase 2, set up with `docs/GOOGLE.md`);
-   `moz_weekly` and `rank_tracking` (phase 3, set up with `docs/MOZ.md`).
-   A job only does work when it is **enabled** in Settings → Scheduled jobs and has been implemented (phases 2–7).
-   Until then a run is recorded as `skipped` or exits immediately. The cron jobs can therefore be created now or
-   phase by phase.
-
 Runner exit codes: `0` ok or nothing to do, `1` failed, `2` configuration error, `3` partial (time limit) or
-another run of the same job still active. Results appear in Settings → Scheduled jobs and in the `research_runs` table.
+another run of the same job still active.
 
-While the first 16-month backfill is running you can run `gsc_sync` and `ga4_sync` by hand a few times
-(same command) instead of waiting for the next day; each run continues where the previous one stopped.
+Implemented so far: `gsc_sync`, `ga4_sync`, `index_inspection` (set up with `docs/GOOGLE.md`), and `moz_weekly`,
+`rank_tracking` (set up with `docs/MOZ.md`). Reports and AI jobs arrive in later phases.
 
 ## 4. Updates and rollback
 

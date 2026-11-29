@@ -26,8 +26,8 @@ export interface IntegrationStatus {
 const has = (...names: string[]) => names.every((n) => !!process.env[n] && process.env[n]!.trim() !== "");
 
 /**
- * Integrations used only by the scheduled runner keep their keys in the cron env file, not the web app's
- * environment. For those, a successful job run counts as "configured". Pass the task keys that succeeded.
+ * Integrations used only by scheduled jobs may keep their keys in the standalone runner's env file instead of
+ * the web app's environment. For those, a successful job run also counts as "configured". Pass the task keys that succeeded.
  */
 const RUNNER_TASKS: Partial<Record<IntegrationKey, string[]>> = {
   google: ["gsc_sync", "ga4_sync", "index_inspection"], moz: ["moz_weekly"], serper: ["rank_tracking"],
@@ -44,10 +44,10 @@ function integrationList(): IntegrationStatus[] {
     { key: "supabase", label: "Supabase (database & login)", configured: supabaseConfigured(), required: true, phase: 1, hint: "NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY" },
     { key: "service_role", label: "Supabase service role (server jobs)", configured: serviceRoleConfigured(), required: true, phase: 1, hint: "SUPABASE_SERVICE_ROLE_KEY" },
     { key: "cron", label: "Scheduled jobs secret", configured: (process.env.CRON_SECRET ?? "").length >= 32, required: true, phase: 1, hint: "CRON_SECRET (at least 32 characters)" },
-    { key: "google", label: "Google Search Console & GA4", configured: has("GOOGLE_SERVICE_ACCOUNT_JSON_B64"), required: true, phase: 2, hint: "GOOGLE_SERVICE_ACCOUNT_JSON_B64 (cron env file)" },
+    { key: "google", label: "Google Search Console & GA4", configured: has("GOOGLE_SERVICE_ACCOUNT_JSON_B64"), required: true, phase: 2, hint: "GOOGLE_SERVICE_ACCOUNT_JSON_B64" },
     { key: "pagespeed", label: "PageSpeed Insights", configured: has("PAGESPEED_API_KEY"), required: false, phase: 4, hint: "PAGESPEED_API_KEY" },
-    { key: "moz", label: "Moz API", configured: has("MOZ_API_TOKEN"), required: true, phase: 3, hint: "MOZ_API_TOKEN (cron env file)" },
-    { key: "serper", label: "Serper (daily rank tracking)", configured: has("SERPER_API_KEY"), required: false, phase: 3, hint: "SERPER_API_KEY (cron env file)" },
+    { key: "moz", label: "Moz API", configured: has("MOZ_API_TOKEN"), required: true, phase: 3, hint: "MOZ_API_TOKEN" },
+    { key: "serper", label: "Serper (daily rank tracking)", configured: has("SERPER_API_KEY"), required: false, phase: 3, hint: "SERPER_API_KEY" },
     { key: "anthropic", label: "Claude API", configured: has("ANTHROPIC_API_KEY"), required: true, phase: 5, hint: "ANTHROPIC_API_KEY" },
     { key: "github", label: "GitHub App (pull requests on top-tier)", configured: has("GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY_B64", "GITHUB_APP_INSTALLATION_ID"), required: true, phase: 6, hint: "GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_B64, GITHUB_APP_INSTALLATION_ID" },
     { key: "email", label: "Report emails (Resend)", configured: has("RESEND_API_KEY", "NOTIFY_EMAIL_FROM"), required: false, phase: 5, hint: "RESEND_API_KEY, NOTIFY_EMAIL_FROM" },
