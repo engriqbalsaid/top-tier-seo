@@ -23,7 +23,8 @@ describe("cron endpoint authorisation", () => {
 
   it("lists only jobs that are implemented", () => {
     expect(RUNNABLE_TASKS).toEqual(expect.arrayContaining(["gsc_sync", "ga4_sync", "index_inspection", "moz_weekly", "rank_tracking"]));
-    expect(RUNNABLE_TASKS).not.toContain("report_daily");
+    expect(RUNNABLE_TASKS).toEqual(expect.arrayContaining(["technical_audit", "pagespeed", "report_daily", "report_weekly"]));
+    expect(RUNNABLE_TASKS).not.toContain("not_a_job");
   });
 });
 

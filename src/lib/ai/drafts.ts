@@ -1,0 +1,76 @@
+// AI-written improvement drafts for one page, in English and Arabic (structured output, so the fields are
+// always complete and valid). Drafts are suggestions: nothing is published from here.
+import type Anthropic from "@anthropic-ai/sdk";
+import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { z } from "zod";
+import { assertBudget, costOf, FALLBACK_BETA, MODEL, recordAiUsage, totalTokens } from "./claude";
+import { DRAFT_SYSTEM } from "./prompts";
+
+const Language = z.object({
+  title: z.string().describe("SEO title, 30-60 characters"),
+  meta_description: z.string().describe("120-160 characters, with a call to action"),
+  h1: z.string(),
+  intro: z.string().describe("Opening paragraph, 60-120 words"),
+  sections: z.array(z.object({ heading: z.string(), summary: z.string().describe("What the section should cover, 2-4 sentences") }))
+    .describe("New or rewritten sections that cover missing queries; 2-5 items"),
+  faqs: z.array(z.object({ question: z.string(), answer: z.string() })).describe("3-6 FAQs real customers ask"),
+});
+export const DraftSchema = z.object({
+  focus_query: z.string().describe("The main search query the page should target"),
+  rationale: z.string().describe("Why these changes, referring to the queries and checks (3-6 sentences, English)"),
+  en: Language,
+  ar: Language.describe("Arabic version, natural Modern Standard Arabic for UAE searchers"),
+});
+export type Draft = z.infer<typeof DraftSchema>;
+
+export interface DraftInput {
+  page: { url: string; path: string; locale: string; page_type: string; title: string | null; meta_description: string | null; h1: string | null; word_count: number | null };
+  alternatePath: string | null;
+  headings: { level: number; text: string }[];
+  text: string;
+  queries: { query: string; clicks: number; impressions: number; avg_position: number | null; in_title: boolean; in_h1: boolean; in_text: boolean }[];
+  failedChecks: string[];
+}
+
+export function draftPrompt(d: DraftInput): string {
+  return [
+    `Page: ${d.page.url} (${d.page.locale === "ar" ? "Arabic" : "English"} ${d.page.page_type.replace("_", " ")} page)`,
+    d.alternatePath ? `Other-language version: ${d.alternatePath}` : "No other-language version is linked yet.",
+    `Current title: ${d.page.title ?? "(none)"}`,
+    `Current meta description: ${d.page.meta_description ?? "(none)"}`,
+    `Current H1: ${d.page.h1 ?? "(none)"}`,
+    `Word count: ${d.page.word_count ?? "unknown"}`,
+    `Failed checks: ${d.failedChecks.join(", ") || "none"}`,
+    "",
+    "Searches this page appears for (last 3 months): query | clicks | impressions | position | in title | in H1 | in text",
+    ...d.queries.slice(0, 30).map((q) => `${q.query} | ${q.clicks} | ${q.impressions} | ${q.avg_position ?? "-"} | ${q.in_title ? "yes" : "no"} | ${q.in_h1 ? "yes" : "no"} | ${q.in_text ? "yes" : "no"}`),
+    "",
+    "Headings on the page:",
+    ...d.headings.slice(0, 40).map((h) => `${"  ".repeat(h.level - 2)}H${h.level}: ${h.text}`),
+    "",
+    "<page_text>",
+    d.text.slice(0, 8000),
+    "</page_text>",
+    "",
+    "Write the improved title, meta description, H1, intro, sections and FAQs for the English page and the Arabic page.",
+  ].join("\n");
+}
+
+export async function writeDraft(client: Anthropic, db: SupabaseClient, admin: SupabaseClient, input: DraftInput): Promise<{ draft: Draft; cost: number; model: string }> {
+  await assertBudget(db);
+  const response = await client.beta.messages.parse({
+    model: MODEL,
+    max_tokens: 16000,
+    betas: [FALLBACK_BETA],
+    fallbacks: "default",
+    output_config: { effort: "high", format: betaZodOutputFormat(DraftSchema) },
+    system: DRAFT_SYSTEM,
+    messages: [{ role: "user", content: draftPrompt(input) }],
+  });
+  const cost = costOf(response.model, response.usage);
+  await recordAiUsage(admin, "content_draft", totalTokens(response.usage), cost);
+  if (response.stop_reason === "refusal") throw new Error("Claude declined to write this draft.");
+  if (response.stop_reason === "max_tokens" || !response.parsed_output) throw new Error("The draft was incomplete; please try again.");
+  return { draft: response.parsed_output, cost, model: response.model };
+}

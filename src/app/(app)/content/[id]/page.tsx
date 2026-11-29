@@ -3,7 +3,10 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { CircleCheck, CircleX } from "lucide-react";
 import { Badge, Card, CardBody, CardHeader, EmptyState, PageHeader, Stat } from "@/components/ui";
-import { requireUser } from "@/lib/auth";
+import { generateDraft } from "@/app/actions/ai";
+import { ActionForm, SubmitButton } from "@/components/action-form";
+import { DraftView, type DraftRow } from "@/components/draft-view";
+import { requireUser, roleAtLeast } from "@/lib/auth";
 import { CONTENT_CHECKS } from "@/lib/content-checks";
 import { ctr, fmtInt, fmtPct, fmtPos } from "@/lib/format";
 import { periodRange } from "@/lib/periods";
@@ -17,19 +20,23 @@ const Yes = ({ ok }: { ok: boolean }) => ok ? <CircleCheck className="inline siz
 export default async function ContentDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
-  const { supabase } = await requireUser();
+  const { supabase, profile } = await requireUser();
+  const canEdit = roleAtLeast(profile?.role, "editor");
   const { data: page } = await supabase.from("seo_pages")
     .select("id, url, path, locale, page_type, title, meta_description, h1, word_count, alternate_page_id, last_audited_at").eq("id", id).maybeSingle();
   if (!page) notFound();
   const { data: range } = await supabase.rpc("google_data_range");
   const last = (range as { gsc_last: string | null } | null)?.gsc_last;
   const { from, to } = last ? periodRange("3m", last) : { from: "2000-01-01", to: "2000-01-01" };
-  const [{ data: scores }, { data: queries }, { data: headings }, { data: inbound }] = await Promise.all([
+  const [{ data: scores }, { data: queries }, { data: headings }, { data: inbound }, { data: drafts }] = await Promise.all([
     supabase.rpc("content_scores", { p_from: from, p_to: to }),
     supabase.rpc("content_page_queries", { p_page_id: id, p_from: from, p_to: to }),
     supabase.from("page_content").select("headings").eq("page_id", id).maybeSingle(),
     supabase.from("page_links").select("source_page_id").eq("target_page_id", id),
+    supabase.from("content_drafts").select("id, status, focus_query, rationale, en, ar, model, cost_usd, created_at")
+      .eq("page_id", id).order("created_at", { ascending: false }).limit(5),
   ]);
+  const aiReady = Boolean(process.env.ANTHROPIC_API_KEY);
   const s = ((scores ?? []) as { page_id: string; score: number; failed: string[]; clicks: number; impressions: number; avg_position: number | null }[]).find((x) => x.page_id === id);
   const qs = (queries ?? []) as Q[];
   const striking = qs.filter((q) => q.avg_position != null && Number(q.avg_position) >= 4 && Number(q.avg_position) <= 20 && !q.in_text);
@@ -50,7 +57,7 @@ export default async function ContentDetail({ params }: { params: Promise<{ id: 
         <Card>
           <CardHeader title="What to improve" description="Most valuable first" />
           <CardBody>
-            {!s?.failed.length ? <EmptyState title="All checks pass" /> : (
+            {!s ? <EmptyState title="Not audited yet">Run the technical audit job to check this page.</EmptyState> : !s.failed.length ? <EmptyState title="All checks pass" /> : (
               <ul className="space-y-3">
                 {s.failed.map((c) => (
                   <li key={c}><p className="text-sm font-medium text-ink-900">{CONTENT_CHECKS[c]?.label ?? c}</p><p className="text-xs text-ink-600">{CONTENT_CHECKS[c]?.fix}</p></li>
@@ -73,6 +80,23 @@ export default async function ContentDetail({ params }: { params: Promise<{ id: 
           </CardBody>
         </Card>
       </div>
+
+      <section className="mt-6 space-y-4" aria-labelledby="drafts-heading">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 id="drafts-heading" className="text-sm font-semibold text-ink-900">AI improvement drafts (English + Arabic)</h2>
+            <p className="max-w-2xl text-sm text-ink-500">Claude rewrites the title, meta description, H1 and intro, and suggests sections and FAQs for the searches the page misses. Nothing is published.</p>
+          </div>
+          {canEdit && aiReady && (
+            <ActionForm action={generateDraft} className="flex max-w-xs flex-col items-end gap-1">
+              <input type="hidden" name="page_id" value={page.id} />
+              <SubmitButton pendingText="Writing… (about a minute)">{drafts?.length ? "Write a new draft" : "Write improvement draft"}</SubmitButton>
+            </ActionForm>
+          )}
+          {canEdit && !aiReady && <p className="text-xs text-ink-500">Add ANTHROPIC_API_KEY to the server to write drafts.</p>}
+        </div>
+        {(drafts ?? []).map((d) => <DraftView key={d.id} d={d as unknown as DraftRow} canEdit={canEdit} />)}
+      </section>
 
       {striking.length > 0 && (
         <Card className="mt-6">
