@@ -27222,11 +27222,23 @@ function itemsOf(result) {
   for (const k of ["linking_domains", "results", "domains", "items"]) if (Array.isArray(result[k])) return result[k];
   return null;
 }
+var DOMAIN_KEYS = ["root_domain", "domain", "source_root_domain", "source_domain", "site", "subdomain"];
+function domainIn(obj) {
+  for (const k of DOMAIN_KEYS) {
+    const v = obj[k];
+    if (typeof v === "string" && v.includes(".")) return bareDomain(v);
+    if (isObj(v) && typeof v.query === "string") return bareDomain(v.query);
+  }
+  return null;
+}
 function domainOf(item) {
-  for (const k of ["root_domain", "domain", "source_root_domain", "site"]) {
-    const v = item[k];
-    if (typeof v === "string" && v.includes(".")) return v.toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
-    if (isObj(v) && typeof v.query === "string") return v.query.toLowerCase();
+  const top = domainIn(item);
+  if (top) return { domain: top, where: item };
+  for (const v of Object.values(item)) {
+    if (isObj(v)) {
+      const d = domainIn(v);
+      if (d) return { domain: d, where: v };
+    }
   }
   return null;
 }
@@ -27241,16 +27253,22 @@ async function linkingDomains(o, domain, max, pageSize = 50) {
     const list = itemsOf(result);
     if (!list) throw new MozShapeError(`Moz linking domains: no list in ${describe(result)}`);
     o.onRows?.(Math.max(list.length, 1));
+    let read = 0;
     for (const raw of list) {
       if (!isObj(raw)) continue;
-      const d = domainOf(raw);
-      if (!d) continue;
+      const found = domainOf(raw);
+      if (!found) continue;
+      read++;
+      const w = found.where;
       items.push({
-        domain: d,
-        domain_authority: pick(raw, ["domain_authority", "source_domain_authority"]) ?? pick(raw.site_metrics, ["domain_authority"]),
-        spam_score: pick(raw, ["spam_score", "source_spam_score"]) ?? pick(raw.site_metrics, ["spam_score"]),
-        links_count: pick(raw, ["links", "link_count", "pages_to_root_domain", "to_target_links"])
+        domain: found.domain,
+        domain_authority: pick(w, ["domain_authority", "source_domain_authority"]) ?? pick(raw, ["domain_authority", "source_domain_authority"]) ?? pick(raw.site_metrics, ["domain_authority"]),
+        spam_score: pick(w, ["spam_score", "source_spam_score"]) ?? pick(raw, ["spam_score", "source_spam_score"]) ?? pick(raw.site_metrics, ["spam_score"]),
+        links_count: pick(raw, ["links", "link_count", "pages_to_root_domain", "to_target_links"]) ?? pick(w, ["links", "link_count"])
       });
+    }
+    if (list.length > 0 && read === 0) {
+      throw new MozShapeError(`Moz linking domains: ${list.length} rows but no domain field found; a row looks like ${describe(list[0])}` + (isObj(list[0]) ? ` with nested ${Object.entries(list[0]).filter(([, v]) => isObj(v)).map(([k, v]) => `${k}: ${describe(v)}`).join("; ") || "nothing"}` : ""));
     }
     nextToken = typeof result.next_token === "string" && result.next_token ? result.next_token : null;
     if (!nextToken || list.length < limit) return { items, complete: true };

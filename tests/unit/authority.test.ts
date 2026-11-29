@@ -78,6 +78,19 @@ describe("Moz client", () => {
     expect(await keywordMetrics({ token: "t", fetchImpl }, "ac repair dubai", "en-US")).toEqual({ volume: 1300, difficulty: 41, organic_ctr: 0.7, priority: 60 });
   });
 
+  it("reads rows where the domain is nested one level down", async () => {
+    const { fetchImpl } = fakeMoz({
+      "data.site.linking-domain.list": () => ({ linking_domains: [{ source: { root_domain: "Dir.ae", domain_authority: 41, spam_score: 2 }, links: 3 }] }),
+    });
+    expect((await linkingDomains({ token: "t", fetchImpl }, "x.com", 10)).items).toEqual([{ domain: "dir.ae", domain_authority: 41, spam_score: 2, links_count: 3 }]);
+  });
+
+  it("fails loudly, naming the fields, when no row can be read", async () => {
+    const { fetchImpl } = fakeMoz({ "data.site.linking-domain.list": () => ({ linking_domains: [{ weird: { x: 1 }, n: 5 }, { weird: { x: 2 }, n: 6 }] }) });
+    await expect(linkingDomains({ token: "t", fetchImpl }, "x.com", 10)).rejects.toThrow(MozShapeError);
+    await expect(linkingDomains({ token: "t", fetchImpl }, "x.com", 10)).rejects.toThrow(/2 rows but no domain field found; a row looks like \{weird, n\} with nested weird: \{x\}/);
+  });
+
   it("normalises domains and numbers", () => {
     expect(bareDomain("https://www.TopTierTechServices.com/services?x=1")).toBe("toptiertechservices.com");
     expect(pick({ a: "12.5", b: 3 }, ["x", "a"])).toBe(12.5);
