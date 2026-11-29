@@ -13,7 +13,7 @@ export interface GoogleRequest {
   url: string;
   token: () => Promise<string>;
   body?: unknown;
-  method?: "GET" | "POST";
+  method?: "GET" | "POST" | "PUT";
   signal?: AbortSignal;
   fetchImpl?: FetchLike;
   retries?: number;
@@ -36,7 +36,10 @@ export async function googleJson<T>(r: GoogleRequest): Promise<T> {
       body: r.body === undefined ? undefined : JSON.stringify(r.body),
       signal: r.signal ? AbortSignal.any([r.signal, timeout]) : timeout,
     });
-    if (res.ok) return (await res.json()) as T;
+    if (res.ok) {
+      const text = await res.text(); // some calls (e.g. sitemaps.submit) answer 204 with no body
+      return (text ? JSON.parse(text) : undefined) as T;
+    }
     const text = await res.text().catch(() => "");
     let message = text.slice(0, 300);
     try { message = (JSON.parse(text) as { error?: { message?: string } }).error?.message ?? message; } catch { /* not JSON */ }

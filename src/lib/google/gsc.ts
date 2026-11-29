@@ -1,4 +1,4 @@
-// Google Search Console API: Search Analytics and URL Inspection.
+// Google Search Console API: Search Analytics, URL Inspection and sitemap submission.
 import type { FetchLike } from "./auth";
 import { googleJson } from "./http";
 
@@ -61,4 +61,15 @@ export async function inspectUrl(o: GscClientOptions, inspectionUrl: string): Pr
     body: { inspectionUrl, siteUrl: o.siteUrl, languageCode: "en-US" },
   });
   return res.inspectionResult?.indexStatusResult ?? {};
+}
+
+/**
+ * Asks Google to re-read a sitemap (sitemaps.submit). This is the supported way to tell Google about new or
+ * changed pages. Needs the read-write scope and Full or Owner permission for the service account.
+ */
+export async function submitSitemap(o: GscClientOptions, feedpath: string): Promise<void> {
+  await googleJson<unknown>({
+    url: `${API}/webmasters/v3/sites/${encodeURIComponent(o.siteUrl)}/sitemaps/${encodeURIComponent(feedpath)}`,
+    method: "PUT", token: o.token, fetchImpl: o.fetchImpl, signal: o.signal, onRequest: o.onRequest,
+  });
 }

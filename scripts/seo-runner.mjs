@@ -86960,6 +86960,8 @@ var jsonLog = (event, data2 = {}) => {
 import { createSign } from "node:crypto";
 var SCOPES = {
   searchConsole: "https://www.googleapis.com/auth/webmasters.readonly",
+  /** Read-write Search Console scope: needed only to submit sitemaps (the service account needs Full or Owner permission). */
+  searchConsoleWrite: "https://www.googleapis.com/auth/webmasters",
   analytics: "https://www.googleapis.com/auth/analytics.readonly"
 };
 var GoogleConfigError = class extends Error {
@@ -87037,7 +87039,10 @@ async function googleJson(r) {
       body: r.body === void 0 ? void 0 : JSON.stringify(r.body),
       signal: r.signal ? AbortSignal.any([r.signal, timeout]) : timeout
     });
-    if (res.ok) return await res.json();
+    if (res.ok) {
+      const text4 = await res.text();
+      return text4 ? JSON.parse(text4) : void 0;
+    }
     const text3 = await res.text().catch(() => "");
     let message = text3.slice(0, 300);
     try {
@@ -87339,6 +87344,16 @@ async function inspectUrl(o, inspectionUrl) {
     body: { inspectionUrl, siteUrl: o.siteUrl, languageCode: "en-US" }
   });
   return res.inspectionResult?.indexStatusResult ?? {};
+}
+async function submitSitemap(o, feedpath) {
+  await googleJson({
+    url: `${API}/webmasters/v3/sites/${encodeURIComponent(o.siteUrl)}/sitemaps/${encodeURIComponent(feedpath)}`,
+    method: "PUT",
+    token: o.token,
+    fetchImpl: o.fetchImpl,
+    signal: o.signal,
+    onRequest: o.onRequest
+  });
 }
 
 // src/lib/runner/jobs/gsc-sync.ts
@@ -92003,6 +92018,167 @@ var mozWeekly = async (ctx) => {
     errors: errors2,
     summary: `DA ${counts.domain_authority ?? "\u2013"}; ${counts.linking_domains ?? 0} linking domains (+${counts.referring_new ?? 0} / -${counts.referring_lost ?? 0}); ${counts.keywords_measured ?? 0} keywords; ${rowsUsed} Moz rows`
   };
+};
+
+// src/lib/seo/index-submit.ts
+var FIX_RULES = [
+  [/noindex/i, "Excluded by noindex", "Remove the noindex tag or X-Robots-Tag header, or take the page out of the sitemap if it should stay hidden."],
+  [/robots\.txt/i, "Blocked by robots.txt", "Allow the URL in robots.txt; Google cannot crawl it."],
+  [/redirect/i, "Page redirects", "List the final URL in the sitemap instead of the redirecting one."],
+  [/soft 404/i, "Soft 404", "The page looks empty or like an error to Google: add real, specific content or return a 404."],
+  [/not found|404/i, "Not found (404)", "Restore the page, redirect it, or remove it from the sitemap."],
+  [/server error|5xx/i, "Server error", "The site returned an error when Google crawled: check hosting logs, then resubmit."],
+  [/unauthori[sz]ed|forbidden|401|403/i, "Access blocked", "Google was refused access: remove the login/firewall rule for Googlebot."],
+  [/duplicate|canonical/i, "Google chose another canonical", "Make the page clearly different, or point its canonical and internal links at the version you want indexed."]
+];
+function classifyIndexState(coverage, verdict) {
+  const c = coverage ?? "";
+  for (const [re2, reason, advice] of FIX_RULES) if (re2.test(c)) return { action: "fix", reason, advice };
+  if (/crawled - currently not indexed/i.test(c)) {
+    return { action: "submit", reason: "Crawled, not indexed", advice: "Google read the page but chose not to index it yet: strengthen its unique content and internal links. Resubmitted so it is re-crawled." };
+  }
+  if (/discovered - currently not indexed/i.test(c)) {
+    return { action: "submit", reason: "Discovered, not crawled yet", advice: "Google knows the URL but has not crawled it: resubmitted; more internal links help it get crawled sooner." };
+  }
+  if (/unknown to google/i.test(c)) {
+    return { action: "submit", reason: "Unknown to Google", advice: "Google has not seen this URL: resubmitted via the sitemap; link to it from related pages." };
+  }
+  return { action: "submit", reason: c || (verdict ? `Verdict ${verdict.toLowerCase()}` : "Not indexed"), advice: "Resubmitted for crawling." };
+}
+var validIndexNowKey = (key) => !!key && /^[A-Za-z0-9-]{8,128}$/.test(key);
+var INDEXNOW_ENDPOINT = "https://api.indexnow.org/indexnow";
+var INDEXNOW_BATCH = 1e4;
+function indexNowStatusMessage(status) {
+  switch (status) {
+    case 200:
+      return "Accepted";
+    case 202:
+      return "Accepted; the key is still being validated";
+    case 400:
+      return "Bad request";
+    case 403:
+      return "Key not valid: the key file was not found on the website or does not match INDEXNOW_KEY";
+    case 422:
+      return "URLs do not belong to the host, or the key does not match";
+    case 429:
+      return "Too many requests: try again later";
+    default:
+      return `HTTP ${status}`;
+  }
+}
+
+// src/lib/runner/jobs/index-submit.ts
+var indexSubmit = async (ctx) => {
+  const settings = await loadSettings(ctx.db);
+  const site = new URL(settings.site_url);
+  const errors2 = [];
+  const records = [];
+  const { data: pageData, error: error62 } = await ctx.db.from("seo_pages").select("id, url, index_verdict, index_coverage_state").eq("in_sitemap", true).is("removed_at", null).not("index_verdict", "is", null).neq("index_verdict", "PASS").limit(1e4);
+  if (error62) throw new Error(`Could not list pages: ${error62.message}`);
+  const pages = pageData ?? [];
+  const submittable = pages.filter((p) => classifyIndexState(p.index_coverage_state, p.index_verdict).action === "submit");
+  const days = numParam(ctx.params, "resubmit_days", 7, 0, 90);
+  const since = new Date(ctx.now().getTime() - days * 864e5).toISOString();
+  const { data: recent } = await ctx.db.from("index_submissions").select("page_id").eq("channel", "indexnow").eq("status", "sent").gte("submitted_at", since);
+  const recentIds = new Set((recent ?? []).map((r) => r.page_id));
+  const toSend = submittable.filter((p) => !recentIds.has(p.id) && new URL(p.url).hostname === site.hostname);
+  const counts = {
+    not_indexed: pages.length,
+    needs_fix: pages.length - submittable.length,
+    to_submit: toSend.length,
+    skipped_recently_sent: submittable.length - toSend.length
+  };
+  const { data: snap } = await ctx.db.from("sitemap_snapshots").select("sitemap_urls").order("fetched_at", { ascending: false }).limit(1).maybeSingle();
+  const sitemap = snap?.sitemap_urls?.[0] ?? new URL("/sitemap.xml", site.origin).href;
+  if (!settings.gsc_site_url) {
+    errors2.push({ step: "google_sitemap", message: "Search Console property is not set in Settings" });
+  } else if (!ctx.dryRun) {
+    let requests = 0;
+    try {
+      await submitSitemap({
+        siteUrl: settings.gsc_site_url,
+        token: tokenProvider(serviceAccountFromEnv(ctx.env), SCOPES.searchConsoleWrite, ctx.fetch),
+        fetchImpl: ctx.fetch,
+        signal: ctx.signal,
+        onRequest: () => {
+          requests++;
+        }
+      }, sitemap);
+      records.push({ page_id: null, url: sitemap, channel: "google_sitemap", status: "sent", http_status: 200, message: "Sitemap resubmitted" });
+      counts.sitemap_resubmitted = sitemap;
+    } catch (e) {
+      const status = e instanceof GoogleApiError ? e.status : null;
+      const hint = status === 403 ? " Give the service account Full (or Owner) permission in Search Console \u2192 Settings \u2192 Users and permissions." : "";
+      errors2.push({ step: "google_sitemap", message: `${e.message}${hint}` });
+      records.push({ page_id: null, url: sitemap, channel: "google_sitemap", status: "failed", http_status: status, message: e.message.slice(0, 300) });
+    } finally {
+      await recordUsage(ctx.db, "google_gsc", "sitemap_submit", requests);
+    }
+  }
+  const key = ctx.env.INDEXNOW_KEY?.trim();
+  if (!toSend.length) {
+    counts.indexnow_sent = 0;
+  } else if (!validIndexNowKey(key)) {
+    errors2.push({ step: "indexnow", message: "INDEXNOW_KEY is not set (8-128 letters, digits or dashes)" });
+  } else {
+    const keyLocation = new URL(`/${key}.txt`, site.origin).href;
+    let keyOk = false;
+    try {
+      const res = await ctx.fetch(keyLocation, { redirect: "manual", signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(2e4)]) });
+      keyOk = res.status === 200 && (await res.text()).trim() === key;
+      if (!keyOk) errors2.push({ step: "indexnow", message: `The key file ${keyLocation} is missing or does not contain INDEXNOW_KEY (HTTP ${res.status})` });
+    } catch (e) {
+      errors2.push({ step: "indexnow", message: `Could not read ${keyLocation}: ${e.message}` });
+    }
+    if (keyOk && !ctx.dryRun) {
+      let sent = 0, requests = 0;
+      for (let i = 0; i < toSend.length && !ctx.signal.aborted; i += INDEXNOW_BATCH) {
+        const batch = toSend.slice(i, i + INDEXNOW_BATCH);
+        let status = null, message;
+        try {
+          requests++;
+          const res = await ctx.fetch(INDEXNOW_ENDPOINT, {
+            method: "POST",
+            headers: { "content-type": "application/json; charset=utf-8" },
+            body: JSON.stringify({ host: site.hostname, key, keyLocation, urlList: batch.map((p) => p.url) }),
+            signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(6e4)])
+          });
+          status = res.status;
+          message = indexNowStatusMessage(res.status);
+        } catch (e) {
+          message = e.message;
+        }
+        const ok = status === 200 || status === 202;
+        if (ok) sent += batch.length;
+        else errors2.push({ step: "indexnow", message: `IndexNow: ${message}` });
+        for (const p of batch) records.push({ page_id: p.id, url: p.url, channel: "indexnow", status: ok ? "sent" : "failed", http_status: status, message });
+      }
+      counts.indexnow_sent = sent;
+      await recordUsage(ctx.db, "indexnow", "submit", requests);
+    }
+  }
+  if (ctx.dryRun) {
+    return { status: "succeeded", counts, errors: errors2, summary: `Dry run: would resubmit ${sitemap} and send ${toSend.length} page(s) to IndexNow; ${counts.needs_fix} need a fix first` };
+  }
+  for (let i = 0; i < records.length; i += 1e3) {
+    const { error: insErr } = await ctx.db.from("index_submissions").insert(records.slice(i, i + 1e3).map((r) => ({ ...r, run_id: ctx.runId })));
+    if (insErr) errors2.push({ step: "record", message: `Could not record submissions: ${insErr.message}` });
+  }
+  await ctx.db.from("activity_logs").insert({
+    actor_type: "system",
+    module: "indexing",
+    action: "indexing.submitted",
+    entity_type: "index_submission",
+    details: { sitemap: counts.sitemap_resubmitted ?? null, indexnow_sent: counts.indexnow_sent ?? 0, needs_fix: counts.needs_fix }
+  });
+  const worked = counts.sitemap_resubmitted !== void 0 || Number(counts.indexnow_sent ?? 0) > 0;
+  const summary = [
+    counts.sitemap_resubmitted ? "Sitemap resubmitted to Google" : "Sitemap not resubmitted",
+    `${counts.indexnow_sent ?? 0} of ${pages.length} unindexed page(s) sent to IndexNow`,
+    `${counts.needs_fix} need a fix first`,
+    Number(counts.skipped_recently_sent) ? `${counts.skipped_recently_sent} sent in the last ${days} days` : null
+  ].filter(Boolean).join("; ");
+  return { status: errors2.length === 0 ? "succeeded" : worked ? "partial" : "failed", counts, errors: errors2, summary };
 };
 
 // src/lib/google/pagespeed.ts
@@ -126886,6 +127062,7 @@ var TASK_HANDLERS = {
   gsc_sync: gscSync,
   ga4_sync: ga4Sync,
   index_inspection: indexInspection,
+  index_submit: indexSubmit,
   moz_weekly: mozWeekly,
   rank_tracking: rankTracking,
   technical_audit: technicalAudit,
