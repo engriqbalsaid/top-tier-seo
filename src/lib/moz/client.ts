@@ -8,6 +8,8 @@
 // in a shape this file does not recognise, MozShapeError lists the fields it did return, so a
 // `--task moz_weekly --dry-run` run shows exactly what to adjust here.
 
+import { randomUUID } from "node:crypto";
+
 export const MOZ_ENDPOINT = "https://api.moz.com/jsonrpc";
 
 export const MOZ_METHODS = {
@@ -54,7 +56,8 @@ export async function mozCall(o: MozOptions, method: string, data: Json): Promis
     const res = await fetchImpl(MOZ_ENDPOINT, {
       method: "POST",
       headers: { "x-moz-token": o.token, "content-type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: `${method}-${Date.now()}-${attempt}`, method, params: { data } }),
+      // Moz only accepts request IDs made of letters, digits and hyphens ([A-Za-z0-9-]), e.g. a UUID.
+      body: JSON.stringify({ jsonrpc: "2.0", id: randomUUID(), method, params: { data } }),
       signal: o.signal ? AbortSignal.any([o.signal, timeout]) : timeout,
     });
     const body = (await res.json().catch(() => null)) as { result?: unknown; error?: { code?: number | string; message?: string; data?: unknown } } | null;

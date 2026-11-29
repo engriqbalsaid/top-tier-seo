@@ -27150,6 +27150,7 @@ var indexInspection = async (ctx) => {
 };
 
 // src/lib/moz/client.ts
+import { randomUUID } from "node:crypto";
 var MOZ_ENDPOINT = "https://api.moz.com/jsonrpc";
 var MOZ_METHODS = {
   siteMetrics: "data.site.metrics.fetch",
@@ -27183,7 +27184,8 @@ async function mozCall(o, method, data) {
     const res = await fetchImpl(MOZ_ENDPOINT, {
       method: "POST",
       headers: { "x-moz-token": o.token, "content-type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: `${method}-${Date.now()}-${attempt}`, method, params: { data } }),
+      // Moz only accepts request IDs made of letters, digits and hyphens ([A-Za-z0-9-]), e.g. a UUID.
+      body: JSON.stringify({ jsonrpc: "2.0", id: randomUUID(), method, params: { data } }),
       signal: o.signal ? AbortSignal.any([o.signal, timeout]) : timeout
     });
     const body = await res.json().catch(() => null);
