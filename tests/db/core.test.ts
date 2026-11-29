@@ -27,7 +27,9 @@ describe("schema and seed data", () => {
     expect(s).toMatchObject({ gsc_site_url: "sc-domain:toptiertechservices.com", timezone: "Asia/Dubai", locales: ["en", "ar"] });
     expect(Number(s.ai_monthly_budget_usd)).toBe(100);
     const tasks = await rows<{ task_key: string; enabled: boolean }>("select task_key, enabled from public.scheduled_tasks");
-    expect(tasks.length).toBe(9);
+    // the nine phase 1 jobs (later phases add more)
+    expect(tasks.map((t) => t.task_key)).toEqual(expect.arrayContaining(["gsc_sync", "ga4_sync", "rank_tracking", "index_inspection",
+      "technical_audit", "moz_weekly", "ai_visibility", "report_daily", "report_weekly"]));
     expect(tasks.every((t) => !t.enabled)).toBe(true);
   });
 

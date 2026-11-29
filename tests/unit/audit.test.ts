@@ -1,0 +1,188 @@
+import { describe, expect, it } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { analyzePage, ISSUE_INFO, type FetchInfo } from "@/lib/audit/analyze";
+import { fetchOwnPage } from "@/lib/audit/fetch-page";
+import { buildSuggestions, contextAround } from "@/lib/audit/suggest";
+import { parsePsi } from "@/lib/google/pagespeed";
+import { technicalAudit } from "@/lib/runner/jobs/technical-audit";
+import { pagespeed } from "@/lib/runner/jobs/pagespeed";
+import type { TaskContext } from "@/lib/runner/tasks";
+
+const SITE = "https://www.toptiertechservices.com";
+const fetchInfo = (o: Partial<FetchInfo> = {}): FetchInfo => ({ status: 200, finalUrl: `${SITE}/services/ac`, redirectChain: [], responseMs: 300, bytes: 40_000, xRobotsTag: null, offsiteRedirect: null, ...o });
+const words = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`).join(" ");
+
+const goodPage = `<!doctype html><html lang="en"><head>
+<title>AC Maintenance Dubai | Top Tier Technical Services</title>
+<meta name="description" content="Professional AC maintenance in Dubai: cleaning, gas top-up and repairs for villas and apartments. Same-day visits, call now.">
+<link rel="canonical" href="${SITE}/services/ac">
+<link rel="alternate" hreflang="en-AE" href="${SITE}/services/ac"><link rel="alternate" hreflang="ar-AE" href="${SITE}/ar/%D8%AE%D8%AF%D9%85%D8%A7%D8%AA">
+<link rel="alternate" hreflang="x-default" href="${SITE}/services/ac">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Service"},{"@type":"FAQPage"}]}</script>
+</head><body><header><a href="/">Home</a></header><main><h1>AC Maintenance in Dubai</h1><h2>What is included</h2>
+<p>${words(400)} ac maintenance plans</p><a href="/services/plumbing#top">plumbing services</a><a href="https://other.com/">x</a>
+<a href="tel:+971">call</a><a href="/contact" rel="nofollow">Contact us</a><img src="a.jpg" alt="Technician"><img src="b.jpg" alt=""></main>
+<footer><a href="/privacy">Privacy</a></footer></body></html>`;
+
+describe("page analysis", () => {
+  it("passes a well-built page and extracts its fields, links and text", () => {
+    const r = analyzePage(goodPage, { url: `${SITE}/services/ac`, locale: "en", page_type: "service" }, fetchInfo(), SITE);
+    expect(r.issues).toEqual([]);
+    expect(r.audit).toMatchObject({ title: "AC Maintenance Dubai | Top Tier Technical Services", h1: ["AC Maintenance in Dubai"], html_lang: "en",
+      indexable: true, schema_types: ["FAQPage", "Service"], images_total: 2, images_missing_alt: 0 });
+    expect(r.audit.word_count).toBeGreaterThan(400);
+    // internal links only, fragments removed, nofollow kept; header/footer links are still links
+    expect(r.links.map((l) => [l.target_url, l.nofollow])).toEqual([
+      [`${SITE}/`, false], [`${SITE}/services/plumbing`, false], [`${SITE}/contact`, true], [`${SITE}/privacy`, false]]);
+    // visible text comes from <main>, without header/footer
+    expect(r.content.text.startsWith("AC Maintenance in Dubai What is included")).toBe(true);
+    expect(r.content.headings).toEqual([{ level: 2, text: "What is included" }]);
+  });
+
+  it("flags the common problems with the right severity", () => {
+    const html = `<html><head><meta name="robots" content="noindex"><link rel="canonical" href="/other">
+      <script type="application/ld+json">{bad json</script></head><body><h1>A</h1><h1>B</h1><p>short</p><img src="x.jpg"></body></html>`;
+    const r = analyzePage(html, { url: `${SITE}/ar/x`, locale: "ar", page_type: "service" },
+      fetchInfo({ finalUrl: `${SITE}/ar/x`, redirectChain: [`${SITE}/old`, `${SITE}/older`], responseMs: 2500 }), SITE);
+    const codes = Object.fromEntries(r.issues.map((i) => [i.code, i.severity]));
+    expect(codes).toEqual({
+      redirected: "warning", redirect_chain: "warning", noindex: "critical", canonical_other: "warning", title_missing: "critical",
+      meta_missing: "warning", h1_multiple: "info", hreflang_missing: "warning", lang_mismatch: "warning", thin_content: "info",
+      images_missing_alt: "info", schema_invalid: "warning", slow_response: "info",
+    });
+    expect(r.audit.indexable).toBe(false);
+    for (const code of Object.keys(codes)) expect(ISSUE_INFO[code], code).toBeDefined();
+  });
+
+  it("reads noindex from the X-Robots-Tag header and accepts a correct Arabic page", () => {
+    const ar = `<html lang="ar" dir="rtl"><head><title>صيانة المكيفات في دبي | توب تير للخدمات الفنية</title>
+      <meta name="description" content="${"خدمة صيانة مكيفات احترافية في دبي ".repeat(4)}"><link rel="canonical" href="${SITE}/ar/x">
+      <link rel="alternate" hreflang="en-AE" href="${SITE}/services/ac"><link rel="alternate" hreflang="x-default" href="${SITE}/services/ac">
+      <script type="application/ld+json">{"@type":"Service"}</script></head><body><h1>صيانة المكيفات</h1><p>${"كلمة ".repeat(300)}</p></body></html>`;
+    const ok = analyzePage(ar, { url: `${SITE}/ar/x`, locale: "ar", page_type: "service" }, fetchInfo({ finalUrl: `${SITE}/ar/x` }), SITE);
+    expect(ok.issues).toEqual([]);
+    const blocked = analyzePage(ar, { url: `${SITE}/ar/x`, locale: "ar", page_type: "service" }, fetchInfo({ finalUrl: `${SITE}/ar/x`, xRobotsTag: "noindex, nofollow" }), SITE);
+    expect(blocked.issues.map((i) => i.code)).toEqual(["noindex"]);
+  });
+});
+
+describe("fetching our own pages", () => {
+  const res = (status: number, headers: Record<string, string> = {}, body = "<html></html>") => new Response(body, { status, headers: { "content-type": "text/html", ...headers } });
+
+  it("follows same-site redirects and records the chain", async () => {
+    const r = await fetchOwnPage(`${SITE}/a`, "www.toptiertechservices.com", {
+      signal: new AbortController().signal,
+      fetchImpl: (async (u: URL) => (u.pathname === "/a" ? res(301, { location: "/b" }) : u.pathname === "/b" ? res(302, { location: `${SITE}/c` }) : res(200))) as unknown as typeof fetch,
+    });
+    expect(r.info).toMatchObject({ status: 200, finalUrl: `${SITE}/c`, redirectChain: [`${SITE}/a`, `${SITE}/b`] });
+    expect(r.html).toBe("<html></html>");
+  });
+
+  it("never follows a redirect to another host", async () => {
+    let calls = 0;
+    const r = await fetchOwnPage(`${SITE}/a`, "www.toptiertechservices.com", {
+      signal: new AbortController().signal,
+      fetchImpl: (async () => { calls++; return res(301, { location: "http://169.254.169.254/latest/meta-data" }); }) as unknown as typeof fetch,
+    });
+    expect(r.info.offsiteRedirect).toBe("http://169.254.169.254/latest/meta-data");
+    expect(calls).toBe(1);
+  });
+
+  it("does not return the body of error or non-HTML responses", async () => {
+    const opts = (r: Response) => ({ signal: new AbortController().signal, fetchImpl: (async () => r) as unknown as typeof fetch });
+    expect((await fetchOwnPage(`${SITE}/x`, "www.toptiertechservices.com", opts(res(404)))).html).toBeNull();
+    expect((await fetchOwnPage(`${SITE}/x.pdf`, "www.toptiertechservices.com", opts(new Response("%PDF", { status: 200, headers: { "content-type": "application/pdf" } })))).html).toBeNull();
+  });
+});
+
+describe("PageSpeed", () => {
+  it("prefers real-user field data and falls back to lab values", () => {
+    expect(parsePsi({
+      loadingExperience: { metrics: { LARGEST_CONTENTFUL_PAINT_MS: { percentile: 2300 }, CUMULATIVE_LAYOUT_SHIFT_SCORE: { percentile: 5 }, INTERACTION_TO_NEXT_PAINT: { percentile: 180 } } },
+      lighthouseResult: { categories: { performance: { score: 0.87 } } },
+    })).toEqual({ performance_score: 87, lcp_ms: 2300, cls: 0.05, inp_ms: 180, source: "field" });
+    expect(parsePsi({
+      loadingExperience: { origin_fallback: true, metrics: { LARGEST_CONTENTFUL_PAINT_MS: { percentile: 9999 } } },
+      lighthouseResult: { categories: { performance: { score: 0.5 } }, audits: { "largest-contentful-paint": { numericValue: 4100.6 }, "cumulative-layout-shift": { numericValue: 0.12 } } },
+    })).toEqual({ performance_score: 50, lcp_ms: 4101, cls: 0.12, inp_ms: null, source: "lab" });
+  });
+});
+
+describe("internal-link suggestions", () => {
+  const pages = [
+    { id: "t", locale: "en", text: "AC maintenance in Dubai", impressions: 900 },
+    { id: "s1", locale: "en", text: "Our blog explains why regular ac maintenance dubai residents book saves money.", impressions: 50 },
+    { id: "s2", locale: "en", text: "Tips: AC Maintenance Dubai checklist for villas.", impressions: 300 },
+    { id: "s3", locale: "ar", text: "ac maintenance dubai", impressions: 999 },   // other language
+    { id: "s4", locale: "en", text: "ac maintenance dubai again", impressions: 10 }, // already links to the target
+  ];
+  it("suggests same-language pages that mention the phrase and do not link yet, best first", () => {
+    const rows = buildSuggestions(pages, [{ page_id: "t", phrase: "ac maintenance dubai", reason: "target keyword", weight: 4 }], new Set(["s4>t"]));
+    expect(rows.map((r) => r.source_page_id)).toEqual(["s2", "s1"]);
+    expect(rows[0]).toMatchObject({ target_page_id: "t", anchor_text: "ac maintenance dubai", context: "Tips: AC Maintenance Dubai checklist for villas." });
+  });
+  it("ignores one-word phrases and shows context around the match", () => {
+    expect(buildSuggestions(pages, [{ page_id: "t", phrase: "maintenance", reason: "", weight: 1 }], new Set())).toEqual([]);
+    expect(contextAround(`${"x".repeat(200)} the phrase here ${"y".repeat(200)}`, "phrase", 10)).toBe("…xxxxx the phrase here yyyy…"); // 10 characters either side
+  });
+});
+
+// ------------------------------------------------------------------ jobs
+
+function fakeDb(tables: Record<string, unknown>, rpc: Record<string, unknown> = {}) {
+  const calls: { fn: string; args: Record<string, unknown> }[] = [];
+  const chain = (t: string) => {
+    const result = { data: tables[t] ?? null, error: null };
+    const c: Record<string, unknown> = {};
+    for (const m of ["select", "eq", "is", "not", "or", "order", "limit"]) c[m] = () => c;
+    c.maybeSingle = async () => result;
+    c.then = (res: (v: unknown) => unknown) => Promise.resolve(result).then(res);
+    return c;
+  };
+  const db = { from: chain, rpc: async (fn: string, args: Record<string, unknown>) => {
+    calls.push({ fn, args }); const r = rpc[fn]; return { data: typeof r === "function" ? r(args) : r ?? null, error: null }; } } as unknown as SupabaseClient;
+  return { db, calls };
+}
+const ctx = (db: SupabaseClient, fetchImpl: typeof fetch, extra: Partial<TaskContext> = {}): TaskContext => ({
+  db, runId: "r", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {}, env: {},
+  fetch: fetchImpl, now: () => new Date("2026-11-29T05:00:00Z"), ...extra,
+});
+
+describe("technical_audit job", () => {
+  it("audits each page, records issues and refreshes link suggestions", async () => {
+    const { db, calls } = fakeDb({
+      seo_settings: { site_url: `${SITE}/`, gsc_site_url: null, ga4_property_id: null },
+      seo_pages: [{ id: "p1", url: `${SITE}/services/ac`, locale: "en", page_type: "service" }, { id: "p2", url: `${SITE}/gone`, locale: "en", page_type: "static" }],
+      page_content: [], page_links: [], seo_keywords: [],
+    }, { record_page_audit: { opened: 1, resolved: 0 }, content_scores: [], replace_link_suggestions: 0 });
+    const fetchImpl = (async (u: URL) => u.pathname === "/gone"
+      ? new Response("", { status: 404, headers: { "content-type": "text/html" } })
+      : new Response(goodPage, { status: 200, headers: { "content-type": "text/html" } })) as unknown as typeof fetch;
+    const r = await technicalAudit(ctx(db, fetchImpl));
+    expect(r.status).toBe("succeeded");
+    const audits = calls.filter((c) => c.fn === "record_page_audit");
+    expect(audits.find((c) => c.args.p_page_id === "p1")?.args).toMatchObject({ p_issues: [], p_audit: { http_status: 200 } });
+    expect(audits.find((c) => c.args.p_page_id === "p2")?.args).toMatchObject({ p_issues: [{ code: "http_error", severity: "critical" }], p_links: null, p_content: null });
+    expect(calls.some((c) => c.fn === "replace_link_suggestions")).toBe(true);
+    expect(r.counts).toMatchObject({ audited: 2, unreachable: 1 });
+  });
+
+  it("asks for the sitemap first when there are no pages", async () => {
+    const { db } = fakeDb({ seo_settings: { site_url: `${SITE}/` }, seo_pages: [] });
+    expect((await technicalAudit(ctx(db, fetch))).summary).toMatch(/index_inspection/);
+  });
+});
+
+describe("pagespeed job", () => {
+  it("tests the home pages and top pages once each and records the results", async () => {
+    const { db, calls } = fakeDb({ seo_pages: [{ id: "h", url: `${SITE}/` }] },
+      { gsc_top_pages: [{ page_id: "h", url: `${SITE}/` }, { page_id: "a", url: `${SITE}/services/ac` }] });
+    const urls: string[] = [];
+    const fetchImpl = (async (u: string) => { urls.push(new URL(u).searchParams.get("url")!);
+      return new Response(JSON.stringify({ lighthouseResult: { categories: { performance: { score: 0.9 } }, audits: {} } }), { status: 200 }); }) as unknown as typeof fetch;
+    const r = await pagespeed(ctx(db, fetchImpl, { env: { PAGESPEED_API_KEY: "k" } }));
+    expect(urls).toEqual([`${SITE}/`, `${SITE}/services/ac`]);
+    expect(calls.filter((c) => c.fn === "record_pagespeed").map((c) => c.args.p_page_id)).toEqual(["h", "a"]);
+    expect(r.status).toBe("succeeded");
+  });
+});

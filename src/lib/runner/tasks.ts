@@ -4,7 +4,9 @@ import { ga4Sync } from "./jobs/ga4-sync";
 import { gscSync } from "./jobs/gsc-sync";
 import { indexInspection } from "./jobs/index-inspection";
 import { mozWeekly } from "./jobs/moz-weekly";
+import { pagespeed } from "./jobs/pagespeed";
 import { rankTracking } from "./jobs/rank-tracking";
+import { technicalAudit } from "./jobs/technical-audit";
 
 export interface TaskContext {
   db: SupabaseClient;
@@ -40,4 +42,6 @@ export const TASK_HANDLERS: Record<string, TaskHandler> = {
   index_inspection: indexInspection,
   moz_weekly: mozWeekly,
   rank_tracking: rankTracking,
+  technical_audit: technicalAudit,
+  pagespeed,
 };

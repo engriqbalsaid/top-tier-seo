@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireRole } from "@/lib/auth";
 import {
-  addKeywordsSchema, competitorSchema, dismissSchema, fieldErrors, opportunitySchema, trackQuerySchema, updateKeywordSchema,
+  addKeywordsSchema, competitorSchema, dismissSchema, fieldErrors, opportunitySchema, suggestionStatusSchema, trackQuerySchema, updateKeywordSchema,
 } from "@/lib/schemas";
 import type { ActionState } from "./types";
 
@@ -132,5 +132,19 @@ export async function dismissCannibalization(_: ActionState, formData: FormData)
   if (error) return { ok: false, message: dbError(error) };
   await log(ctx, "cannibalization", undo ? "cannibalization.reopened" : "cannibalization.dismissed", "gsc_query", parsed.data.query_id, { note: parsed.data.note });
   revalidatePath("/cannibalization");
+  return { ok: true };
+}
+
+// ------------------------------------------------------------ internal links
+export async function setSuggestionStatus(_: ActionState, formData: FormData): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const parsed = suggestionStatusSchema.safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return { ok: false, message: "Invalid request." };
+  const { error, count } = await ctx.supabase.from("internal_link_suggestions")
+    .update({ status: parsed.data.status, updated_by: ctx.user.id }, { count: "exact" }).eq("id", parsed.data.id);
+  if (error || !count) return { ok: false, message: error ? dbError(error) : "Suggestion not found." };
+  await log(ctx, "internal_links", `link_suggestion.${parsed.data.status}`, "internal_link_suggestion", parsed.data.id, {});
+  revalidatePath("/internal-links");
   return { ok: true };
 }

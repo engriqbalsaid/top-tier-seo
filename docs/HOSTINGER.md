@@ -84,6 +84,8 @@ curl -fsS -X POST -H "Authorization: Bearer YOUR_CRON_SECRET" "https://seo.topti
 | `rank_tracking` | `0 2 * * *` | 06:00 daily |
 | `index_inspection` | `0 3 * * *` | 07:00 daily |
 | `moz_weekly` | `0 5 * * 0` | Sun 09:00 |
+| `technical_audit` | `0 */2 * * 6,0` | every 2 h at weekends (re-checks the pages audited longest ago) |
+| `pagespeed` | `0 6 * * 6` | Sat 10:00 |
 
 Only jobs **enabled** in Settings run this way (others answer "disabled"). The call returns at once (HTTP 202)
 and the job continues in the background. Note that the secret is visible to anyone with access to your hPanel cron
@@ -110,8 +112,9 @@ see the web app's variables.
 Runner exit codes: `0` ok or nothing to do, `1` failed, `2` configuration error, `3` partial (time limit) or
 another run of the same job still active.
 
-Implemented so far: `gsc_sync`, `ga4_sync`, `index_inspection` (set up with `docs/GOOGLE.md`), and `moz_weekly`,
-`rank_tracking` (set up with `docs/MOZ.md`). Reports and AI jobs arrive in later phases.
+Implemented so far: `gsc_sync`, `ga4_sync`, `index_inspection` (set up with `docs/GOOGLE.md`), `moz_weekly`,
+`rank_tracking` (set up with `docs/MOZ.md`), and `technical_audit`, `pagespeed` (phase 4: run `index_inspection` first so the
+audit knows the pages; `pagespeed` uses `PAGESPEED_API_KEY`). Reports and AI jobs arrive in later phases.
 
 ## 4. Updates and rollback
 
