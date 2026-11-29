@@ -4,7 +4,8 @@ import { Badge, Card, CardBody, CardHeader, PageHeader, RunStatus } from "@/comp
 import { requireUser, roleAtLeast } from "@/lib/auth";
 import { integrationStatus } from "@/lib/env";
 import { formatDubai } from "@/lib/utils";
-import { RoleForm, SettingsForm, TaskToggle, type SettingsValues } from "./forms";
+import { RUNNABLE_TASKS } from "@/lib/run-in-app";
+import { RoleForm, RunNow, SettingsForm, TaskToggle, type SettingsValues } from "./forms";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -12,11 +13,16 @@ export default async function SettingsPage() {
   const { supabase, user, profile } = await requireUser();
   const isAdmin = roleAtLeast(profile?.role, "admin");
 
-  const [{ data: settings }, { data: tasks }, { data: users }] = await Promise.all([
+  const [{ data: settings }, { data: tasks }, { data: runs }, { data: users }] = await Promise.all([
     supabase.from("seo_settings").select("gsc_site_url, ga4_property_id, target_location, ai_monthly_budget_usd, moz_monthly_row_limit, report_recipients, daily_report_enabled, weekly_report_enabled").maybeSingle(),
     supabase.from("scheduled_tasks").select("task_key, description, schedule, enabled, last_run_at, last_status").order("schedule"),
+    supabase.from("research_runs").select("mode, status, started_at, summary, errors").not("mode", "is", null)
+      .order("started_at", { ascending: false }).limit(100),
     supabase.from("profiles").select("id, email, full_name, role, created_at").order("created_at"),
   ]);
+  // newest run per job (a run's mode is its task key), including runs still in progress
+  const lastRun = new Map<string, { status: string; started_at: string; summary: string | null; errors: unknown[] }>();
+  for (const r of runs ?? []) if (r.mode && !lastRun.has(r.mode)) lastRun.set(r.mode, r);
   const integrations = integrationStatus((tasks ?? []).filter((t) => t.last_status === "succeeded").map((t) => t.task_key));
 
   return (
@@ -55,7 +61,7 @@ export default async function SettingsPage() {
         </Card>
 
         <Card>
-          <CardHeader title="Scheduled jobs" description="Run by Hostinger cron jobs (times in UTC; Dubai is UTC+4). Enable a job once its integration is configured." />
+          <CardHeader title="Scheduled jobs" description="Times in UTC (Dubai is UTC+4). Run now starts a job immediately in the background; enabled jobs also run on the Hostinger cron schedule (docs/HOSTINGER.md)." />
           <CardBody className="overflow-x-auto p-0">
             <table className="w-full min-w-[640px] text-sm">
               <thead className="border-b border-ink-100 text-xs uppercase tracking-wide text-ink-500">
@@ -74,10 +80,32 @@ export default async function SettingsPage() {
                       <code className="text-xs text-ink-500">{t.task_key}</code>
                     </td>
                     <td className="px-5 py-3"><code className="text-xs">{t.schedule}</code></td>
-                    <td className="px-5 py-3 text-ink-600">
-                      <div className="flex items-center gap-2"><RunStatus status={t.last_status} /><span className="text-xs">{formatDubai(t.last_run_at)}</span></div>
+                    <td className="max-w-md px-5 py-3 text-ink-600">
+                      {(() => {
+                        const r = lastRun.get(t.task_key);
+                        const errs = (r?.errors ?? []) as { step?: string; keyword?: string; message?: string }[];
+                        return (
+                          <>
+                            <div className="flex items-center gap-2"><RunStatus status={r?.status ?? t.last_status} /><span className="text-xs">{formatDubai(r?.started_at ?? t.last_run_at)}</span></div>
+                            {r?.summary && <p className="mt-1 text-xs text-ink-600">{r.summary}</p>}
+                            {errs.length > 0 && (
+                              <details className="mt-1 text-xs text-error">
+                                <summary className="cursor-pointer">{errs.length} problem(s)</summary>
+                                <ul className="mt-1 space-y-1 break-words">
+                                  {errs.slice(0, 8).map((e, i) => <li key={i}>{[e.step ?? e.keyword, e.message].filter(Boolean).join(": ")}</li>)}
+                                </ul>
+                              </details>
+                            )}
+                          </>
+                        );
+                      })()}
                     </td>
-                    <td className="px-5 py-3"><TaskToggle taskKey={t.task_key} enabled={t.enabled} disabled={!isAdmin} /></td>
+                    <td className="px-5 py-3">
+                      <div className="flex flex-wrap items-start justify-end gap-2">
+                        {isAdmin && RUNNABLE_TASKS.includes(t.task_key) && <RunNow taskKey={t.task_key} />}
+                        <TaskToggle taskKey={t.task_key} enabled={t.enabled} disabled={!isAdmin} />
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>

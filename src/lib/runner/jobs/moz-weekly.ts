@@ -13,7 +13,7 @@ import { loadSettings, numParam } from "./common";
  */
 export const mozWeekly: TaskHandler = async (ctx) => {
   const token = ctx.env.MOZ_API_TOKEN?.trim();
-  if (!token) return { status: "skipped", summary: "MOZ_API_TOKEN is not set in the cron env file" };
+  if (!token) return { status: "skipped", summary: "MOZ_API_TOKEN is not set (add it to the web app environment variables)" };
   const settings = await loadSettings(ctx.db);
   const ownDomain = bareDomain(settings.site_url);
   const snapshot = isoDate(ctx.now());

@@ -19,6 +19,8 @@ interface Options {
   env?: Record<string, string | undefined>;
   fetchImpl?: typeof fetch;
   now?: () => Date;
+  /** How the run was started: the Hostinger cron runner, the cron web endpoint, or "Run now" in Settings. */
+  trigger?: "cron" | "api" | "manual";
 }
 
 /** Runs one scheduled task: checks it is enabled, takes the per-module lock, enforces the time limit, records the result. */
@@ -37,7 +39,7 @@ export async function runTask(db: SupabaseClient, o: Options): Promise<RunOutcom
   }
 
   const { data: runId, error: startErr } = await db.rpc("start_run", {
-    p_module: task.module, p_mode: task.task_key, p_trigger: "cron", p_dry_run: o.dryRun, p_host: o.host ?? null,
+    p_module: task.module, p_mode: task.task_key, p_trigger: o.trigger ?? "cron", p_dry_run: o.dryRun, p_host: o.host ?? null,
   });
   if (startErr) throw new Error(`start_run failed: ${startErr.message}`);
   if (!runId) {

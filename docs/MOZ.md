@@ -15,19 +15,21 @@ Search Console data from phase 2.
 | `moz_weekly` | Sun 09:00 | `MOZ_API_TOKEN` | DA / spam score / linking root domains for your site and each active competitor; your linking domains; each competitor's linking domains; volume and difficulty for keywords without fresh metrics |
 | `rank_tracking` | daily 06:00 | `SERPER_API_KEY` (optional) | One Google search per tracked keyword (UAE, Dubai, English or Arabic): your position and each competitor's, plus SERP features |
 
-Both keys go in the **cron env file** (`$HOME/seo-runner.env`), not the web app. See `.env.runner.example`.
+Put both keys in the **web app's environment variables** (for *Run now* and the cron web endpoint), and also in the
+cron env file if you use the standalone runner. See `docs/HOSTINGER.md` section 3.
 
 ## 1. Moz
 
 1. Buy a **Moz API** plan (it is sold separately from Moz Pro), sized for about 5,000–10,000 rows a month.
-2. Moz API dashboard → create a token. Add it to the cron env file: `MOZ_API_TOKEN=…`
+2. Moz API dashboard → create a token and add it as `MOZ_API_TOKEN` (see above).
 3. Dashboard → **Settings → Moz monthly quota (rows)**: enter your plan's monthly rows. The job stops before
    exceeding it, and also uses at most `max_rows_per_run` (default 5,000) per run.
-4. **First run: a dry run.** It reads from Moz but writes nothing:
+4. **First run:** Settings → Scheduled jobs → **Run now** on `moz_weekly`, then refresh after a minute. With the
+   standalone runner you can instead do a dry run, which reads from Moz but writes nothing:
    ```
    <node_binary> --env-file=$HOME/seo-runner.env <script_absolute_path> --task moz_weekly --dry-run --force
    ```
-   **Please send me the output of this first run.** Moz's API reference could not be reached while this phase
+   **Please send me the result of this first run** (the job's summary and problems in Settings, or the runner output). Moz's API reference could not be reached while this phase
    was built. The endpoint, the token header and the site/keyword metrics methods are confirmed by several
    sources. The linking-domain list method and some field names are best evidence only. Everything
    Moz-specific is in one file (`src/lib/moz/client.ts`). If Moz answers in a different shape, the run prints
@@ -50,8 +52,7 @@ the rows used this month.
 Without this, the Keywords page still shows each keyword's **Search Console** position, which is free. With it,
 you also get the exact daily Google position in Dubai, competitors' positions and SERP features.
 
-1. Create an account at https://serper.dev and copy the API key. Add it to the cron env file:
-   `SERPER_API_KEY=…`
+1. Create an account at https://serper.dev and copy the API key. Add it as `SERPER_API_KEY` (see above).
 2. Test it: `… --task rank_tracking --dry-run --force`
 3. Enable `rank_tracking` and add its cron line. Each tracked keyword costs one search a day
    (100 keywords ≈ 3,000 searches a month). Keep `tracked` on for the keywords that matter.

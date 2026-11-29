@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState } from "react";
-import { setUserRole, toggleScheduledTask, updateSettings } from "@/app/actions/settings";
+import { runTaskNow, setUserRole, toggleScheduledTask, updateSettings } from "@/app/actions/settings";
 import type { ActionState } from "@/app/actions/types";
 import { Button, Input, Label } from "@/components/ui";
 import { cn } from "@/lib/utils";
@@ -97,6 +97,19 @@ export function TaskToggle({ taskKey, enabled, disabled }: { taskKey: string; en
       <Button type="submit" variant={enabled ? "secondary" : "primary"} className="h-8 px-3" disabled={disabled || pending}>
         {enabled ? "Disable" : "Enable"}
       </Button>
+    </form>
+  );
+}
+
+export function RunNow({ taskKey }: { taskKey: string }) {
+  const [state, action, pending] = useActionState(runTaskNow, null);
+  return (
+    <form action={action} className="flex flex-col items-end gap-1">
+      <input type="hidden" name="task_key" value={taskKey} />
+      <Button type="submit" variant="secondary" className="h-8 px-3" disabled={pending || !!state?.ok}>
+        {pending ? "Starting…" : state?.ok ? "Started" : "Run now"}
+      </Button>
+      <Message state={state} />
     </form>
   );
 }

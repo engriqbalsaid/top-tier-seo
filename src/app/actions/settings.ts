@@ -59,3 +59,18 @@ export async function toggleScheduledTask(_: ActionState, formData: FormData): P
   revalidatePath("/settings");
   return { ok: true, message: parsed.data.enabled ? "Enabled." : "Disabled." };
 }
+
+export async function runTaskNow(_: ActionState, formData: FormData): Promise<ActionState> {
+  const { supabase, error } = await requireRole("admin");
+  if (error) return { ok: false, message: error };
+  const { RUNNABLE_TASKS, runTaskInBackground } = await import("@/lib/run-in-app");
+  const task = String(formData.get("task_key") ?? "");
+  if (!RUNNABLE_TASKS.includes(task)) return { ok: false, message: "This job is not available yet." };
+  const { data: t } = await supabase.from("scheduled_tasks").select("module").eq("task_key", task).maybeSingle();
+  const { data: running } = await supabase.from("research_runs").select("id").eq("module", t?.module ?? "").eq("status", "running").limit(1);
+  if (running?.length) return { ok: false, message: "Already running. Refresh in a minute." };
+  await supabase.rpc("log_activity", { p_module: "settings", p_action: "task.run_now", p_entity_type: "scheduled_task", p_details: { task_key: task } });
+  runTaskInBackground(task, "manual");
+  revalidatePath("/settings");
+  return { ok: true, message: "Started. Refresh this page in a minute to see the result." };
+}
