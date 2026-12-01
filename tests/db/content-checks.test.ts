@@ -28,4 +28,12 @@ describe("word-based content checks", () => {
     expect(await present("السخان يهرب ماء من تحت؟ 5 أسباب", "السخان يهرب ماء من تحت")).toBe(true);
     expect(await present("سخان المياه يسرّب من الأسفل؟ الأسباب وماذا تفعل", "السخان يهرب ماء من تحت")).toBe(false);   // different words
   });
+
+  it("treats Arabic spelling variants and English plurals as the same word", async () => {
+    expect(await present("خدمات تركيب كاميرات المراقبة في دبي | توب تير", "تركيب كاميرات مراقبة دبى")).toBe(true);     // ى for ي
+    expect(await present("أفضل شركة إصلاح سخانات", "اصلاح سخانات")).toBe(true);                                       // hamza dropped
+    expect(await present("Bathroom Waterproofing Dubai: Signs and Repair", "waterproofing bathrooms")).toBe(true);
+    expect(await present("Bathroom Waterproofing Dubai: Signs and Repair", "waterproofing solutions for bathrooms")).toBe(false);  // "solutions" still missing
+    expect(await present("Glass and Brass Repairs", "glass repairs")).toBe(true);
+  });
 });
