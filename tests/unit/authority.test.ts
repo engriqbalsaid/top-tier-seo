@@ -19,7 +19,9 @@ function fakeMoz(handlers: Record<string, (data: Record<string, unknown>) => unk
     requests.push({ headers: new Headers(init!.headers), body });
     const h = handlers[body.method];
     if (!h) return json({ jsonrpc: "2.0", error: { code: -32601, message: "Method not found" } });
-    return json({ jsonrpc: "2.0", id: 1, result: h(body.params.data) });
+    const result = h(body.params.data) as { __error?: { code: number; message: string } };
+    if (result?.__error) return json({ jsonrpc: "2.0", id: 1, error: result.__error });
+    return json({ jsonrpc: "2.0", id: 1, result });
   }) as typeof fetch;
   return { fetchImpl, requests };
 }
@@ -147,6 +149,7 @@ function fakeDb(tables: Record<string, unknown>, rpc: Record<string, unknown> = 
     const result = { data: tables[t] ?? null, error: null };
     const c: Record<string, unknown> = {};
     for (const m of ["select", "eq", "is", "or", "order", "limit"]) c[m] = () => c;
+    c.update = (p: Record<string, unknown>) => { c.in = (_k: string, ids: string[]) => { calls.push({ fn: `update:${t}`, args: { ...p, ids } }); return c; }; return c; };
     c.maybeSingle = async () => result;
     c.then = (res: (v: unknown) => unknown) => Promise.resolve(result).then(res);
     return c;
@@ -196,6 +199,23 @@ describe("moz_weekly job", () => {
     expect(calls.some((c) => c.fn === "ingest_referring_domains")).toBe(false);
     expect(r.errors?.some((e) => /skipped: needs/.test((e as { message: string }).message))).toBe(true);
     expect(r.status).toBe("partial");
+  });
+
+  it("skips keywords Moz has no data for, keeps the others and marks them checked", async () => {
+    const m = fakeMoz({
+      "data.site.metrics.fetch": () => ({ site_metrics: { domain_authority: 20 } }),
+      "data.site.linking-domain.list": () => ({ linking_domains: [] }),
+      "data.keyword.metrics.fetch": (d) => (d as { serp_query: { keyword: string } }).serp_query.keyword.startsWith("صيانة")
+        ? { __error: { code: -32655, message: "No keyword metrics found for the provided query." } } : { keyword_metrics: { volume: 500, difficulty: 35 } },
+    });
+    const { db, calls } = fakeDb({ seo_settings: settings, competitors: [], seo_keywords: [
+      { id: "k1", keyword: "صيانة مكيفات دبي", locale: "ar" }, { id: "k2", keyword: "ac repair dubai", locale: "en" }] },
+      { moz_quota_status: { used: 0, limit: null }, ingest_referring_domains: { new: 0, lost: 0 } });
+    const r = await mozWeekly(ctx(db, m.fetchImpl));
+    expect(r.status).toBe("succeeded");
+    expect(calls.find((c) => c.fn === "ingest_keyword_metrics")?.args.p_rows).toEqual([{ keyword_id: "k2", search_volume: 500, difficulty: 35, locale: "en-US" }]);
+    expect(calls.find((c) => c.fn === "update:seo_keywords")?.args).toMatchObject({ ids: ["k1"], metrics_source: "moz:en-US:no-data" });
+    expect(r.summary).toMatch(/1 keywords \(1 without Moz data\)/);
   });
 
   it("keeps going when one step fails, and reports the shape problem", async () => {

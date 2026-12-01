@@ -1,4 +1,7 @@
-import { bareDomain, keywordMetrics, linkingDomains, MozShapeError, siteMetrics, type MozOptions } from "@/lib/moz/client";
+import { bareDomain, keywordMetrics, linkingDomains, MozApiError, MozShapeError, siteMetrics, type MozOptions } from "@/lib/moz/client";
+
+/** Moz error code for "No keyword metrics found for the provided query". */
+const NO_KEYWORD_DATA = "-32655";
 import { isoDate } from "@/lib/seo/dates";
 import type { TaskHandler } from "../tasks";
 import { loadSettings, numParam } from "./common";
@@ -90,16 +93,30 @@ export const mozWeekly: TaskHandler = async (ctx) => {
         .order("tracked", { ascending: false }).limit(Math.min(maxKw, Math.max(budget, 0)));
       if (error) throw new Error(error.message);
       const rows = [];
+      const noData: string[] = [];
       for (const k of (kws ?? []) as { id: string; keyword: string }[]) {
         if (ctx.signal.aborted || budget < 1) break;
-        const m = await keywordMetrics(moz, k.keyword, locale);
-        rows.push({ keyword_id: k.id, search_volume: m.volume, difficulty: m.difficulty, locale });
+        try {
+          const m = await keywordMetrics(moz, k.keyword, locale);
+          rows.push({ keyword_id: k.id, search_volume: m.volume, difficulty: m.difficulty, locale });
+        } catch (e) {
+          // Moz has no data for many long-tail and Arabic keywords: note it and carry on with the others.
+          if (e instanceof MozApiError && String(e.code) === NO_KEYWORD_DATA) { noData.push(k.id); continue; }
+          throw e;
+        }
       }
       if (!ctx.dryRun && rows.length) {
         const { error: e2 } = await ctx.db.rpc("ingest_keyword_metrics", { p_rows: rows });
         if (e2) throw new Error(e2.message);
       }
+      if (!ctx.dryRun && noData.length) {
+        // Marked as checked (no numbers invented), so they are retried after 30 days rather than every week.
+        const { error: e3 } = await ctx.db.from("seo_keywords")
+          .update({ metrics_source: `moz:${locale}:no-data`, metrics_updated_at: new Date().toISOString() }).in("id", noData);
+        if (e3) throw new Error(e3.message);
+      }
       counts.keywords_measured = rows.length;
+      counts.keywords_without_moz_data = noData.length;
       counts.keyword_locale = locale;
     });
   }
@@ -110,6 +127,6 @@ export const mozWeekly: TaskHandler = async (ctx) => {
   return {
     status: ctx.signal.aborted ? "partial" : errors.length === 0 ? "succeeded" : anyDone ? "partial" : "failed",
     counts, errors,
-    summary: `DA ${counts.domain_authority ?? "–"}; ${counts.linking_domains ?? 0} linking domains (+${counts.referring_new ?? 0} / -${counts.referring_lost ?? 0}); ${counts.keywords_measured ?? 0} keywords; ${rowsUsed} Moz rows`,
+    summary: `DA ${counts.domain_authority ?? "–"}; ${counts.linking_domains ?? 0} linking domains (+${counts.referring_new ?? 0} / -${counts.referring_lost ?? 0}); ${counts.keywords_measured ?? 0} keywords${counts.keywords_without_moz_data ? ` (${counts.keywords_without_moz_data} without Moz data)` : ""}; ${rowsUsed} Moz rows`,
   };
 };
