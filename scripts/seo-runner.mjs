@@ -91917,6 +91917,7 @@ function bareDomain(input2) {
 }
 
 // src/lib/runner/jobs/moz-weekly.ts
+var NO_KEYWORD_DATA = "-32655";
 var mozWeekly = async (ctx) => {
   const token = ctx.env.MOZ_API_TOKEN?.trim();
   if (!token) return { status: "skipped", summary: "MOZ_API_TOKEN is not set (add it to the web app environment variables)" };
@@ -91998,16 +91999,30 @@ var mozWeekly = async (ctx) => {
       const { data: kws, error: error62 } = await ctx.db.from("seo_keywords").select("id, keyword, locale").or(`metrics_updated_at.is.null,metrics_updated_at.lt.${staleBefore}`).order("tracked", { ascending: false }).limit(Math.min(maxKw, Math.max(budget, 0)));
       if (error62) throw new Error(error62.message);
       const rows = [];
+      const noData = [];
       for (const k of kws ?? []) {
         if (ctx.signal.aborted || budget < 1) break;
-        const m = await keywordMetrics(moz, k.keyword, locale);
-        rows.push({ keyword_id: k.id, search_volume: m.volume, difficulty: m.difficulty, locale });
+        try {
+          const m = await keywordMetrics(moz, k.keyword, locale);
+          rows.push({ keyword_id: k.id, search_volume: m.volume, difficulty: m.difficulty, locale });
+        } catch (e) {
+          if (e instanceof MozApiError && String(e.code) === NO_KEYWORD_DATA) {
+            noData.push(k.id);
+            continue;
+          }
+          throw e;
+        }
       }
       if (!ctx.dryRun && rows.length) {
         const { error: e2 } = await ctx.db.rpc("ingest_keyword_metrics", { p_rows: rows });
         if (e2) throw new Error(e2.message);
       }
+      if (!ctx.dryRun && noData.length) {
+        const { error: e3 } = await ctx.db.from("seo_keywords").update({ metrics_source: `moz:${locale}:no-data`, metrics_updated_at: (/* @__PURE__ */ new Date()).toISOString() }).in("id", noData);
+        if (e3) throw new Error(e3.message);
+      }
       counts.keywords_measured = rows.length;
+      counts.keywords_without_moz_data = noData.length;
       counts.keyword_locale = locale;
     });
   }
@@ -92018,7 +92033,7 @@ var mozWeekly = async (ctx) => {
     status: ctx.signal.aborted ? "partial" : errors2.length === 0 ? "succeeded" : anyDone ? "partial" : "failed",
     counts,
     errors: errors2,
-    summary: `DA ${counts.domain_authority ?? "\u2013"}; ${counts.linking_domains ?? 0} linking domains (+${counts.referring_new ?? 0} / -${counts.referring_lost ?? 0}); ${counts.keywords_measured ?? 0} keywords; ${rowsUsed} Moz rows`
+    summary: `DA ${counts.domain_authority ?? "\u2013"}; ${counts.linking_domains ?? 0} linking domains (+${counts.referring_new ?? 0} / -${counts.referring_lost ?? 0}); ${counts.keywords_measured ?? 0} keywords${counts.keywords_without_moz_data ? ` (${counts.keywords_without_moz_data} without Moz data)` : ""}; ${rowsUsed} Moz rows`
   };
 };
 
