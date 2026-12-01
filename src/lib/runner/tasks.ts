@@ -4,6 +4,7 @@ import { ga4Sync } from "./jobs/ga4-sync";
 import { gscSync } from "./jobs/gsc-sync";
 import { indexInspection } from "./jobs/index-inspection";
 import { mozWeekly } from "./jobs/moz-weekly";
+import { aiVisibility } from "./jobs/ai-visibility";
 import { changeRequests } from "./jobs/change-requests";
 import { indexSubmit } from "./jobs/index-submit";
 import { pagespeed } from "./jobs/pagespeed";
@@ -51,4 +52,5 @@ export const TASK_HANDLERS: Record<string, TaskHandler> = {
   report_daily: reportDaily,
   report_weekly: reportWeekly,
   change_requests: changeRequests,
+  ai_visibility: aiVisibility,
 };

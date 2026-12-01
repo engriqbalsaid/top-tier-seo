@@ -9,7 +9,7 @@ https://www.toptiertechservices.com/ (repo `engriqbalsaid/top-tier`).
 Stack: Next.js 16 (App Router, webpack build) · TypeScript · Tailwind CSS 4 · Supabase (Postgres, Auth, Row Level Security) ·
 Zod · Vitest. Later phases add the Claude API, Google Search Console/GA4, PageSpeed, Moz and a GitHub App.
 
-## Status: phase 6 (approval center, GitHub pull requests, live verification)
+## Status: phase 7 (all phases built: AI search visibility, hardening)
 
 | Area | What exists |
 |---|---|
@@ -21,6 +21,7 @@ Zod · Vitest. Later phases add the Claude API, Google Search Console/GA4, PageS
 | Phase 3 | Keywords & rankings (library, Search Console figures, daily Dubai ranks via Serper), Backlinks (Moz DA, referring domains, link gap), Competitors, Cannibalization; jobs `moz_weekly`, `rank_tracking`. Setup: [docs/MOZ.md](docs/MOZ.md) |
 | Phase 4 | Technical audit (crawler of every sitemap page: status, redirects, noindex, canonical, hreflang, titles, descriptions, H1, language/direction, structured data, alt text, speed; site-wide duplicates, orphans, broken links, hreflang reciprocity), PageSpeed / Core Web Vitals, Content optimisation (scores and checks against each page's real queries), Internal linking (link graph, weak pages, suggestions with anchors); jobs `technical_audit`, `pagespeed` |
 | Phase 6 | Approval center: title/description change requests (EN + AR together) from AI drafts, the assistant (draft only) or by hand; database-enforced workflow (draft → waiting for approval → admin approval → pull request → merged → verified) with an append-only history; GitHub App opens a pull request on `top-tier` editing only `src/i18n/seo-overrides.json`; the live pages are checked after merge (job `change_requests`). Setup: [docs/GITHUB.md](docs/GITHUB.md) |
+| Phase 7 | AI search visibility: tracked EN/AR questions asked weekly to Claude with live web search from Dubai; mention and citation rates, cited sites, competitor mentions; AI readiness (llms.txt, AI crawler rules, business structured data) (job `ai_visibility`). Hardening: Content-Security-Policy, security summary and go-live checklist in [docs/SECURITY.md](docs/SECURITY.md), cut-over steps in docs/HOSTINGER.md |
 | Indexing | `index_submit`: resubmits the sitemap to Google (Search Console API) and sends unindexed pages to IndexNow; pages needing a fix are listed with it, not submitted. Setup: [docs/GOOGLE.md](docs/GOOGLE.md#submitting-unindexed-pages) |
 | Phase 5 | AI SEO assistant (Claude reads the dashboard through read-only tools with the user's permissions, streams answers, saves recommendations; every message, tool call and cost is stored), AI improvement drafts in English and Arabic on each content page, daily and weekly AI reports saved on the Reports page and emailed via Resend (jobs `report_daily`, `report_weekly`). Claude calls are capped by the monthly AI budget in Settings and use the server-side refusal fallback |
 | Security | noindex on everything, security headers, secrets only in server env vars, append-only activity log, admin-only settings and roles |

@@ -34,7 +34,7 @@ export function rankTicks(raw: number[]): number[] {
  * Hover or arrow keys move a crosshair that snaps to the nearest day; the tooltip shows the value.
  * A table view of the same numbers is always available below the chart.
  */
-const FORMATS = { int: fmtInt, decimal: (n: number) => n.toFixed(1) } as const;
+const FORMATS = { int: fmtInt, decimal: (n: number) => n.toFixed(1), percent: (n: number) => `${Math.round(n)}%` } as const;
 
 export function LineChart({ data, label, valueFormat = "int", invert = false, summary }: {
   data: Point[]; label: string;
