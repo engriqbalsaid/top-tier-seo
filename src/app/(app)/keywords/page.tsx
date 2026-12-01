@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { addKeywords, trackQuery } from "@/app/actions/seo";
+import { addKeywords, autoAssignTargetPages, trackQuery } from "@/app/actions/seo";
 import { ActionForm, FieldError, SubmitButton } from "@/components/action-form";
 import { FilterGroup, FilterRow } from "@/components/filters";
 import { Badge, Card, CardBody, CardHeader, EmptyState, Label, PageHeader } from "@/components/ui";
@@ -49,6 +49,7 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
   ]);
   const all = (rows ?? []) as Row[];
   const list = view === "tracked" ? all.filter((r) => r.tracked) : all;
+  const noTarget = all.filter((r) => !r.target_path).length;
   const known = new Set(all.map((r) => `${r.keyword.toLowerCase()}|${r.locale}`));
   const suggestions = ((topQueries ?? []) as { query: string; locale: string; impressions: number; clicks: number; avg_position: number }[])
     .filter((q) => !known.has(`${q.query.toLowerCase()}|${q.locale}`)).slice(0, 12);
@@ -65,7 +66,14 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
       <div className="grid gap-6 xl:grid-cols-3">
         <Card className="xl:col-span-2">
           <CardHeader title={view === "tracked" ? `Tracked keywords (${list.length})` : `All keywords (${list.length})`}
-            description="Rank = latest Google position for Dubai (desktop). Search Console position is the average across all searches." />
+            description="Rank = latest Google position for Dubai (desktop). Search Console position is the average across all searches. Target page = the page that should rank for the keyword."
+            action={canEdit ? (
+              <ActionForm action={autoAssignTargetPages} className="flex max-w-xs flex-col items-end gap-1 text-end">
+                <SubmitButton variant="secondary" pendingText="Matching…" disabled={noTarget === 0}>
+                  {noTarget ? `Set target pages (${noTarget})` : "All keywords have a target page"}
+                </SubmitButton>
+              </ActionForm>
+            ) : undefined} />
           <CardBody className="overflow-x-auto p-0">
             {!list.length ? <div className="p-5"><EmptyState title="No keywords yet">Add keywords on the right, or track queries people already find you with.</EmptyState></div> : (
               <table className="w-full min-w-[720px] text-sm">

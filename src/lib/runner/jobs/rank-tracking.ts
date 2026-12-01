@@ -1,6 +1,7 @@
 import { bareDomain } from "@/lib/moz/client";
 import { positionOf, RANK_DEPTH_PAGES, serperTopResults } from "@/lib/serp/serper";
 import { isoDate } from "@/lib/seo/dates";
+import { assignTargetPages } from "@/lib/seo/target-pages";
 import { toPageRef } from "@/lib/seo/urls";
 import type { TaskHandler } from "../tasks";
 import { loadSettings, numParam } from "./common";
@@ -60,10 +61,17 @@ export const rankTracking: TaskHandler = async (ctx) => {
     }
   }
   if (requests) await ctx.db.rpc("record_api_usage", { p_provider: "serper", p_operation: "search", p_requests: requests, p_units: requests, p_cost_usd: 0 });
+  // New keywords get a target page from today's evidence (never overwrites one set by a person).
+  // A problem here is noted in the run's details but does not mark the rankings as failed.
+  let targetsSet = 0, targetError: string | null = null;
+  if (!ctx.dryRun) {
+    try { targetsSet = (await assignTargetPages(ctx.db, ctx.now())).assigned; }
+    catch (e) { targetError = (e as Error).message; ctx.log("target_pages_failed", { message: targetError }); }
+  }
   return {
     status: ctx.signal.aborted ? "partial" : errors.length === 0 ? "succeeded" : rows.length ? "partial" : "failed",
-    counts: { keywords_checked: rows.length, ranked_in_depth: ranked, depth: pages * 10, requests },
+    counts: { keywords_checked: rows.length, ranked_in_depth: ranked, depth: pages * 10, requests, target_pages_set: targetsSet, ...(targetError ? { target_pages_error: targetError } : {}) },
     errors: errors.slice(0, 10),
-    summary: `Checked ${rows.length} keyword(s): ${ranked} in Google's top ${pages * 10} for Dubai`,
+    summary: `Checked ${rows.length} keyword(s): ${ranked} in Google's top ${pages * 10} for Dubai${targetsSet ? `; set ${targetsSet} target page(s)` : ""}`,
   };
 };

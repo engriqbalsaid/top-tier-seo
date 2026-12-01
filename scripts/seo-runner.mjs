@@ -16215,12 +16215,12 @@ var init_headers = __esm({
     clearSentinel = /* @__PURE__ */ Symbol("clear");
     APPEND_HEADERS = /* @__PURE__ */ new Set(["x-stainless-helper"]);
     appendHeaderValue = (existing, addition) => {
-      const tokens = existing ? existing.split(",").map((t) => t.trim()).filter(Boolean) : [];
+      const tokens2 = existing ? existing.split(",").map((t) => t.trim()).filter(Boolean) : [];
       for (const tok of addition.split(",").map((t) => t.trim())) {
-        if (tok && !tokens.includes(tok))
-          tokens.push(tok);
+        if (tok && !tokens2.includes(tok))
+          tokens2.push(tok);
       }
-      return tokens.join(", ");
+      return tokens2.join(", ");
     };
     buildHeaders = (newHeaders) => {
       const targetHeaders = new Headers();
@@ -19790,10 +19790,10 @@ var require_base64 = __commonJS({
       return stdCoder.encode(data2);
     }
     exports2.encode = encode4;
-    function decode3(s) {
+    function decode4(s) {
       return stdCoder.decode(s);
     }
-    exports2.decode = decode3;
+    exports2.decode = decode4;
     var URLSafeCoder = (
       /** @class */
       (function(_super) {
@@ -26819,11 +26819,11 @@ var init_parser = __esm({
     isTruncatedLiteral = (word, rest) => LITERALS.some((literal2) => literal2 !== word && literal2.startsWith(word)) && [...rest].every(isWhitespace);
     tokenize = (input2) => {
       let current = 0;
-      let tokens = [];
+      let tokens2 = [];
       while (current < input2.length) {
         let char = input2[current];
         if (char === "{") {
-          tokens.push({
+          tokens2.push({
             type: "brace",
             value: "{"
           });
@@ -26831,7 +26831,7 @@ var init_parser = __esm({
           continue;
         }
         if (char === "}") {
-          tokens.push({
+          tokens2.push({
             type: "brace",
             value: "}"
           });
@@ -26839,7 +26839,7 @@ var init_parser = __esm({
           continue;
         }
         if (char === "[") {
-          tokens.push({
+          tokens2.push({
             type: "paren",
             value: "["
           });
@@ -26847,7 +26847,7 @@ var init_parser = __esm({
           continue;
         }
         if (char === "]") {
-          tokens.push({
+          tokens2.push({
             type: "paren",
             value: "]"
           });
@@ -26855,7 +26855,7 @@ var init_parser = __esm({
           continue;
         }
         if (char === ":") {
-          tokens.push({
+          tokens2.push({
             type: "separator",
             value: ":"
           });
@@ -26863,7 +26863,7 @@ var init_parser = __esm({
           continue;
         }
         if (char === ",") {
-          tokens.push({
+          tokens2.push({
             type: "delimiter",
             value: ","
           });
@@ -26893,7 +26893,7 @@ var init_parser = __esm({
           if (danglingQuote) {
             current = input2.length;
           } else {
-            tokens.push({
+            tokens2.push({
               type: "string",
               value: input2.slice(start, end2)
             });
@@ -26918,7 +26918,7 @@ var init_parser = __esm({
             value += char;
             char = input2[++current];
           }
-          tokens.push({
+          tokens2.push({
             type: "number",
             value,
             unterminated: current === input2.length
@@ -26936,7 +26936,7 @@ var init_parser = __esm({
             char = input2[++current];
           }
           if (LITERALS.includes(value)) {
-            tokens.push({
+            tokens2.push({
               type: "name",
               value
             });
@@ -26947,11 +26947,11 @@ var init_parser = __esm({
         }
         return null;
       }
-      return tokens;
+      return tokens2;
     };
-    strip = (tokens) => {
+    strip = (tokens2) => {
       let open2 = [];
-      for (const token of tokens) {
+      for (const token of tokens2) {
         if (token.type === "brace" || token.type === "paren") {
           if (token.value === "{" || token.value === "[") {
             open2.push(token.value);
@@ -26961,10 +26961,10 @@ var init_parser = __esm({
         }
       }
       let innermostOpenBracket = open2[open2.length - 1];
-      let length = tokens.length;
+      let length = tokens2.length;
       let JSON_NUMBER = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?$/;
       while (length > 0) {
-        let lastToken = tokens[length - 1];
+        let lastToken = tokens2[length - 1];
         switch (lastToken.type) {
           case "separator":
             length--;
@@ -26976,7 +26976,7 @@ var init_parser = __esm({
             }
             break;
           case "string":
-            let tokenBeforeTheLastToken = tokens[length - 2];
+            let tokenBeforeTheLastToken = tokens2[length - 2];
             if (innermostOpenBracket === "{" && (tokenBeforeTheLastToken?.type === "delimiter" || tokenBeforeTheLastToken?.type === "brace" && tokenBeforeTheLastToken.value === "{")) {
               length--;
               continue;
@@ -26988,11 +26988,11 @@ var init_parser = __esm({
         }
         break;
       }
-      return tokens.slice(0, length);
+      return tokens2.slice(0, length);
     };
-    unstrip = (tokens) => {
+    unstrip = (tokens2) => {
       let tail = [];
-      for (const token of tokens) {
+      for (const token of tokens2) {
         if (token.type !== "brace" && token.type !== "paren") {
           continue;
         }
@@ -27007,25 +27007,25 @@ var init_parser = __esm({
       if (tail.length > 0) {
         tail.reverse().map((item) => {
           if (item === "}") {
-            tokens.push({
+            tokens2.push({
               type: "brace",
               value: "}"
             });
           } else if (item === "]") {
-            tokens.push({
+            tokens2.push({
               type: "paren",
               value: "]"
             });
           }
         });
       }
-      return tokens;
+      return tokens2;
     };
     isScalar = (token) => token?.type === "string" || token?.type === "number" || token?.type === "name";
-    generate = (tokens) => {
+    generate = (tokens2) => {
       let output2 = "";
-      tokens.map((token, index2) => {
-        if (isScalar(tokens[index2 - 1]) && isScalar(token)) {
+      tokens2.map((token, index2) => {
+        if (isScalar(tokens2[index2 - 1]) && isScalar(token)) {
           output2 += " ";
         }
         switch (token.type) {
@@ -27040,8 +27040,8 @@ var init_parser = __esm({
       return output2;
     };
     partialParse = (input2) => {
-      const tokens = tokenize(input2);
-      const completed = tokens && unstrip(strip(tokens));
+      const tokens2 = tokenize(input2);
+      const completed = tokens2 && unstrip(strip(tokens2));
       return JSON.parse(completed ? generate(completed) : input2);
     };
   }
@@ -47213,7 +47213,7 @@ var require_parse = __commonJS({
     }
     exports2.parse = parse10;
     function parseSelector(subselects2, selector, selectorIndex) {
-      var tokens = [];
+      var tokens2 = [];
       function getName3(offset) {
         var match = selector.slice(selectorIndex + offset).match(reName);
         if (!match) {
@@ -47252,20 +47252,20 @@ var require_parse = __commonJS({
         return (slashCount & 1) === 1;
       }
       function ensureNotTraversal() {
-        if (tokens.length > 0 && isTraversal3(tokens[tokens.length - 1])) {
+        if (tokens2.length > 0 && isTraversal3(tokens2[tokens2.length - 1])) {
           throw new Error("Did not expect successive traversals.");
         }
       }
       function addTraversal(type) {
-        if (tokens.length > 0 && tokens[tokens.length - 1].type === types_1.SelectorType.Descendant) {
-          tokens[tokens.length - 1].type = type;
+        if (tokens2.length > 0 && tokens2[tokens2.length - 1].type === types_1.SelectorType.Descendant) {
+          tokens2[tokens2.length - 1].type = type;
           return;
         }
         ensureNotTraversal();
-        tokens.push({ type });
+        tokens2.push({ type });
       }
       function addSpecialAttribute(name, action2) {
-        tokens.push({
+        tokens2.push({
           type: types_1.SelectorType.Attribute,
           name,
           action: action2,
@@ -47275,13 +47275,13 @@ var require_parse = __commonJS({
         });
       }
       function finalizeSubselector() {
-        if (tokens.length && tokens[tokens.length - 1].type === types_1.SelectorType.Descendant) {
-          tokens.pop();
+        if (tokens2.length && tokens2[tokens2.length - 1].type === types_1.SelectorType.Descendant) {
+          tokens2.pop();
         }
-        if (tokens.length === 0) {
+        if (tokens2.length === 0) {
           throw new Error("Empty sub-selector");
         }
-        subselects2.push(tokens);
+        subselects2.push(tokens2);
       }
       stripWhitespace(0);
       if (selector.length === selectorIndex) {
@@ -47296,9 +47296,9 @@ var require_parse = __commonJS({
           case 10:
           case 12:
           case 13: {
-            if (tokens.length === 0 || tokens[0].type !== types_1.SelectorType.Descendant) {
+            if (tokens2.length === 0 || tokens2[0].type !== types_1.SelectorType.Descendant) {
               ensureNotTraversal();
-              tokens.push({ type: types_1.SelectorType.Descendant });
+              tokens2.push({ type: types_1.SelectorType.Descendant });
             }
             stripWhitespace(1);
             break;
@@ -47405,12 +47405,12 @@ var require_parse = __commonJS({
               namespace,
               ignoreCase
             };
-            tokens.push(attributeSelector);
+            tokens2.push(attributeSelector);
             break;
           }
           case 58: {
             if (selector.charCodeAt(selectorIndex + 1) === 58) {
-              tokens.push({
+              tokens2.push({
                 type: types_1.SelectorType.PseudoElement,
                 name: getName3(2).toLowerCase(),
                 data: selector.charCodeAt(selectorIndex) === 40 ? readValueWithParenthesis() : null
@@ -47441,12 +47441,12 @@ var require_parse = __commonJS({
                 data2 = unescapeCSS(data2);
               }
             }
-            tokens.push({ type: types_1.SelectorType.Pseudo, name: name_2, data: data2 });
+            tokens2.push({ type: types_1.SelectorType.Pseudo, name: name_2, data: data2 });
             break;
           }
           case 44: {
             finalizeSubselector();
-            tokens = [];
+            tokens2 = [];
             stripWhitespace(1);
             break;
           }
@@ -47457,7 +47457,7 @@ var require_parse = __commonJS({
                 throw new Error("Comment was not terminated");
               }
               selectorIndex = endIndex + 2;
-              if (tokens.length === 0) {
+              if (tokens2.length === 0) {
                 stripWhitespace(0);
               }
               break;
@@ -47488,7 +47488,7 @@ var require_parse = __commonJS({
                 name_3 = getName3(1);
               }
             }
-            tokens.push(name_3 === "*" ? { type: types_1.SelectorType.Universal, namespace } : { type: types_1.SelectorType.Tag, name: name_3, namespace });
+            tokens2.push(name_3 === "*" ? { type: types_1.SelectorType.Universal, namespace } : { type: types_1.SelectorType.Tag, name: name_3, namespace });
           }
         }
       }
@@ -51206,7 +51206,7 @@ var require_lib = __commonJS({
       var trail = encoder.end();
       return trail && trail.length > 0 ? Buffer2.concat([res, trail]) : res;
     };
-    iconv2.decode = function decode3(buf, encoding, options) {
+    iconv2.decode = function decode4(buf, encoding, options) {
       if (typeof buf === "string") {
         if (!iconv2.skipDecodeWarning) {
           console.error("Iconv-lite warning: decode()-ing strings is deprecated. Refer to https://github.com/ashtuchkin/iconv-lite/wiki/Use-Buffers-when-decoding");
@@ -68220,9 +68220,9 @@ var require_cache_handler = __commonJS({
     function appendConnectionHeaderTokens(headersToRemove, connectionHeader) {
       const values = Array.isArray(connectionHeader) ? connectionHeader : [connectionHeader];
       for (let i = 0; i < values.length; i++) {
-        const tokens = values[i].split(",");
-        for (let j = 0; j < tokens.length; j++) {
-          headersToRemove.push(trimOWS(tokens[j]).toLowerCase());
+        const tokens2 = values[i].split(",");
+        for (let j = 0; j < tokens2.length; j++) {
+          headersToRemove.push(trimOWS(tokens2[j]).toLowerCase());
         }
       }
     }
@@ -87710,7 +87710,7 @@ function readAttributeStr(xmlData, i) {
   };
 }
 function scanAttributeTokens(attrStr) {
-  const tokens = [];
+  const tokens2 = [];
   const len = attrStr.length;
   let i = 0;
   while (i < len) {
@@ -87752,9 +87752,9 @@ function scanAttributeTokens(attrStr) {
     token[4] = quoteChar !== void 0 ? true : void 0;
     token[5] = quoteChar;
     token[6] = value;
-    tokens.push(token);
+    tokens2.push(token);
   }
-  return tokens;
+  return tokens2;
 }
 function validateAttributeString(attrStr, options) {
   const matches = scanAttributeTokens(attrStr);
@@ -92072,12 +92072,12 @@ async function assertBudget(db) {
   }
   return { spent, budget };
 }
-async function recordAiUsage(admin, feature, tokens, cost) {
+async function recordAiUsage(admin, feature, tokens2, cost) {
   await admin.rpc("record_api_usage", {
     p_provider: "anthropic",
     p_operation: feature,
     p_requests: 1,
-    p_units: Math.max(0, Math.round(tokens)),
+    p_units: Math.max(0, Math.round(tokens2)),
     p_cost_usd: cost
   });
 }
@@ -92093,7 +92093,7 @@ name specific companies or services where that helps, with their websites, and s
 Answer in the language of the question. Keep it under 300 words.`;
 async function askWithSearch(client, prompt, signal) {
   const messages = [{ role: "user", content: prompt }];
-  let text3 = "", model = MODEL, searches = 0, tokens = 0, cost = 0, stopReason = null;
+  let text3 = "", model = MODEL, searches = 0, tokens2 = 0, cost = 0, stopReason = null;
   const urls = /* @__PURE__ */ new Set(), sources = /* @__PURE__ */ new Set();
   let located = true;
   const request = (withLocation) => client.beta.messages.create({
@@ -92125,7 +92125,7 @@ async function askWithSearch(client, prompt, signal) {
     const usage = res.usage;
     const n = usage.server_tool_use?.web_search_requests ?? 0;
     searches += n;
-    tokens += totalTokens(usage);
+    tokens2 += totalTokens(usage);
     cost += costOf(res.model, usage) + n * WEB_SEARCH_USD;
     for (const b of res.content) {
       if (b.type === "text") {
@@ -92139,7 +92139,7 @@ async function askWithSearch(client, prompt, signal) {
     messages.push({ role: "assistant", content: res.content });
   }
   for (const m of text3.matchAll(/https?:\/\/[^\s)\]>"']+/g)) urls.add(m[0].replace(/[.,;:]+$/, ""));
-  return { text: text3.trim(), model, urls: [...urls], sources: [...sources], searches, tokens, cost, stopReason };
+  return { text: text3.trim(), model, urls: [...urls], sources: [...sources], searches, tokens: tokens2, cost, stopReason };
 }
 var domainOf2 = (url2) => {
   try {
@@ -107371,6 +107371,168 @@ function positionOf(organic, domain2) {
   return organic.filter((r) => hostMatches(r.link, d)).sort((a, b) => a.position - b.position)[0] ?? null;
 }
 
+// src/lib/seo/target-pages.ts
+var STOP = /* @__PURE__ */ new Set([
+  "a",
+  "an",
+  "the",
+  "in",
+  "on",
+  "at",
+  "of",
+  "for",
+  "to",
+  "and",
+  "or",
+  "with",
+  "from",
+  "by",
+  "is",
+  "are",
+  "my",
+  "me",
+  "near",
+  "best",
+  "top",
+  "how",
+  "what",
+  "why",
+  "when",
+  "can",
+  "do",
+  "does",
+  "i",
+  "you",
+  "your",
+  "it",
+  "uae",
+  "\u0641\u064A",
+  "\u0645\u0646",
+  "\u0639\u0644\u0649",
+  "\u0627\u0644\u0649",
+  "\u0625\u0644\u0649",
+  "\u0648",
+  "\u0639\u0646",
+  "\u0645\u0639",
+  "\u0623\u0641\u0636\u0644",
+  "\u0627\u0641\u0636\u0644",
+  "\u0643\u064A\u0641",
+  "\u0645\u0627",
+  "\u0647\u0644",
+  "\u0627\u0644\u0625\u0645\u0627\u0631\u0627\u062A",
+  "\u0627\u0644\u0627\u0645\u0627\u0631\u0627\u062A"
+]);
+var WEAK = /* @__PURE__ */ new Set(["dubai", "\u062F\u0628\u064A", "service", "services", "company", "\u062E\u062F\u0645\u0627\u062A", "\u062E\u062F\u0645\u0629", "\u0634\u0631\u0643\u0629"]);
+var ROUTE = /* @__PURE__ */ new Set(["area", "blog", "ar", "\u0645\u0646\u0627\u0637\u0642", "\u0645\u062F\u0648\u0646\u0629"]);
+var EXTRA_WORD_PENALTY = 0.15;
+var KIND_RANK = { service: 3, sub_service: 3, home: 3, service_area: 2, area: 2, project: 1, static: 1, other: 1, blog: 0, blog_index: 0 };
+var AR_SAME = { "\u062A\u0635\u0644\u064A\u062D": "\u0627\u0635\u0644\u0627\u062D", "\u0635\u0644\u0627\u062D": "\u0627\u0635\u0644\u0627\u062D" };
+function arabicFold(t) {
+  if (!/[\u0600-\u06FF]/.test(t)) return t;
+  let w = t.replace(/[أإآ]/g, "\u0627").replace(/ى/g, "\u064A");
+  if (w.length > 4 && w.startsWith("\u0627\u0644")) w = w.slice(2);
+  return AR_SAME[w] ?? w;
+}
+function tokens(text3) {
+  return (text3.toLowerCase().normalize("NFKC").match(/[\p{L}\p{N}]+/gu) ?? []).map(arabicFold).map((t) => t.length > 4 && /[a-z]s$/.test(t) && !t.endsWith("ss") ? t.slice(0, -1) : t).map((t) => t.length > 5 && /[a-z]ing$/.test(t) ? t.slice(0, -3) : t).filter((t) => t.length > 1 && !STOP.has(t));
+}
+var decode = (p) => {
+  try {
+    return decodeURI(p);
+  } catch {
+    return p;
+  }
+};
+function textMatch(keyword, locale, pages) {
+  const kw = [...new Set(tokens(keyword))];
+  if (!kw.length) return null;
+  const weight = (t) => WEAK.has(t) ? 0.2 : 1;
+  const total = kw.reduce((s, t) => s + weight(t), 0);
+  const scored = pages.filter((p) => p.locale === locale && p.page_type !== "blog_index").map((p) => {
+    const pathT = new Set(tokens(decode(p.path).replace(/[/-]/g, " ")));
+    const textT = new Set(tokens(`${p.title ?? ""} ${p.h1 ?? ""}`));
+    let got = 0, score = 0;
+    for (const t of kw) {
+      const inPath = pathT.has(t), inText = textT.has(t);
+      if (inPath || inText) got += weight(t);
+      score += weight(t) * ((inPath ? 1 : 0) + (inText ? 0.8 : 0));
+    }
+    const extra = [...pathT].filter((t) => !kw.includes(t) && !WEAK.has(t) && !ROUTE.has(t)).length;
+    const bonus = (p.page_type === "service" || p.page_type === "sub_service" ? 0.3 : 0) - extra * EXTRA_WORD_PENALTY - decode(p.path).length / 1e3;
+    return { page_id: p.id, coverage: got / total, score: score + bonus, kind: KIND_RANK[p.page_type] ?? 1 };
+  }).filter((s) => s.coverage > 0).sort((a, b) => b.score - a.score);
+  const [best, second] = scored;
+  if (!best || best.coverage < 0.6) return null;
+  if (second && second.score > best.score / 1.25 && second.coverage >= best.coverage && best.kind <= second.kind) return null;
+  return { page_id: best.page_id, coverage: best.coverage };
+}
+async function assignTargetPages(db, now = /* @__PURE__ */ new Date()) {
+  const { data: kwData, error: error62 } = await db.from("seo_keywords").select("id, keyword, normalized, locale").is("target_page_id", null).limit(2e3);
+  if (error62) throw new Error(`Could not read keywords: ${error62.message}`);
+  const kws = kwData ?? [];
+  const result = { checked: kws.length, assigned: 0, by: { search_console: 0, rank_tracking: 0, text_match: 0 }, unmatched: [] };
+  if (!kws.length) return result;
+  const { data: pageData } = await db.from("seo_pages").select("id, path, locale, page_type, title, h1").is("removed_at", null).eq("in_sitemap", true).limit(5e3);
+  const pages = pageData ?? [];
+  const pageById = new Map(pages.map((p) => [p.id, p]));
+  const choice = /* @__PURE__ */ new Map();
+  const since = new Date(now.getTime() - 90 * 864e5).toISOString().slice(0, 10);
+  const byQuery = new Map(kws.map((k) => [`${k.normalized}|${k.locale}`, k.id]));
+  const queries = [...new Set(kws.map((k) => k.normalized))];
+  for (let i = 0; i < queries.length; i += 100) {
+    const { data: qs } = await db.from("gsc_queries").select("id, query, locale").in("query", queries.slice(i, i + 100));
+    const qRows = qs ?? [];
+    if (!qRows.length) continue;
+    const { data: qp } = await db.from("gsc_daily_query_page").select("query_id, page_id, impressions").in("query_id", qRows.map((q) => q.id)).gte("date", since).limit(5e4);
+    const sums = /* @__PURE__ */ new Map();
+    for (const r of qp ?? []) {
+      const m = sums.get(r.query_id) ?? /* @__PURE__ */ new Map();
+      m.set(r.page_id, (m.get(r.page_id) ?? 0) + Number(r.impressions));
+      sums.set(r.query_id, m);
+    }
+    for (const q of qRows) {
+      const kwId = byQuery.get(`${q.query.toLowerCase()}|${q.locale}`);
+      const m = sums.get(q.id);
+      if (!kwId || !m) continue;
+      const [best] = [...m.entries()].filter(([pid]) => pageById.get(pid)?.locale === q.locale).sort((a, b) => b[1] - a[1]);
+      if (best && best[1] > 0) choice.set(kwId, { page_id: best[0], method: "search_console" });
+    }
+  }
+  const rest = kws.filter((k) => !choice.has(k.id));
+  for (let i = 0; i < rest.length; i += 200) {
+    const ids = rest.slice(i, i + 200).map((k) => k.id);
+    const { data: ranks } = await db.from("keyword_rank_history").select("keyword_id, page_id, checked_on").in("keyword_id", ids).not("page_id", "is", null).order("checked_on", { ascending: false }).limit(5e3);
+    for (const r of ranks ?? []) {
+      if (!choice.has(r.keyword_id) && pageById.has(r.page_id)) choice.set(r.keyword_id, { page_id: r.page_id, method: "rank_tracking" });
+    }
+  }
+  for (const k of kws) {
+    if (choice.has(k.id)) continue;
+    const m = textMatch(k.keyword, k.locale, pages);
+    if (m) choice.set(k.id, { page_id: m.page_id, method: "text_match" });
+    else result.unmatched.push(k.keyword);
+  }
+  const byPage = /* @__PURE__ */ new Map();
+  for (const [kwId, c] of choice) {
+    const g = byPage.get(c.page_id) ?? { ids: [], methods: [] };
+    g.ids.push(kwId);
+    g.methods.push(c.method);
+    byPage.set(c.page_id, g);
+  }
+  for (const [pageId, g] of byPage) {
+    const { data: data2, error: e } = await db.from("seo_keywords").update({ target_page_id: pageId }).in("id", g.ids).is("target_page_id", null).select("id");
+    if (e) throw new Error(`Could not save target pages: ${e.message}`);
+    const saved = new Set((data2 ?? []).map((r) => r.id));
+    g.ids.forEach((id, i) => {
+      if (saved.has(id)) {
+        result.assigned++;
+        result.by[g.methods[i]]++;
+      }
+    });
+  }
+  return result;
+}
+
 // src/lib/runner/jobs/rank-tracking.ts
 var rankTracking = async (ctx) => {
   const apiKey = ctx.env.SERPER_API_KEY?.trim();
@@ -107427,11 +107589,20 @@ var rankTracking = async (ctx) => {
     }
   }
   if (requests) await ctx.db.rpc("record_api_usage", { p_provider: "serper", p_operation: "search", p_requests: requests, p_units: requests, p_cost_usd: 0 });
+  let targetsSet = 0, targetError = null;
+  if (!ctx.dryRun) {
+    try {
+      targetsSet = (await assignTargetPages(ctx.db, ctx.now())).assigned;
+    } catch (e) {
+      targetError = e.message;
+      ctx.log("target_pages_failed", { message: targetError });
+    }
+  }
   return {
     status: ctx.signal.aborted ? "partial" : errors2.length === 0 ? "succeeded" : rows.length ? "partial" : "failed",
-    counts: { keywords_checked: rows.length, ranked_in_depth: ranked, depth: pages * 10, requests },
+    counts: { keywords_checked: rows.length, ranked_in_depth: ranked, depth: pages * 10, requests, target_pages_set: targetsSet, ...targetError ? { target_pages_error: targetError } : {} },
     errors: errors2.slice(0, 10),
-    summary: `Checked ${rows.length} keyword(s): ${ranked} in Google's top ${pages * 10} for Dubai`
+    summary: `Checked ${rows.length} keyword(s): ${ranked} in Google's top ${pages * 10} for Dubai${targetsSet ? `; set ${targetsSet} target page(s)` : ""}`
   };
 };
 
@@ -107554,7 +107725,7 @@ __export(external_exports, {
   currencyCode: () => currencyCode2,
   custom: () => custom,
   date: () => date2,
-  decode: () => decode2,
+  decode: () => decode3,
   decodeAsync: () => decodeAsync2,
   deepPartial: () => deepPartial,
   describe: () => describe3,
@@ -107961,7 +108132,7 @@ __export(core_exports2, {
   config: () => config,
   createStandardJSONSchemaMethod: () => createStandardJSONSchemaMethod,
   createToJSONSchemaMethod: () => createToJSONSchemaMethod,
-  decode: () => decode,
+  decode: () => decode2,
   decodeAsync: () => decodeAsync,
   describe: () => describe2,
   encode: () => encode2,
@@ -109311,7 +109482,7 @@ var _decode = (_Err) => {
   };
   return fn;
 };
-var decode = /* @__PURE__ */ _decode($ZodRealError);
+var decode2 = /* @__PURE__ */ _decode($ZodRealError);
 var _encodeAsync = (_Err) => {
   const parseAsync3 = _parseAsync(_Err);
   const fn = async (schema, value, _ctx, _params) => {
@@ -124676,7 +124847,7 @@ var parseAsync2 = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse2 = /* @__PURE__ */ _safeParse(ZodRealError);
 var safeParseAsync2 = /* @__PURE__ */ _safeParseAsync(ZodRealError);
 var encode3 = /* @__PURE__ */ _encode(ZodRealError);
-var decode2 = /* @__PURE__ */ _decode(ZodRealError);
+var decode3 = /* @__PURE__ */ _decode(ZodRealError);
 var encodeAsync2 = /* @__PURE__ */ _encodeAsync(ZodRealError);
 var decodeAsync2 = /* @__PURE__ */ _decodeAsync(ZodRealError);
 var safeEncode2 = /* @__PURE__ */ _safeEncode(ZodRealError);
@@ -124836,7 +125007,7 @@ var ZodType = /* @__PURE__ */ $constructor("ZodType", (inst, def) => {
     return encode3(this, data2, params, { callee: _encode2 });
   },
   decode: function _decode2(data2, params) {
-    return decode2(this, data2, params, { callee: _decode2 });
+    return decode3(this, data2, params, { callee: _decode2 });
   },
   encodeAsync: async function _encodeAsync2(data2, params) {
     return await encodeAsync2(this, data2, params, { callee: _encodeAsync2 });
