@@ -90,6 +90,7 @@ curl -fsS -X POST -H "Authorization: Bearer YOUR_CRON_SECRET" "https://seo.topti
 | `report_daily` | `0 17 * * *` | 21:00 daily (AI summary + email) |
 | `report_weekly` | `0 4 * * 1` | Mon 08:00 (AI summary + email) |
 | `change_requests` | `*/15 * * * *` | every 15 min (pull requests for approved changes, merge tracking, live check) |
+| `ai_visibility` | `0 5 * * 3` | Wed 09:00 (AI search questions with web search + AI readiness; ~$0.05–0.15 per question) |
 
 Only jobs **enabled** in Settings run this way (others answer "disabled"). The call returns at once (HTTP 202)
 and the job continues in the background. Note that the secret is visible to anyone with access to your hPanel cron
@@ -126,3 +127,13 @@ audit knows the pages; `pagespeed` uses `PAGESPEED_API_KEY`). `report_daily` and
 * Rollback: redeploy the previous commit in hPanel. Database migrations are additive, so older code keeps working.
 * Before any migration on production, take a backup (Supabase Pro has daily backups; on the free plan use
   `pg_dump` with the session-pooler connection string).
+
+## 5. Production cut-over
+
+1. Merge the phase pull requests in order and run each new migration (Supabase → SQL editor), oldest first.
+2. Work through the checklist in [docs/SECURITY.md](SECURITY.md#before-go-live-checklist).
+3. Settings → Scheduled jobs: **Run now** once each for `index_inspection`, `gsc_sync`, `ga4_sync`, `moz_weekly`, `technical_audit`,
+   `pagespeed`, `ai_visibility`; check each shows *succeeded* (or a clear reason).
+4. Enable the jobs you want on a schedule and add their cron lines (section 3).
+5. Approval center: make one small title change end to end (draft → approve → pull request → merge → *verified*).
+6. Watch the first daily report email and the AI budget for a week.
