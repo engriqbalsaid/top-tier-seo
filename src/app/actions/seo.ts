@@ -6,6 +6,7 @@ import { requireRole } from "@/lib/auth";
 import {
   addKeywordsSchema, competitorSchema, dismissSchema, fieldErrors, opportunitySchema, suggestionStatusSchema, trackQuerySchema, updateKeywordSchema,
 } from "@/lib/schemas";
+import { assignTargetPages } from "@/lib/seo/target-pages";
 import type { ActionState } from "./types";
 
 type Ctx = Awaited<ReturnType<typeof requireRole>>;
@@ -147,4 +148,22 @@ export async function setSuggestionStatus(_: ActionState, formData: FormData): P
   await log(ctx, "internal_links", `link_suggestion.${parsed.data.status}`, "internal_link_suggestion", parsed.data.id, {});
   revalidatePath("/internal-links");
   return { ok: true };
+}
+
+/** Sets target pages for keywords that have none, from Search Console, rank tracking and page text. */
+export async function autoAssignTargetPages(): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  try {
+    const r = await assignTargetPages(ctx.supabase);
+    await log(ctx, "keywords", "keyword.targets_assigned", "seo_keyword", null, { assigned: r.assigned, ...r.by, unmatched: r.unmatched.length });
+    revalidatePath("/keywords");
+    const how = [r.by.search_console && `${r.by.search_console} from Search Console`, r.by.rank_tracking && `${r.by.rank_tracking} from rank tracking`,
+      r.by.text_match && `${r.by.text_match} by page text`].filter(Boolean).join(", ");
+    return { ok: true, message: r.assigned
+      ? `Set ${r.assigned} of ${r.checked} target page(s)${how ? ` (${how})` : ""}.${r.unmatched.length ? ` ${r.unmatched.length} have no clear page: set them by hand or create a page for them.` : ""}`
+      : `No clear page found for the ${r.checked} keyword(s) without one. Set them by hand, or they may need a new page.` };
+  } catch (e) {
+    return { ok: false, message: (e as Error).message };
+  }
 }
