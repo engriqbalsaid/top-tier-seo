@@ -6,6 +6,9 @@ import { fieldErrors, roleChangeSchema, settingsSchema, taskToggleSchema } from 
 import { COMPANY_ID } from "@/lib/constants";
 import type { ActionState } from "./types";
 
+/** Same as start_run's p_stale_minutes default (core functions migration). */
+const STALE_RUN_MINUTES = 35;
+
 function dbError(e: { code?: string; message: string }): string {
   if (e.code === "42501" || /row-level security|permission/i.test(e.message)) return "You do not have permission to do that.";
   if (e.code === "P0001") return e.message;
@@ -67,7 +70,11 @@ export async function runTaskNow(_: ActionState, formData: FormData): Promise<Ac
   const task = String(formData.get("task_key") ?? "");
   if (!RUNNABLE_TASKS.includes(task)) return { ok: false, message: "This job is not available yet." };
   const { data: t } = await supabase.from("scheduled_tasks").select("module").eq("task_key", task).maybeSingle();
-  const { data: running } = await supabase.from("research_runs").select("id").eq("module", t?.module ?? "").eq("status", "running").limit(1);
+  // A run still marked "running" after STALE_RUN_MINUTES was cut off (e.g. the web process restarted) and will
+  // never finish; start_run closes it as "timeout" when the next run starts, so it must not block "Run now".
+  const staleBefore = new Date(Date.now() - STALE_RUN_MINUTES * 60_000).toISOString();
+  const { data: running } = await supabase.from("research_runs").select("id")
+    .eq("module", t?.module ?? "").eq("status", "running").gte("started_at", staleBefore).limit(1);
   if (running?.length) return { ok: false, message: "Already running. Refresh in a minute." };
   await supabase.rpc("log_activity", { p_module: "settings", p_action: "task.run_now", p_entity_type: "scheduled_task", p_details: { task_key: task } });
   runTaskInBackground(task, "manual");

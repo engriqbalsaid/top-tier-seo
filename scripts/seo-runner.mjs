@@ -107295,19 +107295,33 @@ var FEATURES = {
   images: "images",
   videos: "videos"
 };
-async function serperSearch(o, q, hl, location2 = "Dubai,Dubai,United Arab Emirates", num = 100) {
+async function serperSearch(o, q, hl, location2 = "Dubai,Dubai,United Arab Emirates", page = 1) {
   const fetchImpl = o.fetchImpl ?? fetch;
   const timeout = AbortSignal.timeout(45e3);
   const res = await fetchImpl("https://google.serper.dev/search", {
     method: "POST",
     headers: { "X-API-KEY": o.apiKey, "content-type": "application/json" },
-    body: JSON.stringify({ q, gl: "ae", hl, location: location2, num }),
+    body: JSON.stringify({ q, gl: "ae", hl, location: location2, num: 10, ...page > 1 ? { page } : {} }),
     signal: o.signal ? AbortSignal.any([o.signal, timeout]) : timeout
   });
   const body = await res.json().catch(() => null);
   if (!res.ok || !body) throw new Error(`Serper HTTP ${res.status}: ${String(body?.message ?? "no response")}`);
   const organic = (Array.isArray(body.organic) ? body.organic : []).map((r) => r).filter((r) => typeof r.position === "number" && typeof r.link === "string");
   const features = [...new Set(Object.keys(body).filter((k) => FEATURES[k] && (Array.isArray(body[k]) ? body[k].length > 0 : !!body[k])).map((k) => FEATURES[k]))];
+  return { organic, features };
+}
+var RANK_DEPTH_PAGES = 3;
+async function serperTopResults(o, q, hl, pages = RANK_DEPTH_PAGES, onRequest) {
+  const organic = [];
+  let features = [];
+  for (let p = 1; p <= pages; p++) {
+    onRequest?.();
+    const res = await serperSearch(o, q, hl, void 0, p);
+    if (p === 1) features = res.features;
+    const offset = p > 1 && res.organic.every((r) => r.position <= 10) ? (p - 1) * 10 : 0;
+    for (const r of res.organic) organic.push({ position: r.position + offset, link: r.link });
+    if (res.organic.length < 10 || o.signal?.aborted) break;
+  }
   return { organic, features };
 }
 var hostMatches = (link, domain2) => {
@@ -107332,6 +107346,7 @@ var rankTracking = async (ctx) => {
   const checkedOn = isoDate(ctx.now());
   const max = numParam(ctx.params, "max_keywords", 200, 1, 2e3);
   const pause = numParam(ctx.params, "pause_ms", 250, 0, 5e3);
+  const pages = numParam(ctx.params, "pages", RANK_DEPTH_PAGES, 1, 10);
   const [{ data: kws, error: error62 }, { data: comps }] = await Promise.all([
     ctx.db.from("seo_keywords").select("id, keyword, locale").eq("tracked", true).order("keyword").limit(max),
     ctx.db.from("competitors").select("id, domain").eq("active", true)
@@ -107344,8 +107359,15 @@ var rankTracking = async (ctx) => {
   for (const k of kws) {
     if (ctx.signal.aborted) break;
     try {
-      requests++;
-      const page = await serperSearch({ apiKey, fetchImpl: ctx.fetch, signal: ctx.signal }, k.keyword, k.locale === "ar" ? "ar" : "en");
+      const page = await serperTopResults(
+        { apiKey, fetchImpl: ctx.fetch, signal: ctx.signal },
+        k.keyword,
+        k.locale === "ar" ? "ar" : "en",
+        pages,
+        () => {
+          requests++;
+        }
+      );
       const ours = positionOf(page.organic, own2);
       if (ours) ranked++;
       rows.push({
@@ -107373,9 +107395,9 @@ var rankTracking = async (ctx) => {
   if (requests) await ctx.db.rpc("record_api_usage", { p_provider: "serper", p_operation: "search", p_requests: requests, p_units: requests, p_cost_usd: 0 });
   return {
     status: ctx.signal.aborted ? "partial" : errors2.length === 0 ? "succeeded" : rows.length ? "partial" : "failed",
-    counts: { keywords_checked: rows.length, in_top_100: ranked, requests },
+    counts: { keywords_checked: rows.length, ranked_in_depth: ranked, depth: pages * 10, requests },
     errors: errors2.slice(0, 10),
-    summary: `Checked ${rows.length} keyword(s): ${ranked} in Google's top 100 for Dubai`
+    summary: `Checked ${rows.length} keyword(s): ${ranked} in Google's top ${pages * 10} for Dubai`
   };
 };
 

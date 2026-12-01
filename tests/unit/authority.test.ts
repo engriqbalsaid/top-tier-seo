@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { bareDomain, keywordMetrics, linkingDomains, MOZ_ENDPOINT, MozApiError, MozShapeError, pick, siteMetrics } from "@/lib/moz/client";
-import { positionOf, serperSearch } from "@/lib/serp/serper";
+import { positionOf, serperSearch, serperTopResults } from "@/lib/serp/serper";
 import { mozWeekly } from "@/lib/runner/jobs/moz-weekly";
 import { rankTracking } from "@/lib/runner/jobs/rank-tracking";
 import type { TaskContext } from "@/lib/runner/tasks";
@@ -108,11 +108,33 @@ describe("Serper", () => {
       return json({ organic: [{ position: 1, link: "https://rival.ae/" }, { position: 4, link: "https://www.toptiertechservices.com/services/ac" }], places: [{}], peopleAlsoAsk: [] });
     }) as typeof fetch;
     const page = await serperSearch({ apiKey: "k", fetchImpl }, "صيانة مكيفات", "ar");
-    expect(sent).toMatchObject({ q: "صيانة مكيفات", gl: "ae", hl: "ar", num: 100 });
+    expect(sent).toMatchObject({ q: "صيانة مكيفات", gl: "ae", hl: "ar", num: 10 });
+    expect(sent).not.toHaveProperty("page");
     expect(page.features).toEqual(["local_pack"]);
     expect(positionOf(page.organic, "toptiertechservices.com")?.position).toBe(4);
     expect(positionOf(page.organic, "www.rival.ae")?.position).toBe(1);
     expect(positionOf(page.organic, "val.ae")).toBeNull(); // suffix of another domain is not a match
+  });
+
+  it("reads several result pages with absolute positions", async () => {
+    const pagesSent: unknown[] = [];
+    const ten = (prefix: string) => Array.from({ length: 10 }, (_, i) => ({ position: i + 1, link: `https://${prefix}${i}.ae/` }));
+    const fetchImpl = (async (_: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init!.body));
+      pagesSent.push(body.page ?? 1);
+      if ((body.page ?? 1) === 1) return json({ organic: ten("a"), answerBox: {} });
+      if (body.page === 2) return json({ organic: [...ten("b").slice(0, 3), { position: 4, link: "https://www.toptiertechservices.com/x" }, ...ten("c").slice(4)] });
+      // short last page, already numbered 21+
+      return json({ organic: ten("d").slice(0, 3).map((r, i) => ({ ...r, position: 21 + i })).concat([{ position: 24, link: "https://rival.ae/" }]) });
+    }) as typeof fetch;
+    let requests = 0;
+    const page = await serperTopResults({ apiKey: "k", fetchImpl }, "ac repair dubai", "en", 5, () => { requests++; });
+    expect(pagesSent).toEqual([1, 2, 3]); // stops after the short page 3
+    expect(requests).toBe(3);
+    expect(page.features).toEqual(["answer_box"]);
+    expect(page.organic).toHaveLength(24);
+    expect(positionOf(page.organic, "toptiertechservices.com")?.position).toBe(14);
+    expect(positionOf(page.organic, "rival.ae")?.position).toBe(24);
   });
 });
 

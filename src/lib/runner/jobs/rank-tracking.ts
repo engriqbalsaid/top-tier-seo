@@ -1,13 +1,13 @@
 import { bareDomain } from "@/lib/moz/client";
-import { positionOf, serperSearch } from "@/lib/serp/serper";
+import { positionOf, RANK_DEPTH_PAGES, serperTopResults } from "@/lib/serp/serper";
 import { isoDate } from "@/lib/seo/dates";
 import { toPageRef } from "@/lib/seo/urls";
 import type { TaskHandler } from "../tasks";
 import { loadSettings, numParam } from "./common";
 
 /**
- * Daily Google (UAE, Dubai) positions for tracked keywords, ours and each active competitor's, from one
- * search per keyword. Without SERPER_API_KEY the job is skipped: Search Console positions still show.
+ * Daily Google (UAE, Dubai) positions for tracked keywords, ours and each active competitor's, from the
+ * first `pages` results pages per keyword (default 3 = top 30; one Serper request per page). Without SERPER_API_KEY the job is skipped: Search Console positions still show.
  */
 export const rankTracking: TaskHandler = async (ctx) => {
   const apiKey = ctx.env.SERPER_API_KEY?.trim();
@@ -17,6 +17,7 @@ export const rankTracking: TaskHandler = async (ctx) => {
   const checkedOn = isoDate(ctx.now());
   const max = numParam(ctx.params, "max_keywords", 200, 1, 2000);
   const pause = numParam(ctx.params, "pause_ms", 250, 0, 5000);
+  const pages = numParam(ctx.params, "pages", RANK_DEPTH_PAGES, 1, 10);
 
   const [{ data: kws, error }, { data: comps }] = await Promise.all([
     ctx.db.from("seo_keywords").select("id, keyword, locale").eq("tracked", true).order("keyword").limit(max),
@@ -31,8 +32,8 @@ export const rankTracking: TaskHandler = async (ctx) => {
   for (const k of kws as { id: string; keyword: string; locale: "en" | "ar" }[]) {
     if (ctx.signal.aborted) break;
     try {
-      requests++;
-      const page = await serperSearch({ apiKey, fetchImpl: ctx.fetch, signal: ctx.signal }, k.keyword, k.locale === "ar" ? "ar" : "en");
+      const page = await serperTopResults({ apiKey, fetchImpl: ctx.fetch, signal: ctx.signal }, k.keyword,
+        k.locale === "ar" ? "ar" : "en", pages, () => { requests++; });
       const ours = positionOf(page.organic, own);
       if (ours) ranked++;
       rows.push({
@@ -61,8 +62,8 @@ export const rankTracking: TaskHandler = async (ctx) => {
   if (requests) await ctx.db.rpc("record_api_usage", { p_provider: "serper", p_operation: "search", p_requests: requests, p_units: requests, p_cost_usd: 0 });
   return {
     status: ctx.signal.aborted ? "partial" : errors.length === 0 ? "succeeded" : rows.length ? "partial" : "failed",
-    counts: { keywords_checked: rows.length, in_top_100: ranked, requests },
+    counts: { keywords_checked: rows.length, ranked_in_depth: ranked, depth: pages * 10, requests },
     errors: errors.slice(0, 10),
-    summary: `Checked ${rows.length} keyword(s): ${ranked} in Google's top 100 for Dubai`,
+    summary: `Checked ${rows.length} keyword(s): ${ranked} in Google's top ${pages * 10} for Dubai`,
   };
 };
