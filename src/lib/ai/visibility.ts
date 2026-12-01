@@ -8,6 +8,8 @@ import { costOf, FALLBACK_BETA, MODEL, totalTokens, type Usage } from "./claude"
 export const WEB_SEARCH_USD = 0.01;     // $10 per 1,000 searches
 const MAX_SEARCHES = 5;
 const MAX_CONTINUATIONS = 3;            // pause_turn resumptions
+// Web search does not accept every country code (AE is refused), so the location is the city and time zone only.
+export const SEARCH_LOCATION = { type: "approximate", city: "Dubai", region: "Dubai", timezone: "Asia/Dubai" } as const;
 
 // Neutral on purpose: it must not hint at any company, or the result would be meaningless.
 export const VISIBILITY_SYSTEM = `You are a helpful AI assistant answering a question from someone in Dubai, United Arab Emirates.
@@ -34,15 +36,26 @@ export async function askWithSearch(client: Anthropic, prompt: string, signal?: 
   let text = "", model: string = MODEL, searches = 0, tokens = 0, cost = 0, stopReason: string | null = null;
   const urls = new Set<string>(), sources = new Set<string>();
 
+  let located = true;
+  const request = (withLocation: boolean) => client.beta.messages.create({
+    model: MODEL, max_tokens: 8000, betas: [FALLBACK_BETA], fallbacks: "default",
+    output_config: { effort: "low" },
+    system: VISIBILITY_SYSTEM,
+    tools: [{ type: "web_search_20260209", name: "web_search", max_uses: MAX_SEARCHES,
+      ...(withLocation ? { user_location: SEARCH_LOCATION } : {}) }],
+    messages,
+  }, { signal });
+
   for (let i = 0; i <= MAX_CONTINUATIONS; i++) {
-    const res = await client.beta.messages.create({
-      model: MODEL, max_tokens: 8000, betas: [FALLBACK_BETA], fallbacks: "default",
-      output_config: { effort: "low" },
-      system: VISIBILITY_SYSTEM,
-      tools: [{ type: "web_search_20260209", name: "web_search", max_uses: MAX_SEARCHES,
-        user_location: { type: "approximate", city: "Dubai", region: "Dubai", country: "AE", timezone: "Asia/Dubai" } }],
-      messages,
-    }, { signal });
+    let res;
+    try {
+      res = await request(located);
+    } catch (e) {
+      // If the search location is not accepted, search without it (the system prompt still says Dubai).
+      if (!located || (e as { status?: number }).status !== 400 || !/user_location|country|city|region|timezone/i.test((e as Error).message)) throw e;
+      located = false;
+      res = await request(false);
+    }
     model = res.model;
     stopReason = res.stop_reason;
     const usage = res.usage as Usage & { server_tool_use?: { web_search_requests?: number } | null };

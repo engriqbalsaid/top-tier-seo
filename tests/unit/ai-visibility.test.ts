@@ -56,13 +56,29 @@ describe("asking a question with web search", () => {
     const r = await askWithSearch(client, "Best AC company in Dubai?");
     expect(requests).toHaveLength(2);
     expect(requests[0]).toMatchObject({ model: "claude-opus-5-5", fallbacks: "default",
-      tools: [{ type: "web_search_20260209", name: "web_search", max_uses: 5, user_location: { city: "Dubai", country: "AE" } }] });
+      tools: [{ type: "web_search_20260209", name: "web_search", max_uses: 5, user_location: { city: "Dubai", timezone: "Asia/Dubai" } }] });
+    expect(JSON.stringify(requests[0].tools)).not.toContain("country");
     expect((requests[0].system as string)).not.toMatch(/top tier/i);           // neutral question
     expect((requests[1].messages as unknown[]).length).toBe(2);                // paused turn sent back, no extra user message
     expect(r.searches).toBe(4);
     expect(r.sources).toEqual(["https://www.toptiertechservices.com/"]);
     expect(r.urls).toEqual(["https://www.toptiertechservices.com/services/ac", "https://rival-ac.ae"]);
     expect(r.cost).toBeCloseTo(2 * (2000 * 4 + 400 * 20) / 1e6 + 4 * 0.01);
+  });
+
+  it("searches without a location if the API refuses it", async () => {
+    const requests: Record<string, unknown>[] = [];
+    const client = { beta: { messages: { create: async (p: Record<string, unknown>) => {
+      requests.push(structuredClone(p));
+      if (JSON.stringify(p.tools).includes("user_location")) throw Object.assign(new Error('400 {"message":"tools.0.web_search_20260209: Country code XX is not supported."}'), { status: 400 });
+      return { model: "claude-opus-5-5", stop_reason: "end_turn", usage: usage(1), content: [{ type: "text", text: "Answer" }] };
+    } } } } as unknown as Anthropic;
+    const r = await askWithSearch(client, "q");
+    expect(r.text).toBe("Answer");
+    expect(requests).toHaveLength(2);
+    expect(JSON.stringify(requests[1].tools)).not.toContain("user_location");
+    const other = { beta: { messages: { create: async () => { throw Object.assign(new Error("400 invalid model"), { status: 400 }); } } } } as unknown as Anthropic;
+    await expect(askWithSearch(other, "q")).rejects.toThrow(/invalid model/);   // unrelated errors are not retried
   });
 });
 

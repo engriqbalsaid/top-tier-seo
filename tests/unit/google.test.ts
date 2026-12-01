@@ -39,6 +39,15 @@ describe("service account auth", () => {
     expect(serviceAccountFromEnv(ENV).client_email).toBe(SA.client_email);
   });
 
+  it("accepts the key pasted with quotes, line breaks or as plain JSON", () => {
+    const b64 = ENV.GOOGLE_SERVICE_ACCOUNT_JSON_B64!;
+    for (const v of [`"${b64}"`, `'${b64}'`, ` ${b64.slice(0, 60)}\n${b64.slice(60, 900)} ${b64.slice(900)}\n`, JSON.stringify(SA)]) {
+      expect(serviceAccountFromEnv({ GOOGLE_SERVICE_ACCOUNT_JSON_B64: v }).client_email).toBe(SA.client_email);
+    }
+    // a broken value says how long it is and how to fix it, without showing it
+    expect(() => serviceAccountFromEnv({ GOOGLE_SERVICE_ACCOUNT_JSON_B64: "abc!!" })).toThrow(/5 characters and does not start with "ey".*Paste it again/);
+  });
+
   it("caches the access token until shortly before it expires", async () => {
     let calls = 0;
     const token = tokenProvider(SA, "s", async () => { calls++; return json({ access_token: `t${calls}`, expires_in: 3600 }); });

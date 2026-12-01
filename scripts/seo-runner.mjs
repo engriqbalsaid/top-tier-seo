@@ -86967,13 +86967,15 @@ var SCOPES = {
 var GoogleConfigError = class extends Error {
 };
 function serviceAccountFromEnv(env) {
-  const b64 = env.GOOGLE_SERVICE_ACCOUNT_JSON_B64?.trim();
-  if (!b64) throw new GoogleConfigError("GOOGLE_SERVICE_ACCOUNT_JSON_B64 is not set");
+  const raw = env.GOOGLE_SERVICE_ACCOUNT_JSON_B64?.trim().replace(/^(['"])([\s\S]*)\1$/, "$2").trim();
+  if (!raw) throw new GoogleConfigError("GOOGLE_SERVICE_ACCOUNT_JSON_B64 is not set");
   let parsed;
   try {
-    parsed = JSON.parse(Buffer.from(b64, "base64").toString("utf8"));
+    parsed = JSON.parse(raw.startsWith("{") ? raw : Buffer.from(raw.replace(/\s+/g, ""), "base64").toString("utf8"));
   } catch {
-    throw new GoogleConfigError("GOOGLE_SERVICE_ACCOUNT_JSON_B64 is not base64-encoded JSON");
+    throw new GoogleConfigError(
+      `GOOGLE_SERVICE_ACCOUNT_JSON_B64 is not base64-encoded JSON (the value is ${raw.length} characters${raw.startsWith("ey") ? "" : ' and does not start with "ey" as it should'}). Paste it again: base64 -i <key>.json | tr -d '\\n' | pbcopy`
+    );
   }
   if (!parsed.client_email || !parsed.private_key?.includes("PRIVATE KEY")) {
     throw new GoogleConfigError("The service account JSON has no client_email/private_key");
@@ -92069,6 +92071,7 @@ async function recordAiUsage(admin, feature, tokens, cost) {
 var WEB_SEARCH_USD = 0.01;
 var MAX_SEARCHES = 5;
 var MAX_CONTINUATIONS = 3;
+var SEARCH_LOCATION = { type: "approximate", city: "Dubai", region: "Dubai", timezone: "Asia/Dubai" };
 var VISIBILITY_SYSTEM = `You are a helpful AI assistant answering a question from someone in Dubai, United Arab Emirates.
 Search the web for current information before answering. Answer the way a good assistant would for a real customer:
 name specific companies or services where that helps, with their websites, and say briefly why you suggest them.
@@ -92077,22 +92080,31 @@ async function askWithSearch(client, prompt, signal) {
   const messages = [{ role: "user", content: prompt }];
   let text3 = "", model = MODEL, searches = 0, tokens = 0, cost = 0, stopReason = null;
   const urls = /* @__PURE__ */ new Set(), sources = /* @__PURE__ */ new Set();
+  let located = true;
+  const request = (withLocation) => client.beta.messages.create({
+    model: MODEL,
+    max_tokens: 8e3,
+    betas: [FALLBACK_BETA],
+    fallbacks: "default",
+    output_config: { effort: "low" },
+    system: VISIBILITY_SYSTEM,
+    tools: [{
+      type: "web_search_20260209",
+      name: "web_search",
+      max_uses: MAX_SEARCHES,
+      ...withLocation ? { user_location: SEARCH_LOCATION } : {}
+    }],
+    messages
+  }, { signal });
   for (let i = 0; i <= MAX_CONTINUATIONS; i++) {
-    const res = await client.beta.messages.create({
-      model: MODEL,
-      max_tokens: 8e3,
-      betas: [FALLBACK_BETA],
-      fallbacks: "default",
-      output_config: { effort: "low" },
-      system: VISIBILITY_SYSTEM,
-      tools: [{
-        type: "web_search_20260209",
-        name: "web_search",
-        max_uses: MAX_SEARCHES,
-        user_location: { type: "approximate", city: "Dubai", region: "Dubai", country: "AE", timezone: "Asia/Dubai" }
-      }],
-      messages
-    }, { signal });
+    let res;
+    try {
+      res = await request(located);
+    } catch (e) {
+      if (!located || e.status !== 400 || !/user_location|country|city|region|timezone/i.test(e.message)) throw e;
+      located = false;
+      res = await request(false);
+    }
     model = res.model;
     stopReason = res.stop_reason;
     const usage = res.usage;
@@ -92223,6 +92235,7 @@ var aiVisibility = async (ctx) => {
     errors2.push({ step: "questions", message: `${e.message}; only the AI readiness check ran` });
   }
   if (client && !ctx.dryRun) {
+    let consecutive = 0;
     for (const p of list) {
       if (ctx.signal.aborted) break;
       try {
@@ -92243,6 +92256,7 @@ var aiVisibility = async (ctx) => {
         if (r.stopReason === "refusal" || !r.text) throw new Error(r.stopReason === "refusal" ? "The question was declined" : "Empty answer");
         const a = analyzeAnswer(r.text, r.urls, brand, competitors);
         counts.checked++;
+        consecutive = 0;
         if (a.brand_mentioned) counts.mentioned++;
         if (a.site_cited) counts.cited++;
         row = {
@@ -92258,11 +92272,16 @@ var aiVisibility = async (ctx) => {
       } catch (e) {
         if (ctx.signal.aborted) break;
         counts.failed++;
+        consecutive++;
         if (counts.failed <= 5) errors2.push({ step: "question", message: `${p.prompt.slice(0, 60)}: ${e.message}` });
         row = { prompt_id: p.id, error: e.message.slice(0, 500) };
       }
       const { error: error62 } = await ctx.db.from("ai_visibility_checks").upsert({ ...row, checked_at: (/* @__PURE__ */ new Date()).toISOString(), run_id: ctx.runId }, { onConflict: "prompt_id,checked_on" });
       if (error62) errors2.push({ step: "record", message: error62.message });
+      if (consecutive >= 3) {
+        errors2.push({ step: "questions", message: "Stopped after 3 failed questions in a row" });
+        break;
+      }
     }
   }
   counts.cost_usd = Math.round(counts.cost_usd * 1e4) / 1e4;
