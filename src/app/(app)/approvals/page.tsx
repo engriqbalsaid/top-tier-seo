@@ -1,0 +1,333 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { ExternalLink, GitPullRequest } from "lucide-react";
+import { checkChangeRequestsNow, createChangeRequest, setChangeRequestStatus, updateChangeRequest } from "@/app/actions/approvals";
+import { ActionForm, SubmitButton } from "@/components/action-form";
+import { Badge, Card, CardBody, CardHeader, EmptyState, Input, Label, PageHeader } from "@/components/ui";
+import { requireUser, roleAtLeast } from "@/lib/auth";
+import { DESC_MAX, metaProblems, metaWarnings, TITLE_MAX, type MetaChange } from "@/lib/changes/meta";
+import { cn, formatDubai } from "@/lib/utils";
+
+export const metadata: Metadata = { title: "Approval center" };
+
+const STATUS: Record<string, { label: string; tone: "neutral" | "warning" | "brand" | "success" | "error" }> = {
+  draft: { label: "draft", tone: "neutral" },
+  pending_approval: { label: "waiting for approval", tone: "warning" },
+  approved: { label: "approved · opening PR", tone: "brand" },
+  pr_opened: { label: "pull request open", tone: "brand" },
+  merged: { label: "merged · checking live", tone: "brand" },
+  verified: { label: "live and verified", tone: "success" },
+  rejected: { label: "rejected", tone: "error" },
+  failed: { label: "failed", tone: "error" },
+  closed: { label: "closed", tone: "neutral" },
+};
+const TABS = [
+  { key: "pending", label: "Waiting for approval", statuses: ["pending_approval"] },
+  { key: "progress", label: "In progress", statuses: ["approved", "pr_opened", "merged"] },
+  { key: "drafts", label: "Drafts", statuses: ["draft"] },
+  { key: "done", label: "Live", statuses: ["verified"] },
+  { key: "closed", label: "Closed", statuses: ["rejected", "failed", "closed"] },
+] as const;
+
+interface Cr {
+  id: string; status: string; title: string; reason: string; changes: MetaChange[]; source: string; created_by: string; created_at: string;
+  updated_at: string; approved_by: string | null; approved_at: string | null; pr_number: number | null; pr_url: string | null; error: string | null;
+  last_check: { results?: { url: string; locale?: string; title?: string; description?: string; ok?: boolean; http_status?: number; error?: string }[] } | null;
+  last_check_at: string | null; page_id: string | null; content_draft_id: string | null;
+}
+
+const textareaClass = "w-full rounded-lg border border-ink-200 px-3 py-2 text-sm focus:border-red-600 focus:outline-none focus:ring-2 focus:ring-red-100";
+
+function StatusBadge({ status }: { status: string }) {
+  const s = STATUS[status] ?? { label: status, tone: "neutral" as const };
+  return <Badge tone={s.tone}>{s.label}</Badge>;
+}
+
+/** The English + Arabic title/description fields (create and edit). */
+function MetaFields({ en, ar }: { en: { title: string; description: string }; ar: { title: string; description: string } }) {
+  return (
+    <div className="grid gap-5 lg:grid-cols-2">
+      {([["en", "English", en], ["ar", "Arabic · العربية", ar]] as const).map(([k, label, v]) => (
+        <fieldset key={k} className="space-y-3" dir={k === "ar" ? "rtl" : "ltr"} lang={k}>
+          <legend className="mb-1 text-xs font-semibold uppercase tracking-wide text-ink-500">{label}</legend>
+          <div>
+            <Label htmlFor={`${k}_title`}>Title <span className="font-normal text-ink-500">({TITLE_MAX} max; the site adds &quot; | Top Tier&quot;)</span></Label>
+            <Input id={`${k}_title`} name={`${k}_title`} defaultValue={v.title} maxLength={TITLE_MAX} required />
+          </div>
+          <div>
+            <Label htmlFor={`${k}_description`}>Meta description <span className="font-normal text-ink-500">(50–{DESC_MAX})</span></Label>
+            <textarea id={`${k}_description`} name={`${k}_description`} defaultValue={v.description} maxLength={DESC_MAX} rows={3} required className={textareaClass} />
+          </div>
+        </fieldset>
+      ))}
+    </div>
+  );
+}
+
+export default async function ApprovalsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const { supabase, user, profile } = await requireUser();
+  const canEdit = roleAtLeast(profile?.role, "editor"), isAdmin = roleAtLeast(profile?.role, "admin");
+  const sp = await searchParams;
+  const str = (k: string) => (typeof sp[k] === "string" && /^[0-9a-f-]{36}$/i.test(sp[k] as string) ? (sp[k] as string) : null);
+  const selectedId = str("cr"), newPage = str("new"), fromDraft = str("draft");
+
+  const { data: all } = await supabase.from("change_requests")
+    .select("id, status, title, reason, changes, source, created_by, created_at, updated_at, approved_by, approved_at, pr_number, pr_url, error, last_check, last_check_at, page_id, content_draft_id")
+    .order("updated_at", { ascending: false }).limit(300);
+  const crs = (all ?? []) as Cr[];
+  const selected = selectedId ? crs.find((c) => c.id === selectedId) ?? null : null;
+  const tab = TABS.find((t) => t.key === sp.tab) ?? (selected ? TABS.find((t) => (t.statuses as readonly string[]).includes(selected.status))! : TABS[0]);
+  const list = crs.filter((c) => (tab.statuses as readonly string[]).includes(c.status));
+
+  const [{ data: events }, { data: people }, newCtx] = await Promise.all([
+    selected ? supabase.from("approval_events").select("from_status, to_status, actor_type, actor_id, note, created_at").eq("change_request_id", selected.id).order("created_at")
+      : Promise.resolve({ data: [] }),
+    supabase.from("profiles").select("id, email, full_name"),
+    newPage && canEdit ? loadNewContext(supabase, newPage, fromDraft) : Promise.resolve(null),
+  ]);
+  const who = (id: string | null) => { const p = (people ?? []).find((x) => x.id === id); return p?.full_name || p?.email || "someone"; };
+  const { data: enPages } = canEdit && !newPage && !selected
+    ? await supabase.from("seo_pages").select("id, path").eq("locale", "en").eq("in_sitemap", true).is("removed_at", null).not("alternate_page_id", "is", null).order("path").limit(2000)
+    : { data: null };
+
+  return (
+    <>
+      <PageHeader title="Approval center"
+        description="Proposed website changes. Nothing reaches the website until an admin approves it here AND someone merges the pull request on GitHub; the dashboard then checks the live pages."
+        action={isAdmin ? (
+          <ActionForm action={checkChangeRequestsNow} className="flex flex-col items-end gap-1">
+            <SubmitButton variant="secondary" pendingText="Starting…">Check pull requests now</SubmitButton>
+          </ActionForm>
+        ) : undefined} />
+
+      <div className="grid gap-6 xl:grid-cols-[22rem_1fr]">
+        <div className="space-y-3">
+          <nav aria-label="Change request lists" className="flex flex-wrap gap-1">
+            {TABS.map((t) => {
+              const n = crs.filter((c) => (t.statuses as readonly string[]).includes(c.status)).length;
+              return (
+                <Link key={t.key} href={`/approvals?tab=${t.key}`} aria-current={t.key === tab.key ? "page" : undefined}
+                  className={cn("rounded-full px-3 py-1 text-xs font-medium", t.key === tab.key ? "bg-ink-900 text-white" : "bg-white text-ink-700 ring-1 ring-ink-200 hover:bg-ink-100")}>
+                  {t.label} <span className="tabular-nums opacity-70">{n}</span>
+                </Link>
+              );
+            })}
+          </nav>
+          {canEdit && <Link href="/approvals?new=pick" className="block rounded-lg border border-dashed border-ink-300 px-3 py-2 text-center text-sm font-medium text-ink-700 hover:bg-white">+ New title/description change</Link>}
+          <ul className="space-y-1">
+            {!list.length && <li><EmptyState title="Nothing here" /></li>}
+            {list.map((c) => (
+              <li key={c.id}>
+                <Link href={`/approvals?cr=${c.id}`} className={cn("block rounded-lg px-3 py-2", c.id === selected?.id ? "bg-ink-200" : "hover:bg-ink-100")}>
+                  <p className="truncate text-sm font-medium text-ink-900" dir="auto">{c.title}</p>
+                  <p className="mt-0.5 flex items-center gap-2 text-xs text-ink-500"><StatusBadge status={c.status} />{formatDubai(c.updated_at)}</p>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="min-w-0 space-y-6">
+          {sp.new === "pick" && canEdit && (
+            <Card>
+              <CardHeader title="New change: choose a page" description="English pages with a linked Arabic version. Both pages change together." />
+              <CardBody>
+                <form action="/approvals" className="flex flex-wrap items-end gap-2">
+                  <div className="min-w-0 flex-1">
+                    <Label htmlFor="new">Page</Label>
+                    <select id="new" name="new" required className={textareaClass}>
+                      {(enPages ?? []).map((p) => <option key={p.id} value={p.id}>{p.path}</option>)}
+                    </select>
+                  </div>
+                  <button type="submit" className="h-10 rounded-lg bg-ink-900 px-4 text-sm font-medium text-white hover:bg-ink-800">Continue</button>
+                </form>
+                <p className="mt-3 text-xs text-ink-500">Tip: on a Content optimisation page, write an AI draft and use &ldquo;Propose this change&rdquo; to start from it.</p>
+              </CardBody>
+            </Card>
+          )}
+
+          {newCtx && ("error" in newCtx ? (
+            <Card><CardBody><p className="text-sm text-error">{newCtx.error}</p></CardBody></Card>
+          ) : (
+            <Card>
+              <CardHeader title={`New change: ${newCtx.en.path}`} description={newCtx.fromDraft ? "Pre-filled from the AI draft. Check every word before submitting." : "Pre-filled with what the pages show now."} />
+              <CardBody>
+                <ActionForm action={createChangeRequest} className="space-y-5">
+                  <input type="hidden" name="page_id" value={newCtx.en.id} />
+                  {newCtx.fromDraft && <input type="hidden" name="content_draft_id" value={newCtx.fromDraft} />}
+                  <p className="text-xs text-ink-500">Now: <bdi>{newCtx.en.title ?? "–"}</bdi> · <bdi>{newCtx.ar.title ?? "–"}</bdi></p>
+                  <MetaFields en={newCtx.proposed.en} ar={newCtx.proposed.ar} />
+                  <div>
+                    <Label htmlFor="reason">Why (shown to the approver and in the pull request)</Label>
+                    <textarea id="reason" name="reason" rows={2} defaultValue={newCtx.reason} maxLength={4000} className={textareaClass} />
+                  </div>
+                  <SubmitButton pendingText="Saving…">Save as draft</SubmitButton>
+                </ActionForm>
+              </CardBody>
+            </Card>
+          ))}
+
+          {selected && (
+            <>
+              <Card>
+                <CardHeader
+                  title={<span className="inline-flex flex-wrap items-center gap-2" dir="auto">{selected.title} <StatusBadge status={selected.status} /></span>}
+                  description={`Created by ${who(selected.created_by)} ${formatDubai(selected.created_at)}${selected.source === "content_draft" ? " from an AI draft" : selected.source === "ai" ? " by the AI assistant" : ""}${selected.approved_by ? ` · approved by ${who(selected.approved_by)} ${formatDubai(selected.approved_at)}` : ""}`}
+                  action={selected.pr_url ? (
+                    <a href={selected.pr_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm font-medium text-red-700 hover:underline">
+                      <GitPullRequest className="size-4" aria-hidden />#{selected.pr_number}
+                    </a>
+                  ) : undefined} />
+                <CardBody className="space-y-4">
+                  {selected.reason && <p className="rounded-lg bg-ink-50 px-3 py-2 text-sm text-ink-700" dir="auto">{selected.reason}</p>}
+                  {selected.error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-error">{selected.error}</p>}
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[640px] text-sm">
+                      <thead className="border-b border-ink-100 text-xs uppercase tracking-wide text-ink-500">
+                        <tr><th className="px-3 py-2 text-start font-medium">Page</th><th className="px-3 py-2 text-start font-medium">Field</th><th className="px-3 py-2 text-start font-medium">Now</th><th className="px-3 py-2 text-start font-medium">Proposed</th></tr>
+                      </thead>
+                      <tbody className="divide-y divide-ink-100 align-top">
+                        {selected.changes.flatMap((c) => (["title", "description"] as const).map((f, i) => (
+                          <tr key={`${c.page_id}-${f}`}>
+                            {i === 0 && (
+                              <td rowSpan={2} className="px-3 py-2">
+                                <Badge className="me-1">{c.locale.toUpperCase()}</Badge>
+                                <a href={c.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-ink-900 hover:text-red-700" dir="auto">
+                                  <bdi className="max-w-[14rem] truncate">{c.path}</bdi><ExternalLink className="size-3" aria-hidden />
+                                </a>
+                              </td>
+                            )}
+                            <td className="px-3 py-2 text-xs text-ink-500">{f === "title" ? "Title" : "Description"}</td>
+                            <td className="px-3 py-2 text-ink-500 line-through decoration-ink-300" dir={c.locale === "ar" ? "rtl" : "ltr"}>{c.current[f] || "–"}</td>
+                            <td className="px-3 py-2 text-ink-950" dir={c.locale === "ar" ? "rtl" : "ltr"}>
+                              {c.proposed[f]} <span className="text-xs text-ink-400">({c.proposed[f].length})</span>
+                            </td>
+                          </tr>
+                        )))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {[...metaProblems(selected.changes).map((m) => ["error", m] as const), ...metaWarnings(selected.changes).map((m) => ["warning", m] as const)].map(([tone, m]) => (
+                    <p key={m} className={cn("text-xs", tone === "error" ? "text-error" : "text-warning")}>{m}</p>
+                  ))}
+                  {selected.last_check?.results && (
+                    <div className="rounded-lg border border-ink-100 p-3 text-xs">
+                      <p className="font-medium text-ink-700">Live check {formatDubai(selected.last_check_at)}</p>
+                      <ul className="mt-1 space-y-1">
+                        {selected.last_check.results.map((r) => (
+                          <li key={r.url} className={r.ok ? "text-success" : "text-ink-600"} dir="auto">
+                            {r.ok ? "✓" : "…"} <bdi>{r.url}</bdi>: {r.error ?? (r.http_status ? `HTTP ${r.http_status}` : <bdi>{r.title}</bdi>)}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* actions */}
+                  <div className="flex flex-wrap items-start gap-3 border-t border-ink-100 pt-4">
+                    {selected.status === "draft" && canEdit && (
+                      <>
+                        <ActionForm action={setChangeRequestStatus}><input type="hidden" name="id" value={selected.id} /><input type="hidden" name="status" value="pending_approval" />
+                          <SubmitButton>Submit for approval</SubmitButton></ActionForm>
+                        <ActionForm action={setChangeRequestStatus}><input type="hidden" name="id" value={selected.id} /><input type="hidden" name="status" value="closed" />
+                          <SubmitButton variant="ghost">Close</SubmitButton></ActionForm>
+                      </>
+                    )}
+                    {selected.status === "pending_approval" && isAdmin && (
+                      <ActionForm action={setChangeRequestStatus} className="flex w-full flex-col gap-2">
+                        <input type="hidden" name="id" value={selected.id} />
+                        <Label htmlFor="note">Note (required to reject)</Label>
+                        <textarea id="note" name="note" rows={2} maxLength={2000} className={textareaClass} />
+                        <div className="flex flex-wrap gap-2">
+                          <SubmitButton name="status" value="approved" pendingText="Approving…" disabled={metaProblems(selected.changes).length > 0}>
+                            Approve and open pull request
+                          </SubmitButton>
+                          <SubmitButton name="status" value="rejected" variant="danger">Reject</SubmitButton>
+                        </div>
+                        {selected.created_by === user.id && <p className="text-xs text-warning">You created this change; if there is another admin, they must approve it.</p>}
+                        <p className="text-xs text-ink-500">Approving opens a pull request on top-tier. The website only changes when someone merges it on GitHub.</p>
+                      </ActionForm>
+                    )}
+                    {selected.status === "pending_approval" && canEdit && (
+                      <ActionForm action={setChangeRequestStatus}><input type="hidden" name="id" value={selected.id} /><input type="hidden" name="status" value="draft" />
+                        <SubmitButton variant="ghost">Withdraw to draft</SubmitButton></ActionForm>
+                    )}
+                    {(selected.status === "rejected" || selected.status === "failed") && canEdit && (
+                      <ActionForm action={setChangeRequestStatus}><input type="hidden" name="id" value={selected.id} /><input type="hidden" name="status" value="draft" />
+                        <SubmitButton variant="secondary">Back to draft</SubmitButton></ActionForm>
+                    )}
+                    {selected.status === "pr_opened" && <p className="text-sm text-ink-600">Waiting for someone to review and merge <a href={selected.pr_url ?? "#"} target="_blank" rel="noreferrer" className="font-medium text-red-700 hover:underline">pull request #{selected.pr_number}</a> on GitHub.</p>}
+                  </div>
+                </CardBody>
+              </Card>
+
+              {selected.status === "draft" && canEdit && selected.page_id && (
+                <Card>
+                  <CardHeader title="Edit draft" />
+                  <CardBody>
+                    <ActionForm action={updateChangeRequest} className="space-y-5">
+                      <input type="hidden" name="id" value={selected.id} />
+                      <input type="hidden" name="page_id" value={selected.page_id} />
+                      <MetaFields en={selected.changes.find((c) => c.locale === "en")?.proposed ?? { title: "", description: "" }}
+                        ar={selected.changes.find((c) => c.locale === "ar")?.proposed ?? { title: "", description: "" }} />
+                      <div>
+                        <Label htmlFor="reason-edit">Why</Label>
+                        <textarea id="reason-edit" name="reason" rows={2} defaultValue={selected.reason} maxLength={4000} className={textareaClass} />
+                      </div>
+                      <SubmitButton variant="secondary" pendingText="Saving…">Save draft</SubmitButton>
+                    </ActionForm>
+                  </CardBody>
+                </Card>
+              )}
+
+              <Card>
+                <CardHeader title="History" description="Every step, kept permanently" />
+                <CardBody>
+                  <ol className="space-y-2 text-sm">
+                    {(events ?? []).map((e, i) => (
+                      <li key={i} className="flex flex-wrap gap-x-2">
+                        <span className="text-xs tabular-nums text-ink-500">{formatDubai(e.created_at)}</span>
+                        <span className="text-ink-800">{e.actor_type === "system" ? "Dashboard" : who(e.actor_id)}: {e.from_status ? `${STATUS[e.from_status]?.label ?? e.from_status} → ` : ""}<b>{STATUS[e.to_status]?.label ?? e.to_status}</b></span>
+                        {e.note && <span className="w-full text-xs text-ink-600" dir="auto">“{e.note}”</span>}
+                      </li>
+                    ))}
+                  </ol>
+                </CardBody>
+              </Card>
+            </>
+          )}
+
+          {!selected && !newCtx && sp.new !== "pick" && (
+            <Card><CardBody className="py-10 text-center text-sm text-ink-500">Select a change on the left{canEdit ? ", or start a new one" : ""}.</CardBody></Card>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+type Db = Awaited<ReturnType<typeof requireUser>>["supabase"];
+interface PageLite { id: string; path: string; title: string | null; meta_description: string | null; alternate_page_id: string | null; locale: string }
+
+/** Data for the "new change" form: the English page, its Arabic page, and the starting values (AI draft or current). */
+async function loadNewContext(db: Db, pageId: string, draftId: string | null) {
+  const cols = "id, path, title, meta_description, alternate_page_id, locale";
+  const { data: p } = await db.from("seo_pages").select(cols).eq("id", pageId).maybeSingle<PageLite>();
+  if (!p) return { error: "Page not found." };
+  if (!p.alternate_page_id) return { error: `${p.path} has no linked ${p.locale === "en" ? "Arabic" : "English"} version, so it cannot be changed yet (English and Arabic change together).` };
+  const { data: q } = await db.from("seo_pages").select(cols).eq("id", p.alternate_page_id).maybeSingle<PageLite>();
+  if (!q) return { error: "The other-language page was not found." };
+  const en = p.locale === "en" ? p : q, ar = p.locale === "en" ? q : p;
+  let proposed = { en: { title: en.title ?? "", description: en.meta_description ?? "" }, ar: { title: ar.title ?? "", description: ar.meta_description ?? "" } };
+  let reason = "", fromDraft: string | null = null;
+  if (draftId) {
+    const { data: d } = await db.from("content_drafts").select("id, page_id, rationale, en, ar").eq("id", draftId).maybeSingle();
+    if (d && (d.page_id === en.id || d.page_id === ar.id)) {
+      const L = (x: { title: string; meta_description: string }) => ({ title: x.title, description: x.meta_description });
+      proposed = { en: L(d.en), ar: L(d.ar) };
+      reason = d.rationale;
+      fromDraft = d.id;
+    }
+  }
+  return { en, ar, proposed, reason, fromDraft };
+}

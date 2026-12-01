@@ -12,7 +12,7 @@ export interface ChatMessage { role: "user" | "assistant"; text: string; tools: 
 const TOOL_LABELS: Record<string, string> = {
   search_performance: "Search Console", analytics: "Analytics", page_report: "the page", content_opportunities: "content scores",
   keywords: "keywords", technical_issues: "the technical audit", cannibalization: "cannibalization",
-  backlinks_and_competitors: "backlinks and competitors", save_recommendation: "saving a recommendation",
+  backlinks_and_competitors: "backlinks and competitors", save_recommendation: "saving a recommendation", draft_change_request: "drafting a change request",
 };
 
 const SUGGESTIONS = [

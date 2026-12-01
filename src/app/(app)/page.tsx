@@ -29,6 +29,9 @@ export default async function DashboardPage() {
     supabase.rpc("indexing_overview"),
     supabase.from("scheduled_tasks").select("task_key, last_status"),
   ]);
+  const { data: openCrs } = await supabase.from("change_requests").select("id, title, status, updated_at")
+    .in("status", ["pending_approval", "approved", "pr_opened", "merged", "failed"]).order("updated_at", { ascending: false }).limit(20);
+  const pending = (openCrs ?? []).filter((c) => c.status === "pending_approval");
   const o = overview as Overview | null;
   const b = budget as { spent_usd: number; budget_usd: number } | null;
   const r = (range ?? {}) as Range;
@@ -89,6 +92,23 @@ export default async function DashboardPage() {
           </CardBody>
         </Card>
       </div>
+
+      {(openCrs ?? []).length > 0 && (
+        <Card className="mt-6">
+          <CardHeader title={pending.length ? `${pending.length} change(s) waiting for approval` : "Website changes in progress"}
+            action={<Link href="/approvals" className="text-sm font-medium text-red-700 hover:underline">Approval center</Link>} />
+          <CardBody>
+            <ul className="divide-y divide-ink-100 text-sm">
+              {(openCrs ?? []).slice(0, 5).map((c) => (
+                <li key={c.id} className="flex items-center justify-between gap-3 py-2">
+                  <Link href={`/approvals?cr=${c.id}`} className="min-w-0 truncate text-ink-900 hover:text-red-700" dir="auto">{c.title}</Link>
+                  <Badge tone={c.status === "pending_approval" ? "warning" : c.status === "failed" ? "error" : "brand"}>{c.status.replace("_", " ")}</Badge>
+                </li>
+              ))}
+            </ul>
+          </CardBody>
+        </Card>
+      )}
 
       <div className="mt-6 grid gap-6 lg:grid-cols-3">
         <Card>

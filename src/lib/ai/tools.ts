@@ -5,6 +5,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { BetaTool } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
 import { channelValue, periodRange, type ChannelKey, type PeriodKey } from "@/lib/periods";
+import { buildMetaChanges } from "@/lib/changes/build";
+import { metaProblems, metaWarnings } from "@/lib/changes/meta";
 import { isoDate } from "@/lib/seo/dates";
 
 const PERIOD = { type: "string", enum: ["7d", "28d", "3m", "6m", "12m", "16m"], description: "Time period ending on the newest day with data" } as const;
@@ -74,6 +76,18 @@ export const TOOL_DEFS: BetaTool[] = [
       } },
     strict: true,
   },
+  {
+    name: "draft_change_request",
+    description: "Draft a new SEO title and meta description for a page AND its other-language version (English and Arabic together), as a DRAFT change request in the Approval center. It does not change the website: a person must submit it, an admin must approve it, and someone must merge the resulting pull request. Only when the user asks for it. Titles 10-70 characters (the site appends ' | Top Tier'; aim for under 58), descriptions 50-170. The Arabic must be natural Modern Standard Arabic for UAE searchers.",
+    input_schema: { type: "object", additionalProperties: false, required: ["page_path", "en_title", "en_description", "ar_title", "ar_description", "reason"],
+      properties: {
+        page_path: { type: "string", description: "Path of the English or Arabic page, e.g. /services/ac-maintenance-repair-dubai" },
+        en_title: { type: "string" }, en_description: { type: "string" },
+        ar_title: { type: "string" }, ar_description: { type: "string" },
+        reason: { type: "string", description: "Why, with the supporting numbers (shown to the approver)" },
+      } },
+    strict: true,
+  },
 ];
 
 const PeriodSchema = z.enum(["7d", "28d", "3m", "6m", "12m", "16m"]);
@@ -90,6 +104,10 @@ const INPUTS = {
     title: z.string().min(3).max(200), rationale: z.string().max(4000),
     module: z.enum(["content", "technical", "internal_links", "keywords", "backlinks", "cannibalization", "general"]),
     page_path: z.string().max(500), impact: z.number().int().min(1).max(5), effort: z.number().int().min(1).max(5),
+  }),
+  draft_change_request: z.object({
+    page_path: z.string().min(1).max(500), en_title: z.string().max(200), en_description: z.string().max(400),
+    ar_title: z.string().max(200), ar_description: z.string().max(400), reason: z.string().max(4000),
   }),
 } as const;
 export type ToolName = keyof typeof INPUTS;
@@ -218,5 +236,24 @@ const TOOLS: { [K in ToolName]: (input: z.infer<(typeof INPUTS)[K]>, ctx: ToolCo
     await admin.from("activity_logs").insert({ actor_type: "ai", actor_id: userId, module: "assistant", action: "recommendation.saved",
       entity_type: "seo_recommendation", entity_id: data?.id ?? null, details: { title: input.title } });
     return { saved: true, id: data?.id, note: "Saved to the recommendations list on the dashboard." };
+  },
+  async draft_change_request(input, { db, userId }) {
+    // Uses the signed-in user's session, so only editors and admins can create change requests.
+    const { data: page } = await db.from("seo_pages").select("id").eq("path", decodeURI(input.page_path.trim())).is("removed_at", null).maybeSingle();
+    if (!page) return { saved: false, reason: `No page with path ${input.page_path}` };
+    const built = await buildMetaChanges(db, page.id, {
+      en: { title: input.en_title, description: input.en_description }, ar: { title: input.ar_title, description: input.ar_description } });
+    if ("error" in built) return { saved: false, reason: built.error };
+    const problems = metaProblems(built.changes);
+    if (problems.length) return { saved: false, reason: "Fix these and try again", problems };
+    const { data, error } = await db.from("change_requests").insert({
+      title: `Title and description: ${built.enPath}`, reason: input.reason.trim(), page_id: built.mainPageId, changes: built.changes,
+      source: "ai", created_by: userId,
+    }).select("id").maybeSingle();
+    if (error?.code === "23505") return { saved: false, reason: "This page already has an open change request in the Approval center." };
+    if (error?.code === "42501" || /row-level security/.test(error?.message ?? "")) return { saved: false, reason: "Only editors and admins can create change requests." };
+    if (error) throw new Error(error.message);
+    return { saved: true, id: data?.id, status: "draft", warnings: metaWarnings(built.changes),
+      note: `Saved as a draft in the Approval center (/approvals?cr=${data?.id}). A person must submit it and an admin must approve it; nothing on the website has changed.` };
   },
 };

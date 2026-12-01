@@ -89,6 +89,7 @@ curl -fsS -X POST -H "Authorization: Bearer YOUR_CRON_SECRET" "https://seo.topti
 | `pagespeed` | `0 6 * * 6` | Sat 10:00 |
 | `report_daily` | `0 17 * * *` | 21:00 daily (AI summary + email) |
 | `report_weekly` | `0 4 * * 1` | Mon 08:00 (AI summary + email) |
+| `change_requests` | `*/15 * * * *` | every 15 min (pull requests for approved changes, merge tracking, live check) |
 
 Only jobs **enabled** in Settings run this way (others answer "disabled"). The call returns at once (HTTP 202)
 and the job continues in the background. Note that the secret is visible to anyone with access to your hPanel cron

@@ -1,0 +1,129 @@
+import { applyOverrides, checkLive, metaProblems, OVERRIDES_FILE, pullRequestText, type MetaChange } from "@/lib/changes/meta";
+import { BASE_BRANCH, GitHubApiError, GitHubConfigError, websiteRepo, type WebsiteRepo } from "@/lib/github/app";
+import type { TaskContext, TaskHandler } from "../tasks";
+import { loadSettings } from "./common";
+
+const VERIFY_WINDOW_MS = 48 * 3_600_000;  // a merged change must be live within 48 hours
+
+interface Cr {
+  id: string; status: string; title: string; reason: string; changes: MetaChange[];
+  pr_number: number | null; branch: string | null; merged_at: string | null; approved_by: string | null;
+}
+
+/**
+ * Moves approved change requests through publishing:
+ *   approved  → opens a pull request on engriqbalsaid/top-tier that edits only src/i18n/seo-overrides.json
+ *   pr_opened → merged when a person merges it on GitHub (closed if it is closed without merging)
+ *   merged    → verified once both live pages show the new title and description (failed after 48 hours)
+ * It never merges and never writes to main.
+ */
+export const changeRequests: TaskHandler = async (ctx) => {
+  const errors: { step: string; message: string }[] = [];
+  const counts = { opened: 0, merged: 0, closed: 0, verified: 0, failed: 0, waiting: 0 };
+  const { data, error } = await ctx.db.from("change_requests")
+    .select("id, status, title, reason, changes, pr_number, branch, merged_at, approved_by")
+    .in("status", ["approved", "pr_opened", "merged"]).order("updated_at", { ascending: true }).limit(50);
+  if (error) throw new Error(`Could not list change requests: ${error.message}`);
+  const rows = (data ?? []) as Cr[];
+  if (!rows.length) return { status: "succeeded", counts, summary: "No approved or open change requests" };
+
+  const settings = await loadSettings(ctx.db);
+  const siteHost = new URL(settings.site_url).hostname;
+  let repo: WebsiteRepo | null = null;
+  const getRepo = async () => (repo ??= await websiteRepo(ctx.env, ctx.fetch, ctx.signal));
+
+  const update = async (cr: Cr, patch: Record<string, unknown>, action?: string) => {
+    if (ctx.dryRun) return;
+    const { error: e } = await ctx.db.from("change_requests").update(patch).eq("id", cr.id);
+    if (e) throw new Error(`Could not update change request: ${e.message}`);
+    if (action) {
+      await ctx.db.from("activity_logs").insert({ actor_type: "system", module: "approvals", action, entity_type: "change_request", entity_id: cr.id,
+        details: { title: cr.title, ...(patch.pr_url ? { pr_url: patch.pr_url } : {}), ...(patch.error ? { error: patch.error } : {}) } });
+    }
+  };
+  const fail = (cr: Cr, message: string) => { counts.failed++; return update(cr, { status: "failed", error: message, status_note: message.slice(0, 2000) }, "change_request.failed"); };
+
+  for (const cr of rows) {
+    if (ctx.signal.aborted) break;
+    try {
+      if (cr.status === "approved") await openPullRequest(ctx, cr, getRepo, update, fail, counts);
+      else if (cr.status === "pr_opened") {
+        if (!cr.pr_number) { await fail(cr, "No pull request number recorded"); continue; }
+        const pr = await (await getRepo()).getPull(cr.pr_number);
+        if (pr.merged) { counts.merged++; await update(cr, { status: "merged", merged_at: pr.merged_at ?? new Date().toISOString(), status_note: `Pull request #${pr.number} merged` }, "change_request.merged"); }
+        else if (pr.state === "closed") { counts.closed++; await update(cr, { status: "closed", status_note: `Pull request #${pr.number} was closed without merging` }, "change_request.closed"); }
+        else counts.waiting++;
+      } else if (cr.status === "merged") {
+        await verifyLive(ctx, cr, siteHost, update, fail, counts);
+      }
+    } catch (e) {
+      if (e instanceof GitHubConfigError) { errors.push({ step: "github", message: e.message }); break; }
+      const msg = (e as Error).message;
+      errors.push({ step: cr.status, message: `${cr.title}: ${msg}` });
+      // A clear refusal from GitHub (bad request, no access, conflict) fails the change; anything else is retried next run.
+      if (cr.status === "approved" && e instanceof GitHubApiError && e.status >= 400 && e.status < 500 && e.status !== 429) await fail(cr, msg);
+    }
+  }
+
+  const summary = [
+    counts.opened && `${counts.opened} pull request(s) opened`, counts.merged && `${counts.merged} merged`, counts.verified && `${counts.verified} verified live`,
+    counts.closed && `${counts.closed} closed`, counts.failed && `${counts.failed} failed`, counts.waiting && `${counts.waiting} waiting for merge or deploy`,
+  ].filter(Boolean).join("; ") || "Nothing changed";
+  const progressed = counts.opened + counts.merged + counts.verified + counts.closed + counts.waiting > 0;
+  return { status: errors.length === 0 ? "succeeded" : progressed ? "partial" : "failed", counts, errors, summary: ctx.dryRun ? `Dry run: ${summary}` : summary };
+};
+
+type Update = (cr: Cr, patch: Record<string, unknown>, action?: string) => Promise<void>;
+type Fail = (cr: Cr, message: string) => Promise<void>;
+
+async function openPullRequest(ctx: TaskContext, cr: Cr, getRepo: () => Promise<WebsiteRepo>, update: Update, fail: Fail, counts: Record<string, number>) {
+  const problems = metaProblems(cr.changes);
+  if (problems.length) return fail(cr, problems.join(" "));
+  if (ctx.dryRun) { counts.opened++; return; }
+  const repo = await getRepo();
+  const text = pullRequestText(cr, ctx.env.APP_URL);
+  const mainSha = await repo.branchSha(BASE_BRANCH);
+  if (!mainSha) throw new Error("The website repository has no main branch");
+  const onMain = await repo.readFile(OVERRIDES_FILE, BASE_BRANCH);
+  if (!onMain) return fail(cr, `The website has no ${OVERRIDES_FILE} yet: merge the "SEO title/description overrides" pull request on top-tier first, then move this change back to draft and submit it again.`);
+  const next = applyOverrides(onMain.text, cr.changes, cr.id);
+  if (next === onMain.text) return fail(cr, "The website already has exactly these titles and descriptions.");
+
+  if (!(await repo.branchSha(text.branch))) await repo.createBranch(text.branch, mainSha);
+  const onBranch = await repo.readFile(OVERRIDES_FILE, text.branch);
+  if (onBranch?.text !== next) await repo.writeFile(OVERRIDES_FILE, text.branch, next, text.commitMessage, onBranch?.sha ?? null);
+  const pr = await repo.openPull(text.branch, text.title, text.body);
+  counts.opened++;
+  await update(cr, { status: "pr_opened", pr_number: pr.number, pr_url: pr.html_url, branch: text.branch, error: null,
+    status_note: `Pull request #${pr.number} opened` }, "change_request.pr_opened");
+}
+
+async function verifyLive(ctx: TaskContext, cr: Cr, siteHost: string, update: Update, fail: Fail, counts: Record<string, number>) {
+  const results: Record<string, unknown>[] = [];
+  let allOk = true;
+  for (const c of cr.changes) {
+    const u = new URL(c.url);
+    if (u.hostname !== siteHost || u.protocol !== "https:") { allOk = false; results.push({ url: c.url, error: "not on the website's host" }); continue; }
+    u.searchParams.set("seo_verify", String(Date.now()));   // skip caches
+    try {
+      const res = await ctx.fetch(u, { headers: { "user-agent": "TopTierSEO-Dashboard/1.0", "cache-control": "no-cache" }, redirect: "manual",
+        signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) });
+      if (res.status !== 200) { allOk = false; results.push({ url: c.url, http_status: res.status }); continue; }
+      const live = checkLive(await res.text(), c);
+      allOk &&= live.ok;
+      results.push({ url: c.url, locale: c.locale, ...live });
+    } catch (e) {
+      allOk = false;
+      results.push({ url: c.url, error: (e as Error).message });
+    }
+  }
+  const now = new Date().toISOString();
+  if (allOk) {
+    counts.verified++;
+    return update(cr, { status: "verified", verified_at: now, last_check_at: now, last_check: { results }, status_note: "Both pages show the new title and description" }, "change_request.verified");
+  }
+  const mergedAt = cr.merged_at ? new Date(cr.merged_at).getTime() : ctx.now().getTime();
+  await update(cr, { last_check_at: now, last_check: { results } });
+  if (ctx.now().getTime() - mergedAt > VERIFY_WINDOW_MS) return fail(cr, "The live pages still do not show the change 48 hours after the merge. Check the deploy on Hostinger.");
+  counts.waiting++;
+}

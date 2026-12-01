@@ -1,0 +1,103 @@
+// GitHub App client for the website repository only. Authenticates as the App (RS256 JWT, node crypto),
+// exchanges it for a short-lived installation token limited to engriqbalsaid/top-tier with contents and pull
+// requests write, and offers only the few calls needed to open a pull request. It never pushes to main.
+// Runner-safe: no server-only imports.
+import { createSign } from "node:crypto";
+
+export const REPO_OWNER = "engriqbalsaid";
+export const REPO_NAME = "top-tier";
+export const BASE_BRANCH = "main";
+const API = "https://api.github.com";
+
+export class GitHubConfigError extends Error {}
+export class GitHubApiError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+type FetchLike = typeof fetch;
+
+export interface GitHubAppConfig { appId: string; privateKey: string; installationId: string }
+
+export function githubConfigFromEnv(env: Record<string, string | undefined>): GitHubAppConfig {
+  const appId = env.GITHUB_APP_ID?.trim(), b64 = env.GITHUB_APP_PRIVATE_KEY_B64?.trim(), installationId = env.GITHUB_APP_INSTALLATION_ID?.trim();
+  if (!appId || !b64 || !installationId) throw new GitHubConfigError("GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_B64 and GITHUB_APP_INSTALLATION_ID must be set");
+  const privateKey = Buffer.from(b64, "base64").toString("utf8");
+  if (!privateKey.includes("PRIVATE KEY")) throw new GitHubConfigError("GITHUB_APP_PRIVATE_KEY_B64 is not a base64-encoded PEM private key");
+  return { appId, privateKey, installationId };
+}
+
+const b64url = (v: string | Buffer) => Buffer.from(v).toString("base64url");
+
+/** App JWT: valid 9 minutes, issued 60 s in the past to allow for clock drift (GitHub's recommendation). */
+export function appJwt(cfg: GitHubAppConfig, nowSeconds = Math.floor(Date.now() / 1000)): string {
+  const head = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const body = b64url(JSON.stringify({ iat: nowSeconds - 60, exp: nowSeconds + 540, iss: cfg.appId }));
+  const sig = createSign("RSA-SHA256").update(`${head}.${body}`).sign(cfg.privateKey);
+  return `${head}.${body}.${b64url(sig)}`;
+}
+
+async function gh<T>(fetchImpl: FetchLike, token: string, method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const res = await fetchImpl(`${API}${path}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28",
+      "user-agent": "TopTierSEO-Dashboard", ...(body === undefined ? {} : { "content-type": "application/json" }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    let message = text.slice(0, 300);
+    try { message = (JSON.parse(text) as { message?: string }).message ?? message; } catch { /* not JSON */ }
+    throw new GitHubApiError(res.status, `GitHub ${res.status} ${method} ${path.split("?")[0]}: ${message}`);
+  }
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+export interface PullRequest { number: number; html_url: string; state: "open" | "closed"; merged: boolean; merged_at: string | null; head: { ref: string } }
+
+/** A client limited to the website repository. */
+export async function websiteRepo(env: Record<string, string | undefined>, fetchImpl: FetchLike = fetch, signal?: AbortSignal) {
+  const cfg = githubConfigFromEnv(env);
+  const { token } = await gh<{ token: string }>(fetchImpl, appJwt(cfg), "POST", `/app/installations/${encodeURIComponent(cfg.installationId)}/access_tokens`,
+    { repositories: [REPO_NAME], permissions: { contents: "write", pull_requests: "write" } }, signal);
+  const repo = `/repos/${REPO_OWNER}/${REPO_NAME}`;
+  const call = <T>(method: string, path: string, body?: unknown) => gh<T>(fetchImpl, token, method, `${repo}${path}`, body, signal);
+
+  return {
+    async branchSha(branch: string): Promise<string | null> {
+      try {
+        return (await call<{ object: { sha: string } }>("GET", `/git/ref/heads/${encodeURIComponent(branch)}`)).object.sha;
+      } catch (e) {
+        if (e instanceof GitHubApiError && e.status === 404) return null;
+        throw e;
+      }
+    },
+    async createBranch(branch: string, fromSha: string): Promise<void> {
+      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
+      await call("POST", "/git/refs", { ref: `refs/heads/${branch}`, sha: fromSha });
+    },
+    /** File text and blob sha on a branch, or null if the file does not exist. */
+    async readFile(path: string, ref: string): Promise<{ text: string; sha: string } | null> {
+      try {
+        const f = await call<{ content: string; encoding: string; sha: string }>("GET", `/contents/${path}?ref=${encodeURIComponent(ref)}`);
+        return { text: Buffer.from(f.content, "base64").toString("utf8"), sha: f.sha };
+      } catch (e) {
+        if (e instanceof GitHubApiError && e.status === 404) return null;
+        throw e;
+      }
+    },
+    async writeFile(path: string, branch: string, text: string, message: string, sha: string | null): Promise<void> {
+      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
+      await call("PUT", `/contents/${path}`, { message, branch, content: Buffer.from(text, "utf8").toString("base64"), ...(sha ? { sha } : {}) });
+    },
+    async openPull(head: string, title: string, body: string): Promise<PullRequest> {
+      const existing = await call<PullRequest[]>("GET", `/pulls?state=open&head=${encodeURIComponent(`${REPO_OWNER}:${head}`)}`);
+      if (existing.length) return existing[0];
+      return call<PullRequest>("POST", "/pulls", { title, head, base: BASE_BRANCH, body, maintainer_can_modify: true });
+    },
+    getPull: (n: number) => call<PullRequest>("GET", `/pulls/${n}`),
+  };
+}
+export type WebsiteRepo = Awaited<ReturnType<typeof websiteRepo>>;

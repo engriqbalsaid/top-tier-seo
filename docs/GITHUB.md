@@ -1,0 +1,49 @@
+# GitHub App: approved changes become pull requests on `top-tier`
+
+The dashboard never edits the live website. An admin approves a change in the **Approval center**; the dashboard then
+opens a pull request on `engriqbalsaid/top-tier` that edits only `src/i18n/seo-overrides.json` (English and Arabic
+together). A person reviews and merges it on GitHub; Hostinger deploys; the dashboard checks both live pages and marks
+the change **verified** (or **failed** if it is not live 48 hours after the merge).
+
+## 0. One-time website change
+
+Merge the `top-tier` pull request **"SEO title/description overrides"** (branch `seo/metadata-overrides`). It adds the
+empty overrides file, applies overrides in `buildMetadata()`, and makes `npm run i18n:check` fail if an override has no
+Arabic (or English) counterpart. Also merge **"CI: i18n check, lint and production build"** (branch `ci/build-check`)
+so every dashboard pull request is checked before anyone can merge it. Optionally, in `top-tier` → Settings → Branches,
+protect `main` and require the CI check.
+
+## 1. Create the App
+
+GitHub → your profile → **Settings → Developer settings → GitHub Apps → New GitHub App**
+
+* Name: `Top Tier SEO` · Homepage URL: `https://seo.toptiertechservices.com`
+* Webhook: **untick Active** (the dashboard polls; no webhook needed)
+* Repository permissions: **Contents: Read and write**, **Pull requests: Read and write**, Metadata: Read-only. Nothing else.
+* Where can this GitHub App be installed: **Only on this account**
+
+Create it, note the **App ID**, then **Generate a private key** (a `.pem` file downloads).
+
+## 2. Install it on `top-tier` only
+
+App page → **Install App** → your account → **Only select repositories → top-tier** → Install.
+The URL then ends in `/installations/<number>`: that number is the **installation ID**.
+
+## 3. Environment variables (Hostinger web app, and the cron env file if you use one)
+
+| Variable | Value |
+|---|---|
+| `GITHUB_APP_ID` | the App ID |
+| `GITHUB_APP_INSTALLATION_ID` | the installation ID |
+| `GITHUB_APP_PRIVATE_KEY_B64` | `base64 -w0 top-tier-seo.*.private-key.pem` (one line). Delete the `.pem` afterwards. |
+
+Settings → Integrations should show **GitHub App: configured**.
+
+## 4. Running it
+
+Approving a change starts the `change_requests` job straight away (it opens the pull request within a minute).
+Enable `change_requests` in Settings (or add the cron line in `docs/HOSTINGER.md`) so merged pull requests are noticed
+and live pages are checked every 15 minutes. **Check pull requests now** in the Approval center runs it on demand.
+
+Safety: the token the job uses is limited to `top-tier` with contents + pull requests; the code refuses to write to
+`main`, never merges, and edits one file. Every step is in the change request's history and the Activity log.
