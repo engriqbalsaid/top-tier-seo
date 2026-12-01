@@ -86,7 +86,7 @@ export default async function AssistantPage({ searchParams }: { searchParams: Pr
         <Chat key={current ?? "new"} conversationId={current} initial={toChat((rows ?? []) as Row[])} disabled={disabled} />
 
         <Card className="self-start">
-          <CardHeader title="Recommendations" description="Saved by the assistant or the team. Phase 6 turns approved ones into website changes." />
+          <CardHeader title="Recommendations" description="Saved by the assistant or the team. Title and description changes go through the Approval center." />
           <CardBody>
             {!recs?.length ? <EmptyState title="None yet">Ask the assistant what to improve, then ask it to save the actions.</EmptyState> : (
               <ul className="space-y-3">

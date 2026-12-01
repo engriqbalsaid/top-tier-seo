@@ -33,7 +33,7 @@ export default async function ContentDetail({ params }: { params: Promise<{ id: 
     supabase.rpc("content_page_queries", { p_page_id: id, p_from: from, p_to: to }),
     supabase.from("page_content").select("headings").eq("page_id", id).maybeSingle(),
     supabase.from("page_links").select("source_page_id").eq("target_page_id", id),
-    supabase.from("content_drafts").select("id, status, focus_query, rationale, en, ar, model, cost_usd, created_at")
+    supabase.from("content_drafts").select("id, page_id, status, focus_query, rationale, en, ar, model, cost_usd, created_at")
       .eq("page_id", id).order("created_at", { ascending: false }).limit(5),
   ]);
   const aiReady = Boolean(process.env.ANTHROPIC_API_KEY);

@@ -1,0 +1,113 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import { z } from "zod";
+import { requireRole } from "@/lib/auth";
+import { buildMetaChanges } from "@/lib/changes/build";
+import { metaProblems } from "@/lib/changes/meta";
+import type { ActionState } from "./types";
+
+const Fields = z.object({
+  page_id: z.uuid(),
+  en_title: z.string().max(200), en_description: z.string().max(400),
+  ar_title: z.string().max(200), ar_description: z.string().max(400),
+  reason: z.string().max(4000).default(""),
+  content_draft_id: z.uuid().optional().or(z.literal("")),
+});
+
+function read(formData: FormData) {
+  return Fields.safeParse({
+    page_id: formData.get("page_id"), en_title: formData.get("en_title") ?? "", en_description: formData.get("en_description") ?? "",
+    ar_title: formData.get("ar_title") ?? "", ar_description: formData.get("ar_description") ?? "",
+    reason: formData.get("reason") ?? "", content_draft_id: formData.get("content_draft_id") ?? "",
+  });
+}
+
+/** Creates a draft change request (titles and descriptions, EN + AR). Nothing is sent anywhere yet. */
+export async function createChangeRequest(_: ActionState, formData: FormData): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const f = read(formData);
+  if (!f.success) return { ok: false, message: "Please fill in all fields." };
+  const built = await buildMetaChanges(ctx.supabase, f.data.page_id, {
+    en: { title: f.data.en_title, description: f.data.en_description }, ar: { title: f.data.ar_title, description: f.data.ar_description } });
+  if ("error" in built) return { ok: false, message: built.error };
+  const problems = metaProblems(built.changes);
+  if (problems.length) return { ok: false, message: problems.join(" ") };
+
+  const draftId = f.data.content_draft_id || null;
+  const { data, error } = await ctx.supabase.from("change_requests").insert({
+    title: `Title and description: ${built.enPath}`, reason: f.data.reason, page_id: built.mainPageId, changes: built.changes,
+    source: draftId ? "content_draft" : "manual", content_draft_id: draftId, created_by: ctx.user.id,
+  }).select("id").single();
+  if (error) {
+    return { ok: false, message: error.code === "23505" ? "This page already has an open change request. Finish or close it first." : `Could not save: ${error.message}` };
+  }
+  await ctx.supabase.rpc("log_activity", { p_module: "approvals", p_action: "change_request.created", p_entity_type: "change_request", p_entity_id: data.id, p_details: { page: built.enPath } });
+  revalidatePath("/approvals");
+  redirect(`/approvals?cr=${data.id}`);
+}
+
+/** Edits a draft change request. */
+export async function updateChangeRequest(_: ActionState, formData: FormData): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const id = z.uuid().safeParse(formData.get("id"));
+  const f = read(formData);
+  if (!id.success || !f.success) return { ok: false, message: "Please fill in all fields." };
+  const built = await buildMetaChanges(ctx.supabase, f.data.page_id, {
+    en: { title: f.data.en_title, description: f.data.en_description }, ar: { title: f.data.ar_title, description: f.data.ar_description } });
+  if ("error" in built) return { ok: false, message: built.error };
+  const problems = metaProblems(built.changes);
+  if (problems.length) return { ok: false, message: problems.join(" ") };
+  const { data, error } = await ctx.supabase.from("change_requests").update({ changes: built.changes, reason: f.data.reason })
+    .eq("id", id.data).eq("status", "draft").select("id");
+  if (error || !data?.length) return { ok: false, message: error?.message ?? "Only a draft can be edited." };
+  revalidatePath("/approvals");
+  return { ok: true, message: "Saved." };
+}
+
+const STEP = z.object({
+  id: z.uuid(),
+  status: z.enum(["pending_approval", "draft", "closed", "approved", "rejected"]),
+  note: z.string().max(2000).default(""),
+});
+
+/** Moves a change request one step. The database decides who may take which step (admins approve). */
+export async function setChangeRequestStatus(_: ActionState, formData: FormData): Promise<ActionState> {
+  const s = STEP.safeParse({ id: formData.get("id"), status: formData.get("status"), note: formData.get("note") ?? "" });
+  if (!s.success) return { ok: false, message: "Invalid request." };
+  const ctx = await requireRole(s.data.status === "approved" || s.data.status === "rejected" ? "admin" : "editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  if (s.data.status === "rejected" && !s.data.note.trim()) return { ok: false, message: "Say why it is rejected." };
+
+  if (s.data.status === "pending_approval" || s.data.status === "approved") {
+    const { data: cr } = await ctx.supabase.from("change_requests").select("changes").eq("id", s.data.id).maybeSingle();
+    const problems = cr ? metaProblems(cr.changes) : ["Not found."];
+    if (problems.length) return { ok: false, message: problems.join(" ") };
+  }
+  const { data, error } = await ctx.supabase.from("change_requests")
+    .update({ status: s.data.status, status_note: s.data.note.trim() || null }).eq("id", s.data.id).select("id");
+  if (error) return { ok: false, message: error.message.replace(/^not allowed: /, "Not allowed: ") };
+  if (!data?.length) return { ok: false, message: "Not found." };
+  await ctx.supabase.rpc("log_activity", { p_module: "approvals", p_action: `change_request.${s.data.status}`, p_entity_type: "change_request", p_entity_id: s.data.id,
+    p_details: s.data.note ? { note: s.data.note } : {} });
+
+  if (s.data.status === "approved") {
+    // Open the pull request straight away (the change_requests job also retries every 15 minutes when enabled).
+    const { runTaskInBackground } = await import("@/lib/run-in-app");
+    runTaskInBackground("change_requests", "manual");
+  }
+  revalidatePath("/approvals");
+  return { ok: true, message: s.data.status === "approved" ? "Approved. The pull request is being opened; refresh in a minute." : "Updated." };
+}
+
+/** Admin: check open pull requests and live pages now. */
+export async function checkChangeRequestsNow(): Promise<ActionState> {
+  const ctx = await requireRole("admin");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const { runTaskInBackground } = await import("@/lib/run-in-app");
+  runTaskInBackground("change_requests", "manual");
+  return { ok: true, message: "Checking. Refresh in a minute." };
+}

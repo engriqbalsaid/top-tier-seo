@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { setDraftStatus } from "@/app/actions/ai";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, Card, CardBody, CardHeader } from "@/components/ui";
@@ -12,7 +13,7 @@ export interface DraftLanguage {
   faqs: { question: string; answer: string }[];
 }
 export interface DraftRow {
-  id: string; status: string; focus_query: string | null; rationale: string;
+  id: string; page_id: string; status: string; focus_query: string | null; rationale: string;
   en: DraftLanguage; ar: DraftLanguage; model: string | null; cost_usd: number; created_at: string;
 }
 
@@ -73,6 +74,11 @@ export function DraftView({ d, canEdit }: { d: DraftRow; canEdit: boolean }) {
         description={`Focus query: ${d.focus_query ?? "–"} · ${d.model ?? "AI"} · $${Number(d.cost_usd).toFixed(3)}`}
         action={canEdit ? (
           <div className="flex gap-2">
+            {d.status !== "discarded" && (
+              <Link href={`/approvals?new=${d.page_id}&draft=${d.id}`} className="inline-flex h-8 items-center rounded-lg bg-ink-900 px-3 text-xs font-medium text-white hover:bg-ink-800">
+                Propose this change
+              </Link>
+            )}
             {d.status === "draft" && <StatusButton id={d.id} status="ready" label="Ready for review" />}
             {d.status !== "discarded" && <StatusButton id={d.id} status="discarded" label="Discard" ghost />}
             {d.status !== "draft" && <StatusButton id={d.id} status="draft" label="Back to draft" ghost />}
@@ -86,7 +92,7 @@ export function DraftView({ d, canEdit }: { d: DraftRow; canEdit: boolean }) {
           <Lang d={d.ar} rtl label="العربية · Arabic" />
         </div>
         <p className="mt-4 text-xs text-ink-500">
-          Check facts, prices and any [placeholders] before use. This draft changes nothing on the website; from phase 6 an approved draft becomes a pull request for review.
+          Check facts, prices and any [placeholders] before use. This draft changes nothing on the website. &ldquo;Propose this change&rdquo; turns the title and description into a change request; after an admin approves it, it becomes a pull request on the website for review.
         </p>
       </CardBody>
     </Card>

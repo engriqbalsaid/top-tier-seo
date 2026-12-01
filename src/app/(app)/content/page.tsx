@@ -87,7 +87,7 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
           )}
         </CardBody>
       </Card>
-      <p className="mt-2 text-xs text-ink-500">AI-written English and Arabic improvement drafts for each page arrive in phase 5; approved changes become pull requests on the website in phase 6.</p>
+      <p className="mt-2 text-xs text-ink-500">Open a page to write an AI improvement draft (English + Arabic). A proposed change goes to the Approval center and becomes a pull request on the website only after an admin approves it.</p>
     </>
   );
 }
