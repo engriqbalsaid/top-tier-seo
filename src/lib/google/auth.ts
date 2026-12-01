@@ -19,13 +19,17 @@ export class GoogleConfigError extends Error {}
 
 /** Reads GOOGLE_SERVICE_ACCOUNT_JSON_B64 (the JSON key file, base64-encoded on one line). */
 export function serviceAccountFromEnv(env: Record<string, string | undefined>): ServiceAccount {
-  const b64 = env.GOOGLE_SERVICE_ACCOUNT_JSON_B64?.trim();
-  if (!b64) throw new GoogleConfigError("GOOGLE_SERVICE_ACCOUNT_JSON_B64 is not set");
+  // Tolerates the usual ways a long value gets mangled when pasted into a hosting panel: surrounding quotes,
+  // spaces or line breaks inside the base64, or the JSON file pasted as is instead of base64.
+  const raw = env.GOOGLE_SERVICE_ACCOUNT_JSON_B64?.trim().replace(/^(['"])([\s\S]*)\1$/, "$2").trim();
+  if (!raw) throw new GoogleConfigError("GOOGLE_SERVICE_ACCOUNT_JSON_B64 is not set");
   let parsed: Partial<ServiceAccount>;
   try {
-    parsed = JSON.parse(Buffer.from(b64, "base64").toString("utf8"));
+    parsed = JSON.parse(raw.startsWith("{") ? raw : Buffer.from(raw.replace(/\s+/g, ""), "base64").toString("utf8"));
   } catch {
-    throw new GoogleConfigError("GOOGLE_SERVICE_ACCOUNT_JSON_B64 is not base64-encoded JSON");
+    throw new GoogleConfigError(
+      `GOOGLE_SERVICE_ACCOUNT_JSON_B64 is not base64-encoded JSON (the value is ${raw.length} characters${raw.startsWith("ey") ? "" : " and does not start with \"ey\" as it should"}). ` +
+      "Paste it again: base64 -i <key>.json | tr -d '\\n' | pbcopy");
   }
   if (!parsed.client_email || !parsed.private_key?.includes("PRIVATE KEY")) {
     throw new GoogleConfigError("The service account JSON has no client_email/private_key");

@@ -68,6 +68,7 @@ export const aiVisibility: TaskHandler = async (ctx) => {
   }
 
   if (client && !ctx.dryRun) {
+    let consecutive = 0;
     for (const p of list) {
       if (ctx.signal.aborted) break;
       try {
@@ -85,6 +86,7 @@ export const aiVisibility: TaskHandler = async (ctx) => {
         if (r.stopReason === "refusal" || !r.text) throw new Error(r.stopReason === "refusal" ? "The question was declined" : "Empty answer");
         const a = analyzeAnswer(r.text, r.urls, brand, competitors);
         counts.checked++;
+        consecutive = 0;
         if (a.brand_mentioned) counts.mentioned++;
         if (a.site_cited) counts.cited++;
         row = { prompt_id: p.id, model: r.model, answer: r.text.slice(0, 20_000), cited_urls: r.urls.slice(0, 50), ...a,
@@ -92,12 +94,14 @@ export const aiVisibility: TaskHandler = async (ctx) => {
       } catch (e) {
         if (ctx.signal.aborted) break;
         counts.failed++;
+        consecutive++;
         if (counts.failed <= 5) errors.push({ step: "question", message: `${p.prompt.slice(0, 60)}: ${(e as Error).message}` });
         row = { prompt_id: p.id, error: (e as Error).message.slice(0, 500) };
       }
       const { error } = await ctx.db.from("ai_visibility_checks")
         .upsert({ ...row, checked_at: new Date().toISOString(), run_id: ctx.runId }, { onConflict: "prompt_id,checked_on" });
       if (error) errors.push({ step: "record", message: error.message });
+      if (consecutive >= 3) { errors.push({ step: "questions", message: "Stopped after 3 failed questions in a row" }); break; }
     }
   }
 
