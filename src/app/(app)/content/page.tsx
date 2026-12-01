@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { FilterGroup, FilterRow } from "@/components/filters";
 import { NoDataYet } from "@/components/no-data";
+import { parseSort, SortHeader } from "@/components/sort-header";
 import { Badge, Card, CardBody, EmptyState, PageHeader, Stat } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { CONTENT_CHECKS } from "@/lib/content-checks";
@@ -15,14 +16,15 @@ interface Row {
   avg_position: number | null; top_query: string | null; failed: string[]; striking_missing: number;
 }
 
-const SORTS = [{ key: "opportunity", label: "Biggest opportunity" }, { key: "score", label: "Lowest score" }] as const;
+const COLUMNS = ["opportunity", "page", "score", "impressions", "ctr", "position"] as const;
+type Column = (typeof COLUMNS)[number];
 const tone = (s: number) => (s >= 80 ? "success" : s >= 60 ? "warning" : "error") as "success" | "warning" | "error";
 
 export default async function ContentPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const { supabase } = await requireUser();
   const sp = await searchParams;
   const f = parseFilters(sp);
-  const sort = sp.sort === "score" ? "score" : "opportunity";
+  const { sort, dir } = parseSort<Column>(sp, COLUMNS, "opportunity", "desc");
   const { data: range } = await supabase.rpc("google_data_range");
   const last = (range as { gsc_last: string | null } | null)?.gsc_last;
   const header = <PageHeader title="Content optimisation" description="Each page is checked against the searches it actually gets in Google: is the main query in the title and H1, are near-page-1 queries covered, is the content deep enough, does it get clicked." />;
@@ -33,18 +35,28 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
   let rows = (data ?? []) as Row[];
   if (!rows.length) return <>{header}<NoDataYet source="audit" task="technical_audit" /></>;
   if (f.locale !== "all") rows = rows.filter((r) => r.locale === f.locale);
-  // opportunity: impressions weighted by how much the score can still improve
-  rows = [...rows].sort(sort === "score" ? (a, b) => a.score - b.score : (a, b) => b.impressions * (100 - b.score) - a.impressions * (100 - a.score));
+  // opportunity: impressions weighted by how much the score can still improve. Pages without a value sort last.
+  const value: Record<Column, (r: Row) => number | string | null> = {
+    opportunity: (r) => Number(r.impressions) * (100 - r.score), page: (r) => r.path, score: (r) => r.score,
+    impressions: (r) => Number(r.impressions), ctr: (r) => (Number(r.impressions) ? Number(r.clicks) / Number(r.impressions) : null),
+    position: (r) => (r.avg_position == null ? null : Number(r.avg_position)),
+  };
+  const sign = dir === "asc" ? 1 : -1;
+  rows = [...rows].sort((a, b) => {
+    const x = value[sort](a), y = value[sort](b);
+    if (x == null || y == null) return x == null ? (y == null ? 0 : 1) : -1;
+    return (typeof x === "string" ? x.localeCompare(String(y)) : x - Number(y)) * sign;
+  });
   const avg = rows.length ? Math.round(rows.reduce((s, r) => s + r.score, 0) / rows.length) : 0;
   const counts = new Map<string, number>();
   rows.forEach((r) => r.failed.forEach((c) => counts.set(c, (counts.get(c) ?? 0) + 1)));
-  const params = { lang: f.locale, sort };
+  const params = { lang: f.locale, sort, dir };
+  const headerParams = { lang: f.locale };
 
   return (
     <>
       {header}
-      <FilterRow note={`Search Console data ${from} – ${to}`}>
-        <FilterGroup basePath="/content" param="sort" options={SORTS} current={sort} params={params} label="Sort" />
+      <FilterRow note={<>Search Console data {from} – {to}{sort !== "opportunity" && <> · <Link href={`/content?lang=${f.locale}`} className="text-red-700 hover:underline">sort by biggest opportunity</Link></>}</>}>
         <FilterGroup basePath="/content" param="lang" options={LOCALES} current={f.locale} params={params} label="Language" />
       </FilterRow>
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -60,11 +72,11 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
             <table className="w-full min-w-[760px] text-sm">
               <thead className="border-b border-ink-100 text-xs uppercase tracking-wide text-ink-500">
                 <tr>
-                  <th className="px-3 py-2.5 text-start font-medium">Page</th>
-                  <th className="px-3 py-2.5 text-end font-medium">Score</th>
-                  <th className="px-3 py-2.5 text-end font-medium">Impr.</th>
-                  <th className="px-3 py-2.5 text-end font-medium">CTR</th>
-                  <th className="px-3 py-2.5 text-end font-medium">Pos.</th>
+                  <SortHeader label="Page" column="page" align="start" firstDir="asc" sort={sort} dir={dir} basePath="/content" params={headerParams} />
+                  <SortHeader label="Score" column="score" firstDir="asc" sort={sort} dir={dir} basePath="/content" params={headerParams} />
+                  <SortHeader label="Impr." column="impressions" sort={sort} dir={dir} basePath="/content" params={headerParams} />
+                  <SortHeader label="CTR" column="ctr" firstDir="asc" sort={sort} dir={dir} basePath="/content" params={headerParams} />
+                  <SortHeader label="Pos." column="position" firstDir="asc" sort={sort} dir={dir} basePath="/content" params={headerParams} />
                   <th className="px-3 py-2.5 text-start font-medium">To improve</th>
                 </tr>
               </thead>
