@@ -8,6 +8,7 @@ import { requireUser, roleAtLeast } from "@/lib/auth";
 import { fmtInt, fmtPos } from "@/lib/format";
 import { PERIODS, parseFilters, periodRange } from "@/lib/periods";
 import { isoDate } from "@/lib/seo/dates";
+import { RANK_DEPTH_PAGES } from "@/lib/serp/serper";
 
 export const metadata: Metadata = { title: "Keywords & rankings" };
 
@@ -22,7 +23,7 @@ const VIEWS = [{ key: "tracked", label: "Tracked" }, { key: "all", label: "All k
 
 function RankCell({ rank, prev, checked }: { rank: number | null; prev: number | null; checked: string | null }) {
   if (!checked) return <span className="text-ink-400">–</span>;
-  if (rank == null) return <span className="text-xs text-ink-500">not in top 100</span>;
+  if (rank == null) return <span className="text-xs text-ink-500">not in top {RANK_DEPTH_PAGES * 10}</span>;
   const diff = prev == null ? null : prev - rank; // positive = moved up
   return (
     <span className="inline-flex flex-col items-end">

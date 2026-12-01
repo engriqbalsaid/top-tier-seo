@@ -107,7 +107,8 @@ export default async function IndexingPage({ searchParams }: { searchParams: Pro
             ) : <EmptyState title="No sitemap fetched yet" />}
             {o.not_in_sitemap_with_clicks > 0 && (
               <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-warning">
-                {o.not_in_sitemap_with_clicks} page(s) received search clicks in the last 30 days but are not in the sitemap.
+                {o.not_in_sitemap_with_clicks} URL(s) not in the sitemap appeared in Google search in the last 30 days.
+                These are usually old addresses that now redirect; Google drops them over time if the redirects stay in place.
               </p>
             )}
           </CardBody>

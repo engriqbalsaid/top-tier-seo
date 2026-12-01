@@ -8,6 +8,7 @@ import { Badge, Card, CardBody, CardHeader, EmptyState, Label, PageHeader, Stat 
 import { requireUser, roleAtLeast } from "@/lib/auth";
 import { fmtInt } from "@/lib/format";
 import { addDays, isoDate } from "@/lib/seo/dates";
+import { RANK_DEPTH_PAGES } from "@/lib/serp/serper";
 
 export const metadata: Metadata = { title: "Keyword" };
 
@@ -48,7 +49,7 @@ export default async function KeywordPage({ params }: { params: Promise<{ id: st
       <PageHeader title={k.keyword} description={`${k.locale === "ar" ? "Arabic" : "English"} keyword · ${SOURCES[k.source] ?? "added"} · last 90 days`} />
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Stat label="Google rank (Dubai)" value={latestSerp ? `#${latestSerp.serp_position}` : serpDays.length ? "not in top 100" : "–"}
+        <Stat label="Google rank (Dubai)" value={latestSerp ? `#${latestSerp.serp_position}` : serpDays.length ? `not in top ${RANK_DEPTH_PAGES * 10}` : "–"}
           hint={k.tracked ? (latestSerp ? `checked ${latestSerp.date}` : "no check yet") : "not tracked"} />
         <Stat label="Search Console clicks" value={fmtInt(gscClicks)} hint={`${fmtInt(gscImpr)} impressions`} />
         <Stat label="Search volume" value={k.search_volume == null ? "–" : fmtInt(k.search_volume)} hint={k.metrics_source ? `Moz${k.metrics_source.includes(":") ? ` (${k.metrics_source.split(":")[1]} market)` : ""}${k.metrics_updated_at ? `, ${String(k.metrics_updated_at).slice(0, 10)}` : ""}` : "from Moz, weekly"} />
