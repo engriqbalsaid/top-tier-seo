@@ -7,6 +7,7 @@ import { Badge, Card, CardBody, CardHeader, EmptyState, Input, Label, PageHeader
 import { requireUser, roleAtLeast } from "@/lib/auth";
 import type { LinkChange } from "@/lib/changes/links";
 import { DESC_MAX, metaWarnings, TITLE_MAX, type MetaChange } from "@/lib/changes/meta";
+import { AUTOMATION_USER } from "@/lib/automation/constants";
 import { changeProblems } from "@/lib/changes/problems";
 import { cn, formatDubai } from "@/lib/utils";
 
@@ -121,7 +122,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
     supabase.from("profiles").select("id, email, full_name"),
     newPage && canEdit ? loadNewContext(supabase, newPage, fromDraft) : Promise.resolve(null),
   ]);
-  const who = (id: string | null) => { const p = (people ?? []).find((x) => x.id === id); return p?.full_name || p?.email || "someone"; };
+  const who = (id: string | null) => { if (id === AUTOMATION_USER) return "Automation"; const p = (people ?? []).find((x) => x.id === id); return p?.full_name || p?.email || "someone"; };
   const { data: enPages } = canEdit && !newPage && !selected
     ? await supabase.from("seo_pages").select("id, path").eq("locale", "en").eq("in_sitemap", true).is("removed_at", null).not("alternate_page_id", "is", null).order("path").limit(2000)
     : { data: null };
@@ -208,7 +209,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
               <Card>
                 <CardHeader
                   title={<span className="inline-flex flex-wrap items-center gap-2" dir="auto">{selected.title} <StatusBadge status={selected.status} /></span>}
-                  description={`Created by ${who(selected.created_by)} ${formatDubai(selected.created_at)}${selected.source === "content_draft" ? " from an AI draft" : selected.source === "ai" ? " by the AI assistant" : ""}${selected.approved_by ? ` · approved by ${who(selected.approved_by)} ${formatDubai(selected.approved_at)}` : ""}`}
+                  description={`Created by ${who(selected.created_by)} ${formatDubai(selected.created_at)}${selected.source === "content_draft" ? " from an AI draft" : selected.created_by === AUTOMATION_USER ? " (written automatically)" : selected.source === "ai" ? " by the AI assistant" : ""}${selected.approved_at ? ` · approved by ${selected.approved_by ? who(selected.approved_by) : "Automation"} ${formatDubai(selected.approved_at)}` : ""}`}
                   action={selected.pr_url ? (
                     <a href={selected.pr_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm font-medium text-red-700 hover:underline">
                       <GitPullRequest className="size-4" aria-hidden />#{selected.pr_number}

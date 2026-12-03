@@ -5,7 +5,7 @@ import { requireUser, roleAtLeast } from "@/lib/auth";
 import { integrationStatus } from "@/lib/env";
 import { formatDubai } from "@/lib/utils";
 import { RUNNABLE_TASKS } from "@/lib/run-in-app";
-import { RoleForm, RunNow, SettingsForm, TaskToggle, type SettingsValues } from "./forms";
+import { AutomationForm, RoleForm, RunNow, SettingsForm, TaskToggle, type AutomationValues, type SettingsValues } from "./forms";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -14,7 +14,7 @@ export default async function SettingsPage() {
   const isAdmin = roleAtLeast(profile?.role, "admin");
 
   const [{ data: settings }, { data: tasks }, { data: runs }, { data: users }] = await Promise.all([
-    supabase.from("seo_settings").select("gsc_site_url, ga4_property_id, target_location, ai_monthly_budget_usd, moz_monthly_row_limit, report_recipients, daily_report_enabled, weekly_report_enabled").maybeSingle(),
+    supabase.from("seo_settings").select("gsc_site_url, ga4_property_id, target_location, ai_monthly_budget_usd, moz_monthly_row_limit, report_recipients, daily_report_enabled, weekly_report_enabled, automation_mode, automation_daily_pages, automation_score_threshold").maybeSingle(),
     supabase.from("scheduled_tasks").select("task_key, description, schedule, enabled, last_run_at, last_status").order("schedule"),
     supabase.from("research_runs").select("mode, status, started_at, summary, errors").not("mode", "is", null)
       .order("started_at", { ascending: false }).limit(100),
@@ -40,6 +40,16 @@ export default async function SettingsPage() {
             ) : <p className="text-sm text-error">Settings could not be loaded. Have the database migrations been applied?</p>}
           </CardBody>
         </Card>
+
+        {settings && "automation_mode" in settings && (
+          <Card id="automation">
+            <CardHeader title="Automation" description="Fix pages and add internal links on the website automatically, every night." />
+            <CardBody>
+              <AutomationForm canEdit={isAdmin} values={{ automation_mode: settings.automation_mode as AutomationValues["automation_mode"],
+                automation_daily_pages: Number(settings.automation_daily_pages), automation_score_threshold: Number(settings.automation_score_threshold) }} />
+            </CardBody>
+          </Card>
+        )}
 
         <Card>
           <CardHeader

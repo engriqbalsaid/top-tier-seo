@@ -1,6 +1,7 @@
 // GitHub App client for the website repository only. Authenticates as the App (RS256 JWT, node crypto),
 // exchanges it for a short-lived installation token limited to engriqbalsaid/top-tier with contents and pull
-// requests write, and offers only the few calls needed to open a pull request. It never pushes to main.
+// requests write, and offers only the few calls needed to open a pull request. It never pushes to main; it merges a pull
+// request only when the automation (fully automatic mode in Settings) asks, after every check on it has passed.
 // Runner-safe: no server-only imports.
 import { createSign } from "node:crypto";
 
@@ -55,7 +56,11 @@ async function gh<T>(fetchImpl: FetchLike, token: string, method: string, path: 
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
-export interface PullRequest { number: number; html_url: string; state: "open" | "closed"; merged: boolean; merged_at: string | null; head: { ref: string } }
+export interface PullRequest {
+  number: number; html_url: string; state: "open" | "closed"; merged: boolean; merged_at: string | null; created_at?: string;
+  mergeable?: boolean | null; head: { ref: string; sha?: string };
+}
+export interface CheckRun { name: string; status: string; conclusion: string | null }
 
 /** A client limited to the website repository. */
 export async function websiteRepo(env: Record<string, string | undefined>, fetchImpl: FetchLike = fetch, signal?: AbortSignal) {
@@ -111,6 +116,14 @@ export async function websiteRepo(env: Record<string, string | undefined>, fetch
       return call<PullRequest>("POST", "/pulls", { title, head, base: BASE_BRANCH, body, maintainer_can_modify: true });
     },
     getPull: (n: number) => call<PullRequest>("GET", `/pulls/${n}`),
+    /** The checks (GitHub Actions jobs) on a commit. Needs the App's "Checks: Read-only" permission. */
+    async checkRuns(sha: string): Promise<CheckRun[]> {
+      return (await call<{ check_runs: CheckRun[] }>("GET", `/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`)).check_runs;
+    },
+    /** Merges a pull request, only if its head is still `sha` (so nothing pushed after the checks gets merged unchecked). */
+    async mergePull(n: number, sha: string, title: string): Promise<void> {
+      await call("PUT", `/pulls/${n}/merge`, { sha, merge_method: "merge", commit_title: title });
+    },
   };
 }
 export type WebsiteRepo = Awaited<ReturnType<typeof websiteRepo>>;

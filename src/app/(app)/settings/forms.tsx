@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState } from "react";
-import { runTaskNow, setUserRole, toggleScheduledTask, updateSettings } from "@/app/actions/settings";
+import { runTaskNow, setUserRole, toggleScheduledTask, updateAutomation, updateSettings } from "@/app/actions/settings";
 import type { ActionState } from "@/app/actions/types";
 import { Button, Input, Label } from "@/components/ui";
 import { cn } from "@/lib/utils";
@@ -110,6 +110,44 @@ export function RunNow({ taskKey }: { taskKey: string }) {
         {pending ? "Starting…" : state?.ok ? "Started" : "Run now"}
       </Button>
       <Message state={state} />
+    </form>
+  );
+}
+
+export interface AutomationValues { automation_mode: "off" | "draft" | "auto"; automation_daily_pages: number; automation_score_threshold: number }
+
+const MODES = [
+  { value: "off", label: "Off", text: "Nothing is changed automatically." },
+  { value: "draft", label: "Draft for approval", text: "Every night, new titles and descriptions (English + Arabic) and internal links are written and wait in the Approval center for an admin." },
+  { value: "auto", label: "Fully automatic", text: "The same changes are approved and merged into the website automatically once the website's checks (Arabic, lint, build) pass. Nobody reviews them before they go live." },
+] as const;
+
+export function AutomationForm({ values, canEdit }: { values: AutomationValues; canEdit: boolean }) {
+  const [state, action, pending] = useActionState(updateAutomation, null);
+  const e = state?.fieldErrors ?? {};
+  return (
+    <form action={action} className="space-y-4">
+      <fieldset className="space-y-2" disabled={!canEdit}>
+        <legend className="mb-1 text-sm font-medium text-ink-900">Mode</legend>
+        {MODES.map((m) => (
+          <label key={m.value} className={cn("flex cursor-pointer gap-3 rounded-lg border p-3 text-sm", m.value === "auto" ? "border-red-200" : "border-ink-200")}>
+            <input type="radio" name="automation_mode" value={m.value} defaultChecked={values.automation_mode === m.value} className="mt-0.5 accent-red-700" />
+            <span><span className="font-medium text-ink-900">{m.label}</span><span className="block text-ink-600">{m.text}</span></span>
+          </label>
+        ))}
+      </fieldset>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field name="automation_daily_pages" label="Pages per night" type="number" min={1} max={20} step="1" defaultValue={values.automation_daily_pages}
+          hint="About $0.10–0.30 of AI each, within the monthly AI budget" error={e.automation_daily_pages} disabled={!canEdit} />
+        <Field name="automation_score_threshold" label="Fix pages scoring below" type="number" min={50} max={100} step="1" defaultValue={values.automation_score_threshold}
+          hint="Content optimisation score" error={e.automation_score_threshold} disabled={!canEdit} />
+      </div>
+      <p className="text-xs text-ink-500">
+        Automatic changes: page titles and meta descriptions (when they are why a page scores low) and internal links. A page is changed at most once in 30 days.
+        Body text, headings and new sections are not changed automatically; they stay as AI drafts on each page. Every change is in the Approval center and the Activity log.
+        Fully automatic mode needs the GitHub App&apos;s &ldquo;Checks: Read-only&rdquo; permission and the <code>auto_optimize</code> and <code>change_requests</code> cron jobs.
+      </p>
+      {canEdit && <div className="flex items-center gap-3"><Button type="submit" disabled={pending}>{pending ? "Saving…" : "Save automation"}</Button><Message state={state} /></div>}
     </form>
   );
 }

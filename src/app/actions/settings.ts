@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { z } from "zod";
 import { requireRole } from "@/lib/auth";
 import { fieldErrors, roleChangeSchema, settingsSchema, taskToggleSchema } from "@/lib/schemas";
 import { COMPANY_ID } from "@/lib/constants";
@@ -80,4 +81,27 @@ export async function runTaskNow(_: ActionState, formData: FormData): Promise<Ac
   runTaskInBackground(task, "manual");
   revalidatePath("/settings");
   return { ok: true, message: "Started. Refresh this page in a minute to see the result." };
+}
+
+const automationSchema = z.object({
+  automation_mode: z.enum(["off", "draft", "auto"]),
+  automation_daily_pages: z.coerce.number().int().min(1, "At least 1").max(20, "At most 20"),
+  automation_score_threshold: z.coerce.number().int().min(50, "At least 50").max(100, "At most 100"),
+});
+
+/** Admin: the automation switch (off / draft / fully automatic), nightly page limit and score threshold. */
+export async function updateAutomation(_: ActionState, formData: FormData): Promise<ActionState> {
+  const { supabase, user, error } = await requireRole("admin");
+  if (error) return { ok: false, message: error };
+  const parsed = automationSchema.safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return { ok: false, message: "Please correct the highlighted fields.", fieldErrors: fieldErrors(parsed.error) };
+  const { error: dbErr, count } = await supabase.from("seo_settings").update({ ...parsed.data, updated_by: user.id }, { count: "exact" }).eq("company_id", COMPANY_ID);
+  if (dbErr) return { ok: false, message: dbError(dbErr) };
+  if (!count) return { ok: false, message: "You do not have permission to do that." };
+  // the nightly job follows the switch
+  await supabase.from("scheduled_tasks").update({ enabled: parsed.data.automation_mode !== "off" }).eq("task_key", "auto_optimize");
+  await supabase.rpc("log_activity", { p_module: "automation", p_action: `automation.mode_${parsed.data.automation_mode}`, p_entity_type: "seo_settings",
+    p_details: parsed.data });
+  revalidatePath("/settings");
+  return { ok: true, message: parsed.data.automation_mode === "auto" ? "Fully automatic mode is on." : parsed.data.automation_mode === "draft" ? "Draft mode is on." : "Automation is off." };
 }

@@ -1,0 +1,218 @@
+import { generateKeyPairSync } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { AUTOMATION_USER } from "@/lib/automation/constants";
+import { autoOptimize, pickPages } from "@/lib/runner/jobs/auto-optimize";
+import { changeRequests } from "@/lib/runner/jobs/change-requests";
+import type { TaskContext } from "@/lib/runner/tasks";
+
+const SITE = "https://www.toptiertechservices.com";
+const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json", "request-id": "r" } });
+
+describe("choosing pages", () => {
+  const s = (page_id: string, score: number, impressions: number, failed: string[]) => ({ page_id, path: `/${page_id}`, locale: "en", score, impressions, failed });
+  it("takes pages below the threshold with traffic and a title/description problem, biggest opportunity first", () => {
+    const picked = pickPages([
+      s("a", 70, 100, ["focus_not_in_title"]),        // 100 × 30 = 3000
+      s("b", 55, 400, ["meta_length", "thin_content"]), // 400 × 45 = 18000
+      s("c", 90, 999, ["focus_not_in_title"]),        // above the threshold
+      s("d", 40, 0, ["focus_not_in_title"]),          // no search traffic: no evidence to write from
+      s("e", 50, 500, ["thin_content"]),              // body text problem only: not fixed automatically
+      s("f", 60, 300, ["low_ctr"]),                   // changed recently (excluded)
+    ], 85, new Set(["f"]));
+    expect(picked.map((p) => p.page_id)).toEqual(["b", "a"]);
+  });
+});
+
+// ------------------------------------------------------------------ the nightly job with fakes
+
+interface Op { table: string; op: string; payload: unknown; filters: Record<string, unknown> }
+function fakeDb(o: { mode: string; todayCount?: number; pages: Record<string, Record<string, unknown>>; scores: unknown[]; suggestions?: unknown[]; insertError?: string }) {
+  const ops: Op[] = [];
+  let crN = 0;
+  const chain = (table: string) => {
+    const f: Record<string, unknown> = {};
+    let op = "select", payload: unknown = null, single = false;
+    const c: Record<string, unknown> = {};
+    for (const m of ["select", "order", "limit", "is", "neq", "not"]) c[m] = () => c;
+    c.eq = (k: string, v: unknown) => { f[k] = v; return c; };
+    c.in = (k: string, v: unknown) => { f[k] = v; return c; };
+    c.gte = (k: string, v: unknown) => { f[`${k}>=`] = v; return c; };
+    c.update = (p: unknown) => { op = "update"; payload = p; return c; };
+    c.insert = (p: unknown) => { op = "insert"; payload = p; return c; };
+    const data = () => {
+      if (op !== "select") {
+        ops.push({ table, op, payload, filters: { ...f } });
+        if (op === "insert" && table === "change_requests") {
+          if (o.insertError) return { data: null, error: { code: o.insertError, message: "dup" } };
+          return { data: { id: `cr${++crN}` }, error: null };
+        }
+        return { data: op === "insert" ? { id: `${table}-1` } : null, error: null };
+      }
+      if (table === "seo_settings") return { data: { automation_mode: o.mode, automation_daily_pages: 5, automation_score_threshold: 85 }, error: null };
+      if (table === "change_requests") return { data: f["created_by"] === AUTOMATION_USER && f.kind === "meta" ? Array.from({ length: o.todayCount ?? 0 }, (_, i) => ({ id: `t${i}` })) : [], error: null };
+      if (table === "seo_pages") return { data: o.pages[f.id as string] ?? null, error: null };
+      if (table === "page_content") return { data: { text: "We repair AC units in Dubai villas and apartments with same-day visits.", headings: [] }, error: null };
+      if (table === "internal_link_suggestions") return { data: o.suggestions ?? [], error: null };
+      return { data: null, error: null };
+    };
+    c.maybeSingle = async () => { single = true; return data(); };
+    c.single = async () => data();
+    c.then = (res: (v: unknown) => unknown) => Promise.resolve(single ? { data: null, error: null } : data()).then(res);
+    return c;
+  };
+  const rpc = async (fn: string) => {
+    if (fn === "google_data_range") return { data: { gsc_last: "2026-12-01" }, error: null };
+    if (fn === "content_scores") return { data: o.scores, error: null };
+    if (fn === "content_page_queries") return { data: [{ query: "ac repair dubai", clicks: 3, impressions: 400, avg_position: 8, in_title: false, in_h1: false, in_text: true }], error: null };
+    if (fn === "ai_budget_status") return { data: { spent_usd: 1, budget_usd: 100 }, error: null };
+    return { data: null, error: null };
+  };
+  return { db: { from: chain, rpc } as unknown as SupabaseClient, ops };
+}
+
+const page = (id: string, locale: string, alt: string | null, path: string) => ({ id, url: `${SITE}${encodeURI(path)}`, path, locale, page_type: "service",
+  title: locale === "en" ? "AC" : "مكيفات", meta_description: "", h1: "AC", word_count: 600, alternate_page_id: alt });
+const PAGES = { en1: page("en1", "en", "ar1", "/services/ac-maintenance-repair-dubai"), ar1: page("ar1", "ar", "en1", "/ar/صيانة-واصلاح-المكيفات/خدمات"),
+  solo: page("solo", "en", null, "/blog/only-english") };
+const DRAFT = {
+  focus_query: "ac repair dubai", rationale: "The page shows for 'ac repair dubai' at position 8 without the phrase in its title.",
+  en: { title: "AC Repair Dubai | Same-Day Visits", meta_description: "AC repair and maintenance in Dubai for villas and apartments: certified technicians, same-day visits and clear prices.",
+    h1: "AC Repair in Dubai", intro: "i", sections: [], faqs: [] },
+  ar: { title: "إصلاح المكيفات في دبي | زيارة في نفس اليوم", meta_description: "إصلاح وصيانة المكيفات في دبي للفلل والشقق مع فنيين معتمدين وزيارات في نفس اليوم وأسعار واضحة.",
+    h1: "إصلاح المكيفات", intro: "i", sections: [], faqs: [] },
+};
+const claude = (draft = DRAFT) => (async () => json({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: "end_turn", stop_sequence: null,
+  usage: { input_tokens: 2000, output_tokens: 600 }, content: [{ type: "text", text: JSON.stringify(draft) }] })) as unknown as typeof fetch;
+const ctx = (db: SupabaseClient, f: typeof fetch, env: Record<string, string> = { ANTHROPIC_API_KEY: "sk-test" }, now = new Date("2026-12-03T20:00:00Z")): TaskContext =>
+  ({ db, runId: "r", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {}, env, fetch: f, now: () => now });
+const SCORES = [
+  { page_id: "en1", path: "/services/ac-maintenance-repair-dubai", locale: "en", score: 60, impressions: 241, failed: ["focus_not_in_title", "focus_not_in_meta"] },
+  { page_id: "solo", path: "/blog/only-english", locale: "en", score: 50, impressions: 900, failed: ["focus_not_in_title"] },
+];
+
+describe("auto_optimize job", () => {
+  it("does nothing when automation is off", async () => {
+    const { db, ops } = fakeDb({ mode: "off", pages: PAGES, scores: SCORES });
+    expect((await autoOptimize(ctx(db, claude()))).status).toBe("skipped");
+    expect(ops).toEqual([]);
+  });
+
+  it("in auto mode writes an EN + AR title change, files it as the automation and approves it; skips pages without an Arabic version", async () => {
+    const { db, ops } = fakeDb({ mode: "auto", pages: PAGES, scores: SCORES });
+    const r = await autoOptimize(ctx(db, claude()));
+    expect(r.counts).toMatchObject({ title_changes: 1, skipped: 1 });
+    const cr = ops.find((o) => o.table === "change_requests" && o.op === "insert")!.payload as Record<string, unknown>;
+    expect(cr).toMatchObject({ kind: "meta", created_by: AUTOMATION_USER, source: "ai", page_id: "en1", title: "Auto: title and description for /services/ac-maintenance-repair-dubai" });
+    expect((cr.changes as { locale: string; proposed: { title: string } }[]).map((c) => [c.locale, c.proposed.title]))
+      .toEqual([["en", DRAFT.en.title], ["ar", DRAFT.ar.title]]);
+    const steps = ops.filter((o) => o.table === "change_requests" && o.op === "update").map((o) => (o.payload as { status: string }).status);
+    expect(steps).toEqual(["pending_approval", "approved"]);
+    expect(ops.some((o) => o.table === "activity_logs" && (o.payload as { action: string }).action === "automation.title_change")).toBe(true);
+  });
+
+  it("in draft mode stops at 'waiting for approval'", async () => {
+    const { db, ops } = fakeDb({ mode: "draft", pages: PAGES, scores: SCORES.slice(0, 1) });
+    await autoOptimize(ctx(db, claude()));
+    expect(ops.filter((o) => o.table === "change_requests" && o.op === "update").map((o) => (o.payload as { status: string }).status)).toEqual(["pending_approval"]);
+  });
+
+  it("files nothing when the AI text fails the checks (e.g. Arabic written in English)", async () => {
+    const bad = { ...DRAFT, ar: { ...DRAFT.ar, title: "AC repair in Dubai", meta_description: "AC repair and maintenance in Dubai for villas and apartments, written in English by mistake here." } };
+    const { db, ops } = fakeDb({ mode: "auto", pages: PAGES, scores: SCORES.slice(0, 1) });
+    const r = await autoOptimize(ctx(db, claude(bad)));
+    expect(r.counts).toMatchObject({ title_changes: 0, skipped: 1 });
+    expect(ops.some((o) => o.table === "change_requests" && o.op === "insert")).toBe(false);
+  });
+
+  it("respects tonight's limit", async () => {
+    const { db, ops } = fakeDb({ mode: "auto", pages: PAGES, scores: SCORES, todayCount: 5 });
+    await autoOptimize(ctx(db, claude()));
+    expect(ops.some((o) => o.table === "change_requests" && o.op === "insert" && (o.payload as { kind: string }).kind === "meta")).toBe(false);
+  });
+});
+
+// ------------------------------------------------------------------ auto-merge
+
+const KEY = Buffer.from(generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString()).toString("base64");
+const GH_ENV = { GITHUB_APP_ID: "1", GITHUB_APP_INSTALLATION_ID: "2", GITHUB_APP_PRIVATE_KEY_B64: KEY };
+const GH = "https://api.github.com/repos/engriqbalsaid/top-tier";
+
+function crDb(mode: string, createdBy = AUTOMATION_USER) {
+  const ops: { table: string; payload: unknown }[] = [];
+  const cr = { id: "c1", kind: "meta", status: "pr_opened", title: "Auto: title", reason: "", changes: [], pr_number: 170, branch: "seo/cr-c1", merged_at: null,
+    approved_by: null, last_check: null, created_by: createdBy };
+  const chain = (table: string) => {
+    let op = "select", payload: unknown = null;
+    const c: Record<string, unknown> = {};
+    for (const m of ["select", "in", "order", "limit", "eq"]) c[m] = () => c;
+    c.update = (p: unknown) => { op = "update"; payload = p; return c; };
+    c.insert = (p: unknown) => { op = "insert"; payload = p; return c; };
+    const data = table === "change_requests" ? [cr] : table === "seo_settings" ? { site_url: `${SITE}/`, gsc_site_url: null, ga4_property_id: null, automation_mode: mode } : null;
+    c.maybeSingle = async () => ({ data, error: null });
+    c.then = (res: (v: unknown) => unknown) => { if (op !== "select") ops.push({ table, payload }); return Promise.resolve({ data: op === "select" ? data : null, error: null }).then(res); };
+    return c;
+  };
+  return { db: { from: chain, rpc: async () => ({ data: null, error: null }) } as unknown as SupabaseClient, ops };
+}
+function gh(runs: { name: string; status: string; conclusion: string | null }[] | "forbidden", o: { age?: number; mergeable?: boolean | null } = {}) {
+  const calls: { method: string; url: string; body?: unknown }[] = [];
+  const now = new Date("2026-12-03T21:00:00Z");
+  const f = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = String(input), method = init.method ?? "GET";
+    calls.push({ method, url, body: init.body ? JSON.parse(String(init.body)) : undefined });
+    if (url.endsWith("/access_tokens")) return json({ token: "t" });
+    if (url === `${GH}/pulls/170` && method === "GET") return json({ number: 170, html_url: "x", state: "open", merged: false, merged_at: null, mergeable: o.mergeable === undefined ? true : o.mergeable,
+      created_at: new Date(now.getTime() - (o.age ?? 30) * 60_000).toISOString(), head: { ref: "seo/cr-c1", sha: "abc123" } });
+    if (url.startsWith(`${GH}/commits/abc123/check-runs`)) return runs === "forbidden" ? json({ message: "Resource not accessible by integration" }, 403) : json({ check_runs: runs });
+    if (url === `${GH}/pulls/170/merge` && method === "PUT") return json({ merged: true });
+    throw new Error(`unexpected ${method} ${url}`);
+  }) as typeof fetch;
+  return { f, calls, now };
+}
+const runCtx = (db: SupabaseClient, f: typeof fetch, now: Date): TaskContext => ({ db, runId: "r", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {},
+  params: {}, env: GH_ENV, fetch: f, now: () => now });
+const OK = [{ name: "check", status: "completed", conclusion: "success" }, { name: "arabic", status: "completed", conclusion: "success" }];
+
+describe("auto-merge", () => {
+  it("merges the automation's pull request at the checked commit once every check passed", async () => {
+    const { db, ops } = crDb("auto"); const g = gh(OK);
+    const r = await changeRequests(runCtx(db, g.f, g.now));
+    expect(r.counts).toMatchObject({ merged: 1 });
+    expect(g.calls.find((c) => c.method === "PUT")!.body).toMatchObject({ sha: "abc123", merge_method: "merge" });
+    expect(ops.find((o) => o.table === "change_requests")!.payload).toMatchObject({ status: "merged", status_note: expect.stringMatching(/2 check\(s\) passed/) });
+  });
+
+  it("waits while checks run, while the pull request is new, or while GitHub has not worked out conflicts", async () => {
+    for (const [runs, o] of [[[{ name: "check", status: "in_progress", conclusion: null }], {}], [OK, { age: 3 }], [OK, { mergeable: null }], [[], {}]] as const) {
+      const { db } = crDb("auto"); const g = gh(runs as never, o);
+      const r = await changeRequests(runCtx(db, g.f, g.now));
+      expect(r.counts).toMatchObject({ waiting: 1, merged: 0 });
+      expect(g.calls.some((c) => c.method === "PUT")).toBe(false);
+    }
+  });
+
+  it("never merges after a failed check or with conflicts, and says why", async () => {
+    let t = crDb("auto"); let g = gh([OK[0], { name: "arabic", status: "completed", conclusion: "failure" }]);
+    await changeRequests(runCtx(t.db, g.f, g.now));
+    expect(g.calls.some((c) => c.method === "PUT")).toBe(false);
+    expect(t.ops.find((o) => o.table === "change_requests")!.payload).toMatchObject({ status: "failed", error: expect.stringMatching(/checks failed.*arabic/) });
+    t = crDb("auto"); g = gh(OK, { mergeable: false });
+    await changeRequests(runCtx(t.db, g.f, g.now));
+    expect(t.ops.find((o) => o.table === "change_requests")!.payload).toMatchObject({ status: "failed", error: expect.stringMatching(/conflicts/) });
+  });
+
+  it("does not merge people's changes, or anything outside fully automatic mode", async () => {
+    for (const [mode, by] of [["draft", AUTOMATION_USER], ["auto", "someone-else"]]) {
+      const { db } = crDb(mode, by); const g = gh(OK);
+      await changeRequests(runCtx(db, g.f, g.now));
+      expect(g.calls.some((c) => c.url.includes("check-runs") || c.method === "PUT")).toBe(false);
+    }
+  });
+
+  it("explains the missing Checks permission", async () => {
+    const { db } = crDb("auto"); const g = gh("forbidden");
+    const r = await changeRequests(runCtx(db, g.f, g.now));
+    expect(JSON.stringify(r.errors)).toMatch(/Checks: Read-only/);
+  });
+});
