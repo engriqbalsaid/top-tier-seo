@@ -4,8 +4,10 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireRole } from "@/lib/auth";
-import { buildMetaChanges } from "@/lib/changes/build";
+import { buildLinkChanges, buildMetaChanges } from "@/lib/changes/build";
+import { linkProblems } from "@/lib/changes/links";
 import { metaProblems } from "@/lib/changes/meta";
+import { changeProblems } from "@/lib/changes/problems";
 import type { ActionState } from "./types";
 
 const Fields = z.object({
@@ -83,8 +85,8 @@ export async function setChangeRequestStatus(_: ActionState, formData: FormData)
   if (s.data.status === "rejected" && !s.data.note.trim()) return { ok: false, message: "Say why it is rejected." };
 
   if (s.data.status === "pending_approval" || s.data.status === "approved") {
-    const { data: cr } = await ctx.supabase.from("change_requests").select("changes").eq("id", s.data.id).maybeSingle();
-    const problems = cr ? metaProblems(cr.changes) : ["Not found."];
+    const { data: cr } = await ctx.supabase.from("change_requests").select("kind, changes").eq("id", s.data.id).maybeSingle();
+    const problems = cr ? changeProblems(cr.kind, cr.changes) : ["Not found."];
     if (problems.length) return { ok: false, message: problems.join(" ") };
   }
   const { data, error } = await ctx.supabase.from("change_requests")
@@ -110,4 +112,32 @@ export async function checkChangeRequestsNow(): Promise<ActionState> {
   const { runTaskInBackground } = await import("@/lib/run-in-app");
   runTaskInBackground("change_requests", "manual");
   return { ok: true, message: "Checking. Refresh in a minute." };
+}
+
+/**
+ * Turns selected internal-link suggestions (1-10) into one draft change request. Nothing is sent anywhere yet:
+ * it still needs submitting, an admin's approval, and a person merging the pull request.
+ */
+export async function proposeLinkChange(_: ActionState, formData: FormData): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const ids = z.array(z.uuid()).min(1, "Tick at least one suggestion.").max(10, "Tick at most 10 suggestions per change.")
+    .safeParse([...new Set(formData.getAll("ids").map(String))]);
+  if (!ids.success) return { ok: false, message: ids.error.issues[0].message };
+  const built = await buildLinkChanges(ctx.supabase, ids.data);
+  if ("error" in built) return { ok: false, message: built.error };
+  const problems = linkProblems(built.changes);
+  if (problems.length) return { ok: false, message: problems.join(" ") };
+  const pages = new Set(built.changes.map((c) => c.source_path)).size;
+  const { data, error } = await ctx.supabase.from("change_requests").insert({
+    kind: "internal_link", title: `Internal links: ${built.changes.length} link(s) on ${pages} page(s)`,
+    reason: String(formData.get("reason") ?? "").slice(0, 4000), page_id: null, changes: built.changes, source: "manual", created_by: ctx.user.id,
+  }).select("id").single();
+  if (error) return { ok: false, message: `Could not save: ${error.message}` };
+  await ctx.supabase.from("internal_link_suggestions").update({ status: "planned" }).in("id", ids.data);
+  await ctx.supabase.rpc("log_activity", { p_module: "approvals", p_action: "change_request.created", p_entity_type: "change_request", p_entity_id: data.id,
+    p_details: { kind: "internal_link", links: built.changes.length } });
+  revalidatePath("/internal-links");
+  revalidatePath("/approvals");
+  redirect(`/approvals?cr=${data.id}`);
 }

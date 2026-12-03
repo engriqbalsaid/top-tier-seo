@@ -78,15 +78,28 @@ export async function websiteRepo(env: Record<string, string | undefined>, fetch
       if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
       await call("POST", "/git/refs", { ref: `refs/heads/${branch}`, sha: fromSha });
     },
-    /** File text and blob sha on a branch, or null if the file does not exist. */
+    /** File text and blob sha on a branch, or null if the file does not exist. Files over 1 MB are read raw. */
     async readFile(path: string, ref: string): Promise<{ text: string; sha: string } | null> {
       try {
-        const f = await call<{ content: string; encoding: string; sha: string }>("GET", `/contents/${path}?ref=${encodeURIComponent(ref)}`);
-        return { text: Buffer.from(f.content, "base64").toString("utf8"), sha: f.sha };
+        const f = await call<{ content: string; encoding: string; sha: string; size: number }>("GET", `/contents/${path}?ref=${encodeURIComponent(ref)}`);
+        if (f.encoding === "base64") return { text: Buffer.from(f.content, "base64").toString("utf8"), sha: f.sha };
+        // GitHub omits the content of files over 1 MB from this response: fetch the raw text instead.
+        const res = await fetchImpl(`${API}${repo}/contents/${path}?ref=${encodeURIComponent(ref)}`, {
+          headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github.raw", "x-github-api-version": "2022-11-28", "user-agent": "TopTierSEO-Dashboard" },
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000),
+        });
+        if (!res.ok) throw new GitHubApiError(res.status, `GitHub ${res.status} GET /contents/${path} (raw)`);
+        return { text: await res.text(), sha: f.sha };
       } catch (e) {
         if (e instanceof GitHubApiError && e.status === 404) return null;
         throw e;
       }
+    },
+    /** Paths of the files directly inside the given folders (not sub-folders) on a branch. */
+    async listFiles(ref: string, folders: string[]): Promise<string[]> {
+      const tree = await call<{ tree: { path: string; type: string }[] }>("GET", `/git/trees/${encodeURIComponent(ref)}?recursive=1`);
+      return tree.tree.filter((t) => t.type === "blob" && folders.some((f) => t.path.startsWith(`${f}/`) && !t.path.slice(f.length + 1).includes("/")))
+        .map((t) => t.path);
     },
     async writeFile(path: string, branch: string, text: string, message: string, sha: string | null): Promise<void> {
       if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");

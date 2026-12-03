@@ -5,7 +5,9 @@ import { checkChangeRequestsNow, createChangeRequest, setChangeRequestStatus, up
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, Card, CardBody, CardHeader, EmptyState, Input, Label, PageHeader } from "@/components/ui";
 import { requireUser, roleAtLeast } from "@/lib/auth";
-import { DESC_MAX, metaProblems, metaWarnings, TITLE_MAX, type MetaChange } from "@/lib/changes/meta";
+import type { LinkChange } from "@/lib/changes/links";
+import { DESC_MAX, metaWarnings, TITLE_MAX, type MetaChange } from "@/lib/changes/meta";
+import { changeProblems } from "@/lib/changes/problems";
 import { cn, formatDubai } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Approval center" };
@@ -30,9 +32,10 @@ const TABS = [
 ] as const;
 
 interface Cr {
-  id: string; status: string; title: string; reason: string; changes: MetaChange[]; source: string; created_by: string; created_at: string;
+  id: string; kind: string; status: string; title: string; reason: string; changes: MetaChange[]; source: string; created_by: string; created_at: string;
   updated_at: string; approved_by: string | null; approved_at: string | null; pr_number: number | null; pr_url: string | null; error: string | null;
-  last_check: { results?: { url: string; locale?: string; title?: string; description?: string; ok?: boolean; http_status?: number; error?: string }[] } | null;
+  last_check: { results?: { url: string; locale?: string; title?: string; anchor?: string; description?: string; ok?: boolean; http_status?: number; error?: string }[];
+    skipped?: { suggestion_id: string; problem: string }[] } | null;
   last_check_at: string | null; page_id: string | null; content_draft_id: string | null;
 }
 
@@ -64,6 +67,39 @@ function MetaFields({ en, ar }: { en: { title: string; description: string }; ar
   );
 }
 
+/** The links an internal-link change adds, and any the pull request could not place automatically. */
+function LinkTable({ changes, skipped }: { changes: LinkChange[]; skipped: { suggestion_id: string; problem: string }[] }) {
+  const why = new Map(skipped.map((s) => [s.suggestion_id, s.problem]));
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[640px] text-sm">
+        <thead className="border-b border-ink-100 text-xs uppercase tracking-wide text-ink-500">
+          <tr><th className="px-3 py-2 text-start font-medium">On page</th><th className="px-3 py-2 text-start font-medium">Link this text</th><th className="px-3 py-2 text-start font-medium">To</th></tr>
+        </thead>
+        <tbody className="divide-y divide-ink-100 align-top">
+          {changes.map((c) => (
+            <tr key={c.suggestion_id}>
+              <td className="px-3 py-2">
+                <Badge className="me-1">{c.locale.toUpperCase()}</Badge>
+                <a href={c.source_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-ink-900 hover:text-red-700" dir="auto">
+                  <bdi className="max-w-[14rem] truncate">{c.source_path}</bdi><ExternalLink className="size-3" aria-hidden />
+                </a>
+              </td>
+              <td className="px-3 py-2" dir={c.locale === "ar" ? "rtl" : "ltr"}>
+                <Badge tone="brand"><bdi>{c.anchor}</bdi></Badge>
+                <p className="mt-1 text-xs text-ink-500" dir="auto">{c.context}</p>
+                {why.has(c.suggestion_id) && <p className="mt-1 text-xs text-warning">Not added automatically: {why.get(c.suggestion_id)}. Add it by hand.</p>}
+              </td>
+              <td className="px-3 py-2 text-ink-900" dir="auto"><bdi>{c.target_path}</bdi></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="mt-2 text-xs text-ink-500">Only links are added; the wording on the page stays exactly the same. For English pages, the paragraph&apos;s Arabic translation is kept.</p>
+    </div>
+  );
+}
+
 export default async function ApprovalsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const { supabase, user, profile } = await requireUser();
   const canEdit = roleAtLeast(profile?.role, "editor"), isAdmin = roleAtLeast(profile?.role, "admin");
@@ -72,7 +108,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
   const selectedId = str("cr"), newPage = str("new"), fromDraft = str("draft");
 
   const { data: all } = await supabase.from("change_requests")
-    .select("id, status, title, reason, changes, source, created_by, created_at, updated_at, approved_by, approved_at, pr_number, pr_url, error, last_check, last_check_at, page_id, content_draft_id")
+    .select("id, kind, status, title, reason, changes, source, created_by, created_at, updated_at, approved_by, approved_at, pr_number, pr_url, error, last_check, last_check_at, page_id, content_draft_id")
     .order("updated_at", { ascending: false }).limit(300);
   const crs = (all ?? []) as Cr[];
   const selected = selectedId ? crs.find((c) => c.id === selectedId) ?? null : null;
@@ -181,6 +217,9 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                 <CardBody className="space-y-4">
                   {selected.reason && <p className="rounded-lg bg-ink-50 px-3 py-2 text-sm text-ink-700" dir="auto">{selected.reason}</p>}
                   {selected.error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-error">{selected.error}</p>}
+                  {selected.kind === "internal_link" ? (
+                    <LinkTable changes={selected.changes as unknown as LinkChange[]} skipped={selected.last_check?.skipped ?? []} />
+                  ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[640px] text-sm">
                       <thead className="border-b border-ink-100 text-xs uppercase tracking-wide text-ink-500">
@@ -207,7 +246,9 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                       </tbody>
                     </table>
                   </div>
-                  {[...metaProblems(selected.changes).map((m) => ["error", m] as const), ...metaWarnings(selected.changes).map((m) => ["warning", m] as const)].map(([tone, m]) => (
+                  )}
+                  {[...changeProblems(selected.kind, selected.changes).map((m) => ["error", m] as const),
+                    ...(selected.kind === "meta" ? metaWarnings(selected.changes) : []).map((m) => ["warning", m] as const)].map(([tone, m]) => (
                     <p key={m} className={cn("text-xs", tone === "error" ? "text-error" : "text-warning")}>{m}</p>
                   ))}
                   {selected.last_check?.results && (
@@ -216,7 +257,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                       <ul className="mt-1 space-y-1">
                         {selected.last_check.results.map((r) => (
                           <li key={r.url} className={r.ok ? "text-success" : "text-ink-600"} dir="auto">
-                            {r.ok ? "✓" : "…"} <bdi>{r.url}</bdi>: {r.error ?? (r.http_status ? `HTTP ${r.http_status}` : <bdi>{r.title}</bdi>)}
+                            {r.ok ? "✓" : "…"} <bdi>{r.url}</bdi>: {r.error ?? (r.http_status ? `HTTP ${r.http_status}` : r.anchor ? <>link “<bdi>{r.anchor}</bdi>” {r.ok ? "is live" : "not live yet"}</> : <bdi>{r.title}</bdi>)}
                           </li>
                         ))}
                       </ul>
@@ -239,7 +280,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                         <Label htmlFor="note">Note (required to reject)</Label>
                         <textarea id="note" name="note" rows={2} maxLength={2000} className={textareaClass} />
                         <div className="flex flex-wrap gap-2">
-                          <SubmitButton name="status" value="approved" pendingText="Approving…" disabled={metaProblems(selected.changes).length > 0}>
+                          <SubmitButton name="status" value="approved" pendingText="Approving…" disabled={changeProblems(selected.kind, selected.changes).length > 0}>
                             Approve and open pull request
                           </SubmitButton>
                           <SubmitButton name="status" value="rejected" variant="danger">Reject</SubmitButton>

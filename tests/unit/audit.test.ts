@@ -54,6 +54,17 @@ describe("page analysis", () => {
     for (const code of Object.keys(codes)) expect(ISSUE_INFO[code], code).toBeDefined();
   });
 
+  it("flags website link markup that visitors can see", () => {
+    const html = `<html lang="en"><head><title>False Ceiling Design and Installation | Top Tier</title></head><body><main><h1>False ceilings</h1>
+      <p>We leave the surface smooth, so our [[painting team|/services/painting]] or yours can paint it.</p></main></body></html>`;
+    const r = analyzePage(html, { url: `${SITE}/services/ac`, locale: "en", page_type: "service" }, fetchInfo(), SITE);
+    expect(r.issues.find((i) => i.code === "raw_link_markup")).toMatchObject({ severity: "warning", details: { count: 1, sample: "[[painting team|/services/painting]]" } });
+    expect(ISSUE_INFO.raw_link_markup).toBeDefined();
+    // markup inside scripts (page data) is not visible and not flagged
+    const ok = html.replace("<p>We leave", "<script>window.x=\"[[a|/b]]\"</script><p>We leave").replace("[[painting team|/services/painting]]", "painting team");
+    expect(analyzePage(ok, { url: `${SITE}/services/ac`, locale: "en", page_type: "service" }, fetchInfo(), SITE).issues.some((i) => i.code === "raw_link_markup")).toBe(false);
+  });
+
   it("reads noindex from the X-Robots-Tag header and accepts a correct Arabic page", () => {
     const ar = `<html lang="ar" dir="rtl"><head><title>صيانة المكيفات في دبي | توب تير للخدمات الفنية</title>
       <meta name="description" content="${"خدمة صيانة مكيفات احترافية في دبي ".repeat(4)}"><link rel="canonical" href="${SITE}/ar/x">

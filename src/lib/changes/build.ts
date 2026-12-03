@@ -1,5 +1,6 @@
 // Builds a title/description change for a page and its other-language version from the page inventory.
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { LinkChange } from "./links";
 import type { MetaChange, MetaText } from "./meta";
 
 interface PageRow { id: string; url: string; path: string; locale: string; title: string | null; meta_description: string | null; alternate_page_id: string | null }
@@ -21,4 +22,32 @@ export async function buildMetaChanges(db: SupabaseClient, pageId: string, propo
     proposed: { title: proposed[locale].title.trim(), description: proposed[locale].description.trim() },
   });
   return { changes: [change(en, "en"), change(ar, "ar")], mainPageId: en.id, enPath: en.path };
+}
+
+/** Link changes from internal-link suggestions (1-10), with the English address the website's link markup uses. */
+export async function buildLinkChanges(db: SupabaseClient, suggestionIds: string[]): Promise<{ changes: LinkChange[] } | { error: string }> {
+  const { data, error } = await db.from("internal_link_suggestions")
+    .select("id, anchor_text, context, status, source:seo_pages!internal_link_suggestions_source_page_id_fkey(id, path, url, locale), target:seo_pages!internal_link_suggestions_target_page_id_fkey(id, path, url, locale, alternate_page_id)")
+    .in("id", suggestionIds);
+  if (error) return { error: error.message };
+  type P = { id: string; path: string; url: string; locale: string; alternate_page_id?: string | null };
+  const rows = (data ?? []) as unknown as { id: string; anchor_text: string; context: string | null; status: string; source: P | null; target: P | null }[];
+  if (rows.length !== suggestionIds.length) return { error: "Some suggestions were not found." };
+  const done = rows.find((r) => r.status === "done" || r.status === "dismissed");
+  if (done) return { error: `"${done.anchor_text}" is already ${done.status}.` };
+  // The website's link markup uses English addresses; it shows the Arabic address on Arabic pages.
+  const altIds = rows.filter((r) => r.target?.locale === "ar" && r.target.alternate_page_id).map((r) => r.target!.alternate_page_id!);
+  const { data: alts } = altIds.length ? await db.from("seo_pages").select("id, path").in("id", altIds) : { data: [] };
+  const altPath = new Map(((alts ?? []) as { id: string; path: string }[]).map((a) => [a.id, a.path]));
+  const changes: LinkChange[] = [];
+  for (const r of rows) {
+    if (!r.source || !r.target) return { error: "A suggestion's page no longer exists." };
+    const href = r.target.locale === "en" ? r.target.path : altPath.get(r.target.alternate_page_id ?? "") ?? r.target.path;
+    changes.push({
+      suggestion_id: r.id, source_page_id: r.source.id, source_path: r.source.path, source_url: r.source.url,
+      locale: r.source.locale === "ar" ? "ar" : "en", target_page_id: r.target.id, target_path: r.target.path,
+      link_href: decodeURI(href), anchor: r.anchor_text, context: r.context ?? "",
+    });
+  }
+  return { changes };
 }

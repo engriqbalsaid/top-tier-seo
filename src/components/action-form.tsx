@@ -15,13 +15,15 @@ const StateContext = createContext<ActionState>(null);
  * (functions cannot cross from server to client components); use <SubmitButton> for the pending state
  * and <FieldError name="…"> for per-field messages.
  */
-export function ActionForm({ action, children, className, hideSuccess = false }: {
+export function ActionForm({ action, children, className, hideSuccess = false, id }: {
   action: Action; className?: string; hideSuccess?: boolean; children: React.ReactNode;
+  /** Lets inputs elsewhere on the page join this form with form="<id>" (e.g. tick boxes in a list). */
+  id?: string;
 }) {
   const [state, formAction] = useActionState(action, null);
   return (
     <StateContext.Provider value={state}>
-      <form action={formAction} className={className}>
+      <form id={id} action={formAction} className={className}>
         {children}
         {state?.message && !(hideSuccess && state.ok) && (
           <p role="status" className={cn("basis-full text-xs", state.ok ? "text-success" : "text-error")}>{state.message}</p>

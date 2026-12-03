@@ -1,12 +1,13 @@
 import { applyOverrides, checkLive, metaProblems, OVERRIDES_FILE, pullRequestText, type MetaChange } from "@/lib/changes/meta";
 import { BASE_BRANCH, GitHubApiError, GitHubConfigError, websiteRepo, type WebsiteRepo } from "@/lib/github/app";
 import type { TaskContext, TaskHandler } from "../tasks";
+import { openLinkPullRequest, verifyLinks, type LinkCr } from "./link-changes";
 import { loadSettings } from "./common";
 
 const VERIFY_WINDOW_MS = 48 * 3_600_000;  // a merged change must be live within 48 hours
 
 interface Cr {
-  id: string; status: string; title: string; reason: string; changes: MetaChange[];
+  id: string; kind: string; status: string; title: string; reason: string; changes: MetaChange[]; last_check: Record<string, unknown> | null;
   pr_number: number | null; branch: string | null; merged_at: string | null; approved_by: string | null;
 }
 
@@ -21,7 +22,7 @@ export const changeRequests: TaskHandler = async (ctx) => {
   const errors: { step: string; message: string }[] = [];
   const counts = { opened: 0, merged: 0, closed: 0, verified: 0, failed: 0, waiting: 0 };
   const { data, error } = await ctx.db.from("change_requests")
-    .select("id, status, title, reason, changes, pr_number, branch, merged_at, approved_by")
+    .select("id, kind, status, title, reason, changes, pr_number, branch, merged_at, approved_by, last_check")
     .in("status", ["approved", "pr_opened", "merged"]).order("updated_at", { ascending: true }).limit(50);
   if (error) throw new Error(`Could not list change requests: ${error.message}`);
   const rows = (data ?? []) as Cr[];
@@ -32,7 +33,7 @@ export const changeRequests: TaskHandler = async (ctx) => {
   let repo: WebsiteRepo | null = null;
   const getRepo = async () => (repo ??= await websiteRepo(ctx.env, ctx.fetch, ctx.signal));
 
-  const update = async (cr: Cr, patch: Record<string, unknown>, action?: string) => {
+  const update = async (cr: { id: string; title: string }, patch: Record<string, unknown>, action?: string) => {
     if (ctx.dryRun) return;
     const { error: e } = await ctx.db.from("change_requests").update(patch).eq("id", cr.id);
     if (e) throw new Error(`Could not update change request: ${e.message}`);
@@ -41,18 +42,21 @@ export const changeRequests: TaskHandler = async (ctx) => {
         details: { title: cr.title, ...(patch.pr_url ? { pr_url: patch.pr_url } : {}), ...(patch.error ? { error: patch.error } : {}) } });
     }
   };
-  const fail = (cr: Cr, message: string) => { counts.failed++; return update(cr, { status: "failed", error: message, status_note: message.slice(0, 2000) }, "change_request.failed"); };
+  const fail = (cr: { id: string; title: string }, message: string) => { counts.failed++; return update(cr, { status: "failed", error: message, status_note: message.slice(0, 2000) }, "change_request.failed"); };
 
   for (const cr of rows) {
     if (ctx.signal.aborted) break;
     try {
-      if (cr.status === "approved") await openPullRequest(ctx, cr, getRepo, update, fail, counts);
+      if (cr.status === "approved" && cr.kind === "internal_link") await openLinkPullRequest(ctx, cr as unknown as LinkCr, getRepo, update, fail, counts);
+      else if (cr.status === "approved") await openPullRequest(ctx, cr, getRepo, update, fail, counts);
       else if (cr.status === "pr_opened") {
         if (!cr.pr_number) { await fail(cr, "No pull request number recorded"); continue; }
         const pr = await (await getRepo()).getPull(cr.pr_number);
         if (pr.merged) { counts.merged++; await update(cr, { status: "merged", merged_at: pr.merged_at ?? new Date().toISOString(), status_note: `Pull request #${pr.number} merged` }, "change_request.merged"); }
         else if (pr.state === "closed") { counts.closed++; await update(cr, { status: "closed", status_note: `Pull request #${pr.number} was closed without merging` }, "change_request.closed"); }
         else counts.waiting++;
+      } else if (cr.status === "merged" && cr.kind === "internal_link") {
+        await verifyLinks(ctx, cr as unknown as LinkCr, siteHost, update, fail, counts);
       } else if (cr.status === "merged") {
         await verifyLive(ctx, cr, siteHost, update, fail, counts);
       }
@@ -73,8 +77,8 @@ export const changeRequests: TaskHandler = async (ctx) => {
   return { status: errors.length === 0 ? "succeeded" : progressed ? "partial" : "failed", counts, errors, summary: ctx.dryRun ? `Dry run: ${summary}` : summary };
 };
 
-type Update = (cr: Cr, patch: Record<string, unknown>, action?: string) => Promise<void>;
-type Fail = (cr: Cr, message: string) => Promise<void>;
+type Update = (cr: { id: string; title: string }, patch: Record<string, unknown>, action?: string) => Promise<void>;
+type Fail = (cr: { id: string; title: string }, message: string) => Promise<void>;
 
 async function openPullRequest(ctx: TaskContext, cr: Cr, getRepo: () => Promise<WebsiteRepo>, update: Update, fail: Fail, counts: Record<string, number>) {
   const problems = metaProblems(cr.changes);
