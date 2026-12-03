@@ -90,6 +90,7 @@ curl -fsS -X POST -H "Authorization: Bearer YOUR_CRON_SECRET" "https://seo.topti
 | `report_daily` | `0 17 * * *` | 21:00 daily (AI summary + email) |
 | `report_weekly` | `0 4 * * 1` | Mon 08:00 (AI summary + email) |
 | `change_requests` | `*/15 * * * *` | every 15 min (pull requests for approved changes, merge tracking, live check) |
+| `auto_optimize` | `0 20 * * *` | 00:00 daily (Settings → Automation; skipped while it is Off) |
 | `ai_visibility` | `0 5 * * 3` | Wed 09:00 (AI search questions with web search + AI readiness; ~$0.05–0.15 per question) |
 
 Only jobs **enabled** in Settings run this way (others answer "disabled"). The call returns at once (HTTP 202)

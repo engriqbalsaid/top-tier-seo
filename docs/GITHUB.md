@@ -19,7 +19,7 @@ GitHub → your profile → **Settings → Developer settings → GitHub Apps �
 
 * Name: `Top Tier SEO` · Homepage URL: `https://seo.toptiertechservices.com`
 * Webhook: **untick Active** (the dashboard polls; no webhook needed)
-* Repository permissions: **Contents: Read and write**, **Pull requests: Read and write**, Metadata: Read-only. Nothing else.
+* Repository permissions: **Contents: Read and write**, **Pull requests: Read and write**, **Checks: Read-only** (only needed for fully automatic mode), Metadata: Read-only. Nothing else.
 * Where can this GitHub App be installed: **Only on this account**
 
 Create it, note the **App ID**, then **Generate a private key** (a `.pem` file downloads).
@@ -46,7 +46,7 @@ Enable `change_requests` in Settings (or add the cron line in `docs/HOSTINGER.md
 and live pages are checked every 15 minutes. **Check pull requests now** in the Approval center runs it on demand.
 
 Safety: the token the job uses is limited to `top-tier` with contents + pull requests; the code refuses to write to
-`main`, never merges, and edits one file. Every step is in the change request's history and the Activity log.
+`main` and edits only the files it needs. It merges only in fully automatic mode (below). Every step is in the change request's history and the Activity log.
 
 ## Internal links (also approval → pull request)
 
@@ -62,3 +62,17 @@ the same approval steps. The pull request:
 
 After the merge the job checks each source page shows the link, and fails the change if link markup is visible as text.
 The technical audit also flags "Link markup visible as text" on any page.
+
+## Fully automatic mode (Settings → Automation)
+
+Off by default. In **Draft for approval** mode the nightly `auto_optimize` job writes new English + Arabic titles and
+descriptions for up to N pages scoring below the threshold (title or description must be the reason), plus one bundle of
+the best internal links, and leaves them in the Approval center. In **Fully automatic** mode it also approves them, and the
+`change_requests` job merges each pull request once it is at least 10 minutes old, every check run on its latest commit
+has passed, and GitHub reports no conflicts (it merges at that exact commit). A failed check, a conflict, or no checks
+within 2 hours marks the change **failed** and leaves the pull request open for a person.
+
+To use it: add **Checks: Read-only** to the App (App settings → Permissions) and accept the new permission on the
+installation (GitHub emails you, or Settings → Applications → Configure); add the `auto_optimize` cron line from
+`docs/HOSTINGER.md`; keep `change_requests` running every 15 minutes. Only changes the automation wrote are ever
+merged automatically; people's changes still need a person to merge.

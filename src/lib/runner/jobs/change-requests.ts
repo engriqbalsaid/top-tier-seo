@@ -3,11 +3,14 @@ import { BASE_BRANCH, GitHubApiError, GitHubConfigError, websiteRepo, type Websi
 import type { TaskContext, TaskHandler } from "../tasks";
 import { openLinkPullRequest, verifyLinks, type LinkCr } from "./link-changes";
 import { loadSettings } from "./common";
+import { AUTOMATION_USER } from "@/lib/automation/constants";
+import { COMPANY_ID } from "@/lib/constants";
+import type { PullRequest } from "@/lib/github/app";
 
 const VERIFY_WINDOW_MS = 48 * 3_600_000;  // a merged change must be live within 48 hours
 
 interface Cr {
-  id: string; kind: string; status: string; title: string; reason: string; changes: MetaChange[]; last_check: Record<string, unknown> | null;
+  id: string; kind: string; status: string; title: string; reason: string; changes: MetaChange[]; last_check: Record<string, unknown> | null; created_by?: string;
   pr_number: number | null; branch: string | null; merged_at: string | null; approved_by: string | null;
 }
 
@@ -22,13 +25,15 @@ export const changeRequests: TaskHandler = async (ctx) => {
   const errors: { step: string; message: string }[] = [];
   const counts = { opened: 0, merged: 0, closed: 0, verified: 0, failed: 0, waiting: 0 };
   const { data, error } = await ctx.db.from("change_requests")
-    .select("id, kind, status, title, reason, changes, pr_number, branch, merged_at, approved_by, last_check")
+    .select("id, kind, status, title, reason, changes, pr_number, branch, merged_at, approved_by, last_check, created_by")
     .in("status", ["approved", "pr_opened", "merged"]).order("updated_at", { ascending: true }).limit(50);
   if (error) throw new Error(`Could not list change requests: ${error.message}`);
   const rows = (data ?? []) as Cr[];
   if (!rows.length) return { status: "succeeded", counts, summary: "No approved or open change requests" };
 
   const settings = await loadSettings(ctx.db);
+  const { data: auto } = await ctx.db.from("seo_settings").select("automation_mode").eq("company_id", COMPANY_ID).maybeSingle();
+  const autoMerge = auto?.automation_mode === "auto";
   const siteHost = new URL(settings.site_url).hostname;
   let repo: WebsiteRepo | null = null;
   const getRepo = async () => (repo ??= await websiteRepo(ctx.env, ctx.fetch, ctx.signal));
@@ -54,6 +59,7 @@ export const changeRequests: TaskHandler = async (ctx) => {
         const pr = await (await getRepo()).getPull(cr.pr_number);
         if (pr.merged) { counts.merged++; await update(cr, { status: "merged", merged_at: pr.merged_at ?? new Date().toISOString(), status_note: `Pull request #${pr.number} merged` }, "change_request.merged"); }
         else if (pr.state === "closed") { counts.closed++; await update(cr, { status: "closed", status_note: `Pull request #${pr.number} was closed without merging` }, "change_request.closed"); }
+        else if (autoMerge && cr.created_by === AUTOMATION_USER && !ctx.dryRun) await autoMergeIfChecksPass(ctx, await getRepo(), cr, pr, update, fail, counts);
         else counts.waiting++;
       } else if (cr.status === "merged" && cr.kind === "internal_link") {
         await verifyLinks(ctx, cr as unknown as LinkCr, siteHost, update, fail, counts);
@@ -130,4 +136,48 @@ async function verifyLive(ctx: TaskContext, cr: Cr, siteHost: string, update: Up
   await update(cr, { last_check_at: now, last_check: { results } });
   if (ctx.now().getTime() - mergedAt > VERIFY_WINDOW_MS) return fail(cr, "The live pages still do not show the change 48 hours after the merge. Check the deploy on Hostinger.");
   counts.waiting++;
+}
+
+const FAILED = new Set(["failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"]);
+const SETTLE_MS = 10 * 60_000;          // let the website's workflows start (and the Arabic sync push) before judging
+const NO_CHECKS_MS = 2 * 3_600_000;     // no checks at all after 2 hours: something is wrong with the website's CI
+
+/**
+ * Fully automatic mode: merge a pull request the automation opened, but only when GitHub reports no conflicts and
+ * every check on its latest commit (the website's CI: Arabic check, lint, build) finished successfully. A failed check
+ * stops the change and leaves the pull request open for a person.
+ */
+async function autoMergeIfChecksPass(ctx: TaskContext, repo: WebsiteRepo, cr: Cr, pr: PullRequest, update: Update, fail: Fail, counts: Record<string, number>) {
+  const age = pr.created_at ? ctx.now().getTime() - new Date(pr.created_at).getTime() : 0;
+  const sha = pr.head.sha;
+  if (!sha || age < SETTLE_MS) { counts.waiting++; return; }
+  let runs;
+  try {
+    runs = await repo.checkRuns(sha);
+  } catch (e) {
+    if (e instanceof GitHubApiError && (e.status === 403 || e.status === 404)) {
+      throw new Error('Cannot read the pull request checks: give the GitHub App "Checks: Read-only" permission (App settings → Permissions & events), then accept the new permission on the installation.');
+    }
+    throw e;
+  }
+  const failed = runs.filter((r) => r.conclusion && FAILED.has(r.conclusion));
+  if (failed.length) {
+    return fail(cr, `The website's checks failed on pull request #${pr.number} (${failed.map((r) => r.name).join(", ")}), so it was not merged. Review it on GitHub.`);
+  }
+  if (!runs.length) {
+    if (age > NO_CHECKS_MS) return fail(cr, `No checks ran on pull request #${pr.number} within 2 hours, so it was not merged. Check the website's GitHub Actions.`);
+    counts.waiting++; return;
+  }
+  if (runs.some((r) => r.status !== "completed") || pr.mergeable == null) { counts.waiting++; return; }
+  if (pr.mergeable === false) return fail(cr, `Pull request #${pr.number} has conflicts with main, so it was not merged.`);
+  try {
+    await repo.mergePull(pr.number, sha, `${pr.number}: ${cr.title}`.slice(0, 120));
+  } catch (e) {
+    // 405 not mergeable yet / 409 the branch moved since the checks: try again next run
+    if (e instanceof GitHubApiError && (e.status === 405 || e.status === 409)) { counts.waiting++; return; }
+    throw e;
+  }
+  counts.merged++;
+  await update(cr, { status: "merged", merged_at: new Date().toISOString(),
+    status_note: `Merged automatically after ${runs.length} check(s) passed (${runs.map((r) => r.name).join(", ")})` }, "change_request.auto_merged");
 }
