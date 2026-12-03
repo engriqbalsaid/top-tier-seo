@@ -19786,10 +19786,10 @@ var require_base64 = __commonJS({
     );
     exports2.Coder = Coder;
     var stdCoder = new Coder();
-    function encode4(data2) {
+    function encode5(data2) {
       return stdCoder.encode(data2);
     }
-    exports2.encode = encode4;
+    exports2.encode = encode5;
     function decode4(s) {
       return stdCoder.decode(s);
     }
@@ -23113,9 +23113,9 @@ var init_file_store = __esm({
           }
         }
         resolveUnderRoot(relPath) {
-          const norm = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
-          const parts = norm.split("/").filter((p) => p !== "" && p !== ".");
-          if (path2.posix.isAbsolute(norm) || parts.includes("..")) {
+          const norm2 = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+          const parts = norm2.split("/").filter((p) => p !== "" && p !== ".");
+          if (path2.posix.isAbsolute(norm2) || parts.includes("..")) {
             throw new FileStoreError(FileStoreError.ESCAPES_ROOT, relPath);
           }
           return parts.length === 0 ? this.rootPath : path2.join(this.rootPath, ...parts);
@@ -51199,7 +51199,7 @@ var require_lib = __commonJS({
     iconv2.encodings = null;
     iconv2.defaultCharUnicode = "\uFFFD";
     iconv2.defaultCharSingleByte = "?";
-    iconv2.encode = function encode4(str, encoding, options) {
+    iconv2.encode = function encode5(str, encoding, options) {
       str = "" + (str || "");
       var encoder = iconv2.getEncoder(encoding, options);
       var res = encoder.write(str);
@@ -93475,7 +93475,7 @@ function formatAttributes(attributes2, opts) {
   var _a8;
   if (!attributes2)
     return;
-  const encode4 = ((_a8 = opts.encodeEntities) !== null && _a8 !== void 0 ? _a8 : opts.decodeEntities) === false ? replaceQuotes : opts.xmlMode || opts.encodeEntities !== "utf8" ? encodeXML : escapeAttribute;
+  const encode5 = ((_a8 = opts.encodeEntities) !== null && _a8 !== void 0 ? _a8 : opts.decodeEntities) === false ? replaceQuotes : opts.xmlMode || opts.encodeEntities !== "utf8" ? encodeXML : escapeAttribute;
   return Object.keys(attributes2).map((key) => {
     var _a9, _b;
     const value = (_a9 = attributes2[key]) !== null && _a9 !== void 0 ? _a9 : "";
@@ -93485,7 +93485,7 @@ function formatAttributes(attributes2, opts) {
     if (!opts.emptyAttrs && !opts.xmlMode && value === "") {
       return key;
     }
-    return `${key}="${encode4(value)}"`;
+    return `${key}="${encode5(value)}"`;
   }).join(" ");
 }
 var singleTag = /* @__PURE__ */ new Set([
@@ -106918,15 +106918,26 @@ async function websiteRepo(env, fetchImpl = fetch, signal) {
       if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
       await call("POST", "/git/refs", { ref: `refs/heads/${branch}`, sha: fromSha });
     },
-    /** File text and blob sha on a branch, or null if the file does not exist. */
+    /** File text and blob sha on a branch, or null if the file does not exist. Files over 1 MB are read raw. */
     async readFile(path5, ref) {
       try {
         const f = await call("GET", `/contents/${path5}?ref=${encodeURIComponent(ref)}`);
-        return { text: Buffer.from(f.content, "base64").toString("utf8"), sha: f.sha };
+        if (f.encoding === "base64") return { text: Buffer.from(f.content, "base64").toString("utf8"), sha: f.sha };
+        const res = await fetchImpl(`${API2}${repo}/contents/${path5}?ref=${encodeURIComponent(ref)}`, {
+          headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github.raw", "x-github-api-version": "2022-11-28", "user-agent": "TopTierSEO-Dashboard" },
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6e4)]) : AbortSignal.timeout(6e4)
+        });
+        if (!res.ok) throw new GitHubApiError(res.status, `GitHub ${res.status} GET /contents/${path5} (raw)`);
+        return { text: await res.text(), sha: f.sha };
       } catch (e) {
         if (e instanceof GitHubApiError && e.status === 404) return null;
         throw e;
       }
+    },
+    /** Paths of the files directly inside the given folders (not sub-folders) on a branch. */
+    async listFiles(ref, folders) {
+      const tree = await call("GET", `/git/trees/${encodeURIComponent(ref)}?recursive=1`);
+      return tree.tree.filter((t) => t.type === "blob" && folders.some((f) => t.path.startsWith(`${f}/`) && !t.path.slice(f.length + 1).includes("/"))).map((t) => t.path);
     },
     async writeFile(path5, branch, text3, message, sha) {
       if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
@@ -106941,12 +106952,593 @@ async function websiteRepo(env, fetchImpl = fetch, signal) {
   };
 }
 
-// src/lib/runner/jobs/change-requests.ts
+// src/lib/changes/links.ts
+var AR_FILE = "src/i18n/ar.json";
+function hashText(text3) {
+  let h1 = 3735928559;
+  let h2 = 1103547991;
+  for (let i = 0; i < text3.length; i++) {
+    const ch = text3.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ h1 >>> 16, 2246822507) ^ Math.imul(h2 ^ h2 >>> 13, 3266489909);
+  h2 = Math.imul(h2 ^ h2 >>> 16, 2246822507) ^ Math.imul(h1 ^ h1 >>> 13, 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+var LINK = /\[\[(.+?)\|(.+?)\]\]/g;
+var stripMarkup = (s) => s.replace(LINK, (_m, label) => label);
+var norm = (s) => s.replace(/\s+/g, " ").trim();
+var fold = (s) => s.toLowerCase().replace(/[ىأإآ]/g, (c) => c === "\u0649" ? "\u064A" : "\u0627");
+function markupRanges(raw) {
+  const out = [];
+  for (const m of raw.matchAll(LINK)) out.push([m.index, m.index + m[0].length]);
+  return out;
+}
+function anchorPosition(raw, anchor2) {
+  const ranges = markupRanges(raw);
+  const hay = fold(raw), needle = fold(anchor2);
+  for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + 1)) {
+    if (!ranges.some(([a, b]) => i >= a && i < b)) {
+      const before2 = raw[i - 1], after2 = raw[i + anchor2.length];
+      if ((!before2 || !/[\p{L}\p{N}]/u.test(before2)) && (!after2 || !/[\p{L}\p{N}]/u.test(after2))) return i;
+    }
+  }
+  return -1;
+}
+function contextScore(visible, anchor2, context2) {
+  const ctx = fold(norm(context2.replace(/^…|…$/g, ""))), text3 = fold(norm(visible)), a = fold(norm(anchor2));
+  const ci = ctx.indexOf(a), ti = text3.indexOf(a);
+  if (ci < 0 || ti < 0) return -1;
+  let left = 0;
+  while (left < ci && left < ti && ctx[ci - 1 - left] === text3[ti - 1 - left]) left++;
+  let right = 0;
+  const ce = ci + a.length, te = ti + a.length;
+  while (ce + right < ctx.length && te + right < text3.length && ctx[ce + right] === text3[te + right]) right++;
+  return left + right;
+}
+function contextsAround(text3, phrase, radius = 90, max = 12) {
+  const out = [];
+  const hay = fold(text3), needle = fold(phrase);
+  for (let i = hay.indexOf(needle); i >= 0 && out.length < max; i = hay.indexOf(needle, i + 1)) {
+    const before2 = text3[i - 1], after2 = text3[i + phrase.length];
+    if (before2 && /[\p{L}\p{N}]/u.test(before2) || after2 && /[\p{L}\p{N}]/u.test(after2)) continue;
+    const start = Math.max(0, i - radius), end2 = Math.min(text3.length, i + phrase.length + radius);
+    out.push(`${start > 0 ? "\u2026" : ""}${text3.slice(start, end2).trim()}${end2 < text3.length ? "\u2026" : ""}`);
+  }
+  return out;
+}
+var MIN_CONTEXT_MATCH = 25;
+function fieldOf(src, start) {
+  let depth = 0;
+  for (let i = start - 2; i >= 0; i--) {
+    const ch = src[i];
+    if (ch === '"') {
+      i--;
+      while (i >= 0 && !(src[i] === '"' && src[i - 1] !== "\\")) i--;
+      continue;
+    }
+    if (ch === "]" || ch === "}" || ch === ")") depth++;
+    else if (ch === "[") {
+      if (depth > 0) depth--;
+    } else if (ch === "{" || ch === "(") {
+      if (depth === 0) return null;
+      depth--;
+    } else if (ch === ":" && depth === 0) {
+      const m = src.slice(0, i).match(/([A-Za-z_$][\w$]*)\s*$/);
+      return m ? m[1] : null;
+    }
+  }
+  return null;
+}
+var MIN_LINKS_FOR_RICH_FIELD = 2;
+var fileGroup = (path5) => path5.startsWith("src/lib/sub-services/") ? "src/lib/sub-services/*" : path5;
+function richFields(files) {
+  const n = /* @__PURE__ */ new Map();
+  for (const [path5, src] of Object.entries(files)) {
+    for (const l of stringLiterals(src)) {
+      if (!l.raw.includes("[[")) continue;
+      const f = fieldOf(src, l.start);
+      if (f) {
+        const key = `${fileGroup(path5)}#${f}`;
+        n.set(key, (n.get(key) ?? 0) + 1);
+      }
+    }
+  }
+  return new Set([...n].filter(([, c]) => c >= MIN_LINKS_FOR_RICH_FIELD).map(([k]) => k));
+}
+var isRich = (rich, file2, field) => !!field && rich.has(`${fileGroup(file2)}#${field}`);
+function stringLiterals(source) {
+  const out = [];
+  const re2 = /"((?:[^"\\\n]|\\.)*)"/g;
+  for (const m of source.matchAll(re2)) {
+    if (!/[\p{L}]{3}/u.test(m[1])) continue;
+    let value;
+    try {
+      value = JSON.parse(`"${m[1]}"`);
+    } catch {
+      continue;
+    }
+    out.push({ start: m.index + 1, end: m.index + 1 + m[1].length, raw: m[1], value });
+  }
+  return out;
+}
+function findEnglishLiteral(files, anchor2, context2, rich) {
+  const hits = [];
+  for (const [file2, src] of Object.entries(files)) {
+    for (const l of stringLiterals(src)) {
+      if (anchorPosition(l.raw, anchor2) < 0) continue;
+      const score = contextScore(stripMarkup(l.value), anchor2, context2);
+      if (score >= MIN_CONTEXT_MATCH) hits.push({ file: file2, ...l, score, field: fieldOf(src, l.start) });
+    }
+  }
+  if (!hits.length) return { problem: "the paragraph was not found in the website's data files (it may be in a page template)" };
+  hits.sort((a, b) => b.score - a.score);
+  const best = hits.filter((h) => h.score === hits[0].score);
+  if (new Set(best.map((h) => h.value)).size > 1) return { problem: "the anchor appears in several similar paragraphs" };
+  if (rich && !best.every((h) => isRich(rich, h.file, h.field))) {
+    return { problem: `that text ("${best[0].field ?? "?"}") is shown on the page without link support` };
+  }
+  return { hit: best[0] };
+}
+function linkInRaw(raw, anchor2, href) {
+  const i = anchorPosition(raw, anchor2);
+  if (i < 0) return null;
+  const label = raw.slice(i, i + anchor2.length);
+  if (/[[\]|]/.test(label) || /[[\]|]/.test(href)) return null;
+  return `${raw.slice(0, i)}[[${label}|${href}]]${raw.slice(i + anchor2.length)}`;
+}
+var LINE = /^ "([^"]+)": ("(?:[^"\\]|\\.)*")(,?)$/;
+function arEntries(text3) {
+  const map3 = /* @__PURE__ */ new Map();
+  text3.split("\n").forEach((l, line) => {
+    const m = l.match(LINE);
+    if (m) map3.set(m[1], { line, value: JSON.parse(m[2]) });
+  });
+  return map3;
+}
+var encode2 = (v) => JSON.stringify(v);
+function editArJson(text3, set2, remove3 = []) {
+  const lines = text3.split("\n");
+  const entries = [];
+  let first2 = -1, last2 = -1;
+  lines.forEach((l, i) => {
+    const m = l.match(LINE);
+    if (m) {
+      if (first2 < 0) first2 = i;
+      last2 = i;
+      entries.push({ key: m[1], value: m[2] });
+    }
+  });
+  if (first2 < 0) throw new Error(`${AR_FILE} has an unexpected format`);
+  const byKey = new Map(entries.map((e) => [e.key, e.value]));
+  for (const k of remove3) byKey.delete(k);
+  for (const [k, v] of Object.entries(set2)) byKey.set(k, encode2(v));
+  const keys = [...byKey.keys()].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+  const body = keys.map((k, i) => ` "${k}": ${byKey.get(k)}${i < keys.length - 1 ? "," : ""}`);
+  return [...lines.slice(0, first2), ...body, ...lines.slice(last2 + 1)].join("\n");
+}
+function findArabicEntry(ar, anchor2, context2) {
+  const hits = [];
+  for (const [key, { value }] of ar) {
+    if (anchorPosition(value, anchor2) < 0) continue;
+    const score = contextScore(stripMarkup(value), anchor2, context2);
+    if (score >= MIN_CONTEXT_MATCH) hits.push({ key, value, score });
+  }
+  if (!hits.length) return { problem: "the Arabic paragraph was not found in the translations" };
+  hits.sort((a, b) => b.score - a.score);
+  const best = hits.filter((h) => h.score === hits[0].score);
+  if (new Set(best.map((h) => h.value)).size > 1) return { problem: "the anchor appears in several similar Arabic paragraphs" };
+  return best[0];
+}
+function linkProblems(changes) {
+  const out = [];
+  if (!changes.length || changes.length > 10) out.push("A change needs 1 to 10 links.");
+  for (const c of changes) {
+    if (c.source_page_id === c.target_page_id) out.push(`${c.source_path}: a page cannot link to itself.`);
+    if (!c.link_href.startsWith("/") || /[[\]|\s]/.test(c.link_href)) out.push(`${c.source_path}: the target address is not valid.`);
+    if (c.anchor.trim().split(/\s+/).length < 2) out.push(`"${c.anchor}": anchors need at least two words.`);
+    if (!c.context?.trim()) out.push(`"${c.anchor}": no page text was saved for this suggestion; run the technical audit again.`);
+  }
+  return out;
+}
+var mdCell2 = (s) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
+function linkPullRequestText(cr, applied, skipped, appUrl) {
+  const title = `SEO: ${applied.length} internal link${applied.length === 1 ? "" : "s"}`;
+  const body = [
+    `Approved change request **${mdCell2(cr.title)}** from the Top Tier SEO dashboard. Adds internal links with the website's \`[[anchor|/path]]\` markup; **no wording changes**.`,
+    "",
+    cr.reason ? `> ${cr.reason.replace(/\n/g, "\n> ")}
+` : "",
+    "| On page | Anchor | Links to |",
+    "|---|---|---|",
+    ...applied.map((c) => `| ${c.locale.toUpperCase()} ${mdCell2(c.source_path)} | ${mdCell2(c.anchor)} | ${mdCell2(c.target_path)} |`),
+    "",
+    "For English pages the paragraph's Arabic translation is carried over to its new key, so the Arabic page keeps its text.",
+    ...skipped.length ? [
+      "",
+      "**Not added automatically** (please add by hand or dismiss in the dashboard):",
+      ...skipped.map((s) => `- ${s.change.locale.toUpperCase()} ${mdCell2(s.change.source_path)}: "${mdCell2(s.change.anchor)}" \u2192 ${mdCell2(s.change.target_path)} (${s.problem})`)
+    ] : [],
+    appUrl ? `
+Change request: ${appUrl.replace(/\/$/, "")}/approvals?cr=${cr.id}` : ""
+  ].filter((l) => l !== "").join("\n");
+  return { title, body, branch: `seo/cr-${cr.id.slice(0, 8)}`, commitMessage: `${title}
+
+Change request ${cr.id}` };
+}
+var decodePath = (p) => {
+  try {
+    return decodeURI(p).replace(/\/$/, "") || "/";
+  } catch {
+    return p;
+  }
+};
+function visibleMarkup(html3) {
+  const $2 = load(html3);
+  $2("script, style, noscript, template").remove();
+  return [...norm($2("body").text()).matchAll(/\[\[[^\]]{1,120}\|[^\]]{1,200}\]\]/g)].map((m) => m[0]);
+}
+function checkLiveLink(html3, c) {
+  const $2 = load(html3);
+  const target = decodePath(c.target_path), anchor2 = fold(norm(c.anchor));
+  const found = [];
+  $2("a[href]").each((_, el) => {
+    const href = $2(el).attr("href") ?? "";
+    let path5;
+    try {
+      path5 = decodePath(new URL(href, c.source_url).pathname);
+    } catch {
+      return;
+    }
+    if (path5 === target) found.push(norm($2(el).text()));
+  });
+  return { ok: found.some((t) => fold(t).includes(anchor2)), found };
+}
+
+// src/lib/audit/analyze.ts
+import { createHash } from "node:crypto";
+var sameUrl = (a, b) => a.replace(/\/$/, "") === b.replace(/\/$/, "");
+function schemaTypes(raw) {
+  const types = /* @__PURE__ */ new Set();
+  let invalid = 0;
+  const walk3 = (v) => {
+    if (Array.isArray(v)) return v.forEach(walk3);
+    if (v && typeof v === "object") {
+      const o = v;
+      const t = o["@type"];
+      if (typeof t === "string") types.add(t);
+      if (Array.isArray(t)) t.forEach((x) => typeof x === "string" && types.add(x));
+      if (o["@graph"]) walk3(o["@graph"]);
+    }
+  };
+  for (const r of raw) {
+    try {
+      walk3(JSON.parse(r));
+    } catch {
+      invalid++;
+    }
+  }
+  return { types: [...types].sort(), invalid };
+}
+function analyzePage(html3, page, fetch3, siteOrigin) {
+  const $2 = load(html3);
+  const issues = [];
+  const add2 = (code, severity, details) => issues.push({ code, severity, details });
+  const title = $2("head > title").first().text().trim() || null;
+  const meta3 = $2('meta[name="description"]').attr("content")?.trim() || null;
+  const robotsMeta = ($2('meta[name="robots"]').attr("content") ?? "").toLowerCase();
+  const robots = [robotsMeta, (fetch3.xRobotsTag ?? "").toLowerCase()].filter(Boolean).join(", ") || null;
+  const canonicalRaw = $2('link[rel="canonical"]').attr("href");
+  const canonical = canonicalRaw ? toPageRef(new URL(canonicalRaw, fetch3.finalUrl).href, siteOrigin)?.url ?? new URL(canonicalRaw, fetch3.finalUrl).href : null;
+  const hreflang = {};
+  $2('link[rel="alternate"][hreflang]').each((_, el) => {
+    const h = $2(el).attr("hreflang"), href = $2(el).attr("href");
+    if (h && href) {
+      try {
+        hreflang[h] = toPageRef(new URL(href, fetch3.finalUrl).href, siteOrigin)?.url ?? href;
+      } catch {
+      }
+    }
+  });
+  const htmlLang = ($2("html").attr("lang") ?? "").toLowerCase() || null;
+  const htmlDir = ($2("html").attr("dir") ?? "").toLowerCase() || null;
+  const schema = schemaTypes($2('script[type="application/ld+json"]').map((_, el) => $2(el).text()).get());
+  const images = $2("body img");
+  const imagesMissingAlt = images.filter((_, el) => $2(el).attr("alt") === void 0).length;
+  const h1 = $2("h1").map((_, el) => $2(el).text().replace(/\s+/g, " ").trim()).get().filter(Boolean);
+  const headings = $2("h2, h3").map((_, el) => ({ level: Number(el.tagName.slice(1)), text: $2(el).text().replace(/\s+/g, " ").trim() })).get().filter((h) => h.text).slice(0, 80);
+  const links = /* @__PURE__ */ new Map();
+  $2("a[href]").each((_, el) => {
+    const href = $2(el).attr("href") ?? "";
+    if (!href || href.startsWith("#") || /^(mailto|tel|javascript|whatsapp):/i.test(href)) return;
+    let abs;
+    try {
+      abs = new URL(href, fetch3.finalUrl).href;
+    } catch {
+      return;
+    }
+    const ref = toPageRef(abs.split("#")[0], siteOrigin);
+    if (!ref || links.has(ref.url)) return;
+    links.set(ref.url, {
+      target_url: ref.url,
+      anchor_text: ($2(el).text() || $2(el).attr("aria-label") || $2(el).find("img").attr("alt") || "").replace(/\s+/g, " ").trim().slice(0, 300),
+      nofollow: /\bnofollow\b/i.test($2(el).attr("rel") ?? "")
+    });
+  });
+  const main2 = $2("main").length ? $2("main").first().clone() : $2("body").clone();
+  main2.find("script, style, noscript, svg, template, iframe, header, nav, footer").remove();
+  const text3 = load(`<div>${(main2.html() ?? "").replace(/></g, "> <")}</div>`).text().replace(/\s+/g, " ").trim();
+  const rawMarkup = text3.match(/\[\[[^\]]{1,120}\|[^\]]{1,200}\]\]/g);
+  if (rawMarkup) add2("raw_link_markup", "warning", { count: rawMarkup.length, sample: rawMarkup[0].slice(0, 160) });
+  const wordCount = text3 ? text3.split(" ").filter((w) => /[\p{L}\p{N}]/u.test(w)).length : 0;
+  if (fetch3.redirectChain.length > 0) add2("redirected", "warning", { from: page.url, to: fetch3.finalUrl });
+  if (fetch3.redirectChain.length > 1) add2("redirect_chain", "warning", { hops: fetch3.redirectChain.length, chain: [...fetch3.redirectChain, fetch3.finalUrl] });
+  const indexable = !/\bnoindex\b/.test(robots ?? "");
+  if (!indexable) add2("noindex", "critical", { robots });
+  if (!canonical) add2("canonical_missing", "warning");
+  else if (!sameUrl(canonical, toPageRef(fetch3.finalUrl, siteOrigin)?.url ?? fetch3.finalUrl)) add2("canonical_other", "warning", { canonical });
+  if (!title) add2("title_missing", "critical");
+  else if (title.length > 65) add2("title_too_long", "info", { length: title.length });
+  else if (title.length < 20) add2("title_too_short", "info", { length: title.length });
+  if (!meta3) add2("meta_missing", "warning");
+  else if (meta3.length > 165) add2("meta_too_long", "info", { length: meta3.length });
+  else if (meta3.length < 70) add2("meta_too_short", "info", { length: meta3.length });
+  if (h1.length === 0) add2("h1_missing", "warning");
+  else if (h1.length > 1) add2("h1_multiple", "info", { count: h1.length });
+  const other = page.locale === "en" ? "ar" : "en";
+  if (!Object.keys(hreflang).some((k) => k.toLowerCase().startsWith(other))) add2("hreflang_missing", "warning");
+  else if (!hreflang["x-default"]) add2("hreflang_xdefault_missing", "info");
+  if (page.locale === "ar" ? !(htmlLang?.startsWith("ar") && htmlDir === "rtl") : !htmlLang?.startsWith("en")) {
+    add2("lang_mismatch", "warning", { lang: htmlLang, dir: htmlDir });
+  }
+  if (wordCount < 250 && page.page_type !== "home") add2("thin_content", "info", { words: wordCount });
+  if (imagesMissingAlt > 0) add2("images_missing_alt", "info", { count: imagesMissingAlt, of: images.length });
+  if (schema.invalid > 0) add2("schema_invalid", "warning", { blocks: schema.invalid });
+  else if (schema.types.length === 0) add2("schema_missing", "info");
+  if (fetch3.responseMs > 1500) add2("slow_response", "info", { ms: fetch3.responseMs });
+  if (fetch3.bytes > 6e5) add2("large_html", "info", { kb: Math.round(fetch3.bytes / 1024) });
+  return {
+    audit: {
+      http_status: fetch3.status,
+      final_url: fetch3.finalUrl,
+      redirect_chain: fetch3.redirectChain,
+      response_ms: fetch3.responseMs,
+      html_bytes: fetch3.bytes,
+      indexable,
+      robots,
+      canonical_url: canonical,
+      title,
+      meta_description: meta3,
+      h1,
+      word_count: wordCount,
+      html_lang: htmlLang,
+      html_dir: htmlDir,
+      hreflang,
+      schema_types: schema.types,
+      images_total: images.length,
+      images_missing_alt: imagesMissingAlt,
+      internal_links_out: links.size,
+      content_hash: createHash("sha1").update(text3).digest("hex")
+    },
+    links: [...links.values()],
+    content: { text: text3.slice(0, 3e4), headings },
+    issues
+  };
+}
+
+// src/lib/runner/jobs/link-changes.ts
+var DATA_FOLDERS = ["src/lib", "src/lib/sub-services"];
+function planLinkEdits(changes, files, arText, alternatives = /* @__PURE__ */ new Map()) {
+  const ar = arEntries(arText);
+  const arSet = {};
+  const arValue = (key) => arSet[key] ?? ar.get(key)?.value;
+  const literals = /* @__PURE__ */ new Map();
+  const applied = [], skipped = [];
+  const rich = richFields(files);
+  const usesByKey = /* @__PURE__ */ new Map();
+  for (const [file2, src] of Object.entries(files)) {
+    for (const l of stringLiterals(src)) {
+      const k = hashText(l.value);
+      usesByKey.set(k, [...usesByKey.get(k) ?? [], { file: file2, field: fieldOf(src, l.start) }]);
+    }
+  }
+  for (const c of changes) {
+    if (c.locale === "en") {
+      let found = { problem: "the paragraph was not found" };
+      for (const ctx of [c.context, ...alternatives.get(c.suggestion_id) ?? []]) {
+        const attempt = findEnglishLiteral(files, c.anchor, ctx, rich);
+        if (!("problem" in attempt)) {
+          found = attempt;
+          break;
+        }
+        if (ctx === c.context) found = attempt;
+      }
+      if ("problem" in found) {
+        skipped.push({ change: c, problem: found.problem });
+        continue;
+      }
+      const id = `${found.hit.file}:${found.hit.start}`;
+      const cur = literals.get(id) ?? { file: found.hit.file, start: found.hit.start, end: found.hit.end, raw: found.hit.raw, value: found.hit.value };
+      const raw = linkInRaw(cur.raw, c.anchor, c.link_href);
+      if (!raw) {
+        skipped.push({ change: c, problem: "the anchor is already linked in that paragraph" });
+        continue;
+      }
+      const value = JSON.parse(`"${raw}"`);
+      const translation = arValue(hashText(cur.value));
+      if (translation !== void 0) arSet[hashText(value)] = translation;
+      literals.set(id, { ...cur, raw, value });
+      applied.push(c);
+    } else {
+      const merged = new Map(ar);
+      for (const [k, v] of Object.entries(arSet)) merged.set(k, { line: -1, value: v });
+      let found = null, problem = "the Arabic paragraph was not found in the translations";
+      for (const ctx of [c.context, ...alternatives.get(c.suggestion_id) ?? []]) {
+        const attempt = findArabicEntry(merged, c.anchor, ctx);
+        const uses = "problem" in attempt ? [] : usesByKey.get(attempt.key) ?? [];
+        const plain = uses.find((u) => !isRich(rich, u.file, u.field));
+        if (!("problem" in attempt) && uses.length && !plain) {
+          found = attempt;
+          break;
+        }
+        if (ctx === c.context) {
+          problem = "problem" in attempt ? attempt.problem : plain ? `that text ("${plain.field ?? "?"}") is shown on the page without link support` : "the Arabic text's English source was not found in the data files";
+        }
+      }
+      if (!found) {
+        skipped.push({ change: c, problem });
+        continue;
+      }
+      const value = linkInRaw(found.value, c.anchor, c.link_href);
+      if (!value) {
+        skipped.push({ change: c, problem: "the anchor is already linked in that paragraph" });
+        continue;
+      }
+      arSet[found.key] = value;
+      applied.push(c);
+    }
+  }
+  const fileEdits = {};
+  const byFile = /* @__PURE__ */ new Map();
+  for (const l of literals.values()) byFile.set(l.file, [...byFile.get(l.file) ?? [], l]);
+  for (const [file2, edits] of byFile) {
+    let text3 = files[file2];
+    for (const e of [...edits].sort((a, b) => b.start - a.start)) text3 = text3.slice(0, e.start) + e.raw + text3.slice(e.end);
+    fileEdits[file2] = text3;
+  }
+  const arNew = Object.keys(arSet).length ? editArJson(arText, arSet) : null;
+  return { applied, skipped, fileEdits, arNew };
+}
+async function liveAlternatives(ctx, changes) {
+  const settings = await loadSettings(ctx.db);
+  const host = new URL(settings.site_url).hostname, origin = new URL(settings.site_url).origin;
+  const texts = /* @__PURE__ */ new Map();
+  const out = /* @__PURE__ */ new Map();
+  for (const c of changes) {
+    if (!texts.has(c.source_url)) {
+      let text4 = null;
+      try {
+        const u = new URL(c.source_url);
+        if (u.hostname === host && u.protocol === "https:") {
+          const res = await ctx.fetch(u, { headers: { "user-agent": "TopTierSEO-Dashboard/1.0" }, redirect: "manual", signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(3e4)]) });
+          if (res.status === 200) {
+            const html3 = await res.text();
+            text4 = analyzePage(
+              html3,
+              { url: c.source_url, locale: c.locale, page_type: "service" },
+              { status: 200, finalUrl: c.source_url, redirectChain: [], responseMs: 0, bytes: html3.length, xRobotsTag: null, offsiteRedirect: null },
+              origin
+            ).content.text;
+          }
+        }
+      } catch {
+      }
+      texts.set(c.source_url, text4);
+    }
+    const text3 = texts.get(c.source_url);
+    if (text3) out.set(c.suggestion_id, contextsAround(text3, c.anchor));
+  }
+  return out;
+}
+async function openLinkPullRequest(ctx, cr, getRepo, update2, fail, counts) {
+  const problems = linkProblems(cr.changes);
+  if (problems.length) return fail(cr, problems.join(" "));
+  if (ctx.dryRun) {
+    counts.opened++;
+    return;
+  }
+  const repo = await getRepo();
+  const mainSha = await repo.branchSha(BASE_BRANCH);
+  if (!mainSha) throw new Error("The website repository has no main branch");
+  const files = {};
+  const paths = (await repo.listFiles(BASE_BRANCH, DATA_FOLDERS)).filter((p) => p.endsWith(".ts"));
+  for (const p of paths) files[p] = (await repo.readFile(p, BASE_BRANCH))?.text ?? "";
+  const ar = await repo.readFile(AR_FILE, BASE_BRANCH);
+  if (!ar) return fail(cr, `The website has no ${AR_FILE}.`);
+  const plan = planLinkEdits(cr.changes, files, ar.text, await liveAlternatives(ctx, cr.changes));
+  if (!plan.applied.length) {
+    return fail(cr, `None of the links could be placed: ${plan.skipped.map((s) => `"${s.change.anchor}" on ${s.change.source_path}: ${s.problem}`).join("; ")}`);
+  }
+  const text3 = linkPullRequestText(cr, plan.applied, plan.skipped, ctx.env.APP_URL);
+  if (!await repo.branchSha(text3.branch)) await repo.createBranch(text3.branch, mainSha);
+  const writes = [...Object.entries(plan.fileEdits), ...plan.arNew ? [[AR_FILE, plan.arNew]] : []];
+  for (const [path5, content] of writes) {
+    const onBranch = await repo.readFile(path5, text3.branch);
+    if (onBranch?.text !== content) await repo.writeFile(path5, text3.branch, content, text3.commitMessage, onBranch?.sha ?? null);
+  }
+  const pr = await repo.openPull(text3.branch, text3.title, text3.body);
+  counts.opened++;
+  await update2(cr, {
+    status: "pr_opened",
+    pr_number: pr.number,
+    pr_url: pr.html_url,
+    branch: text3.branch,
+    error: null,
+    last_check: { applied: plan.applied.map((c) => c.suggestion_id), skipped: plan.skipped.map((s) => ({ suggestion_id: s.change.suggestion_id, problem: s.problem })) },
+    status_note: `Pull request #${pr.number} opened with ${plan.applied.length} link(s)${plan.skipped.length ? `; ${plan.skipped.length} need adding by hand` : ""}`
+  }, "change_request.pr_opened");
+}
 var VERIFY_WINDOW_MS = 48 * 36e5;
+async function verifyLinks(ctx, cr, siteHost, update2, fail, counts) {
+  const appliedIds = new Set(cr.last_check?.applied ?? cr.changes.map((c) => c.suggestion_id));
+  const toCheck = cr.changes.filter((c) => appliedIds.has(c.suggestion_id));
+  const pages = /* @__PURE__ */ new Map();
+  const results = [];
+  let allOk = true;
+  for (const c of toCheck) {
+    const u = new URL(c.source_url);
+    if (u.hostname !== siteHost || u.protocol !== "https:") {
+      allOk = false;
+      results.push({ url: c.source_url, error: "not on the website's host" });
+      continue;
+    }
+    if (!pages.has(c.source_url)) {
+      u.searchParams.set("seo_verify", String(Date.now()));
+      try {
+        const res = await ctx.fetch(u, {
+          headers: { "user-agent": "TopTierSEO-Dashboard/1.0", "cache-control": "no-cache" },
+          redirect: "manual",
+          signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(3e4)])
+        });
+        pages.set(c.source_url, res.status === 200 ? await res.text() : null);
+      } catch {
+        pages.set(c.source_url, null);
+      }
+    }
+    const html3 = pages.get(c.source_url);
+    if (!html3) {
+      allOk = false;
+      results.push({ url: c.source_url, anchor: c.anchor, error: "page could not be loaded" });
+      continue;
+    }
+    const live = checkLiveLink(html3, c);
+    const raw = visibleMarkup(html3);
+    if (raw.length) {
+      return fail(cr, `Link markup is visible as text on ${c.source_path} (${raw[0]}). Revert the pull request or fix the page template.`);
+    }
+    allOk &&= live.ok;
+    results.push({ url: c.source_url, anchor: c.anchor, target: c.target_path, ok: live.ok });
+  }
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const lastCheck = { ...cr.last_check ?? {}, results };
+  if (allOk) {
+    counts.verified++;
+    if (!ctx.dryRun) await ctx.db.from("internal_link_suggestions").update({ status: "done" }).in("id", [...appliedIds]);
+    return update2(cr, { status: "verified", verified_at: now, last_check_at: now, last_check: lastCheck, status_note: `All ${toCheck.length} link(s) are live` }, "change_request.verified");
+  }
+  await update2(cr, { last_check_at: now, last_check: lastCheck });
+  const mergedAt = cr.merged_at ? new Date(cr.merged_at).getTime() : ctx.now().getTime();
+  if (ctx.now().getTime() - mergedAt > VERIFY_WINDOW_MS) return fail(cr, "Some links are still not on the live pages 48 hours after the merge. Check the deploy on Hostinger.");
+  counts.waiting++;
+}
+
+// src/lib/runner/jobs/change-requests.ts
+var VERIFY_WINDOW_MS2 = 48 * 36e5;
 var changeRequests = async (ctx) => {
   const errors2 = [];
   const counts = { opened: 0, merged: 0, closed: 0, verified: 0, failed: 0, waiting: 0 };
-  const { data: data2, error: error62 } = await ctx.db.from("change_requests").select("id, status, title, reason, changes, pr_number, branch, merged_at, approved_by").in("status", ["approved", "pr_opened", "merged"]).order("updated_at", { ascending: true }).limit(50);
+  const { data: data2, error: error62 } = await ctx.db.from("change_requests").select("id, kind, status, title, reason, changes, pr_number, branch, merged_at, approved_by, last_check").in("status", ["approved", "pr_opened", "merged"]).order("updated_at", { ascending: true }).limit(50);
   if (error62) throw new Error(`Could not list change requests: ${error62.message}`);
   const rows = data2 ?? [];
   if (!rows.length) return { status: "succeeded", counts, summary: "No approved or open change requests" };
@@ -106976,7 +107568,8 @@ var changeRequests = async (ctx) => {
   for (const cr of rows) {
     if (ctx.signal.aborted) break;
     try {
-      if (cr.status === "approved") await openPullRequest(ctx, cr, getRepo, update2, fail, counts);
+      if (cr.status === "approved" && cr.kind === "internal_link") await openLinkPullRequest(ctx, cr, getRepo, update2, fail, counts);
+      else if (cr.status === "approved") await openPullRequest(ctx, cr, getRepo, update2, fail, counts);
       else if (cr.status === "pr_opened") {
         if (!cr.pr_number) {
           await fail(cr, "No pull request number recorded");
@@ -106990,6 +107583,8 @@ var changeRequests = async (ctx) => {
           counts.closed++;
           await update2(cr, { status: "closed", status_note: `Pull request #${pr.number} was closed without merging` }, "change_request.closed");
         } else counts.waiting++;
+      } else if (cr.status === "merged" && cr.kind === "internal_link") {
+        await verifyLinks(ctx, cr, siteHost, update2, fail, counts);
       } else if (cr.status === "merged") {
         await verifyLive(ctx, cr, siteHost, update2, fail, counts);
       }
@@ -107080,7 +107675,7 @@ async function verifyLive(ctx, cr, siteHost, update2, fail, counts) {
   }
   const mergedAt = cr.merged_at ? new Date(cr.merged_at).getTime() : ctx.now().getTime();
   await update2(cr, { last_check_at: now, last_check: { results } });
-  if (ctx.now().getTime() - mergedAt > VERIFY_WINDOW_MS) return fail(cr, "The live pages still do not show the change 48 hours after the merge. Check the deploy on Hostinger.");
+  if (ctx.now().getTime() - mergedAt > VERIFY_WINDOW_MS2) return fail(cr, "The live pages still do not show the change 48 hours after the merge. Check the deploy on Hostinger.");
   counts.waiting++;
 }
 
@@ -107733,7 +108328,7 @@ __export(external_exports, {
   e164: () => e1642,
   email: () => email2,
   emoji: () => emoji2,
-  encode: () => encode3,
+  encode: () => encode4,
   encodeAsync: () => encodeAsync2,
   endsWith: () => _endsWith,
   enum: () => _enum2,
@@ -108135,7 +108730,7 @@ __export(core_exports2, {
   decode: () => decode2,
   decodeAsync: () => decodeAsync,
   describe: () => describe2,
-  encode: () => encode2,
+  encode: () => encode3,
   encodeAsync: () => encodeAsync,
   extractDefs: () => extractDefs,
   finalize: () => finalize,
@@ -109474,7 +110069,7 @@ var _encode = (_Err) => {
   };
   return fn;
 };
-var encode2 = /* @__PURE__ */ _encode($ZodRealError);
+var encode3 = /* @__PURE__ */ _encode($ZodRealError);
 var _decode = (_Err) => {
   const parse10 = _parse(_Err);
   const fn = (schema, value, _ctx, _params) => {
@@ -123072,13 +123667,13 @@ function _promise(Class2, innerType) {
 }
 // @__NO_SIDE_EFFECTS__
 function _custom(Class2, fn, _params) {
-  const norm = normalizeParams(_params);
-  norm.abort ?? (norm.abort = true);
+  const norm2 = normalizeParams(_params);
+  norm2.abort ?? (norm2.abort = true);
   const schema = new Class2({
     type: "custom",
     check: "custom",
     fn,
-    ...norm
+    ...norm2
   });
   return schema;
 }
@@ -124846,7 +125441,7 @@ var parse9 = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync2 = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse2 = /* @__PURE__ */ _safeParse(ZodRealError);
 var safeParseAsync2 = /* @__PURE__ */ _safeParseAsync(ZodRealError);
-var encode3 = /* @__PURE__ */ _encode(ZodRealError);
+var encode4 = /* @__PURE__ */ _encode(ZodRealError);
 var decode3 = /* @__PURE__ */ _decode(ZodRealError);
 var encodeAsync2 = /* @__PURE__ */ _encodeAsync(ZodRealError);
 var decodeAsync2 = /* @__PURE__ */ _decodeAsync(ZodRealError);
@@ -125004,7 +125599,7 @@ var ZodType = /* @__PURE__ */ $constructor("ZodType", (inst, def) => {
     return validateAsync(this, data2, params);
   },
   encode: function _encode2(data2, params) {
-    return encode3(this, data2, params, { callee: _encode2 });
+    return encode4(this, data2, params, { callee: _encode2 });
   },
   decode: function _decode2(data2, params) {
     return decode3(this, data2, params, { callee: _decode2 });
@@ -127529,135 +128124,6 @@ ${JSON.stringify(data2)}` }]
 }
 var reportDaily = reportJob("daily");
 var reportWeekly = reportJob("weekly");
-
-// src/lib/audit/analyze.ts
-import { createHash } from "node:crypto";
-var sameUrl = (a, b) => a.replace(/\/$/, "") === b.replace(/\/$/, "");
-function schemaTypes(raw) {
-  const types = /* @__PURE__ */ new Set();
-  let invalid = 0;
-  const walk3 = (v) => {
-    if (Array.isArray(v)) return v.forEach(walk3);
-    if (v && typeof v === "object") {
-      const o = v;
-      const t = o["@type"];
-      if (typeof t === "string") types.add(t);
-      if (Array.isArray(t)) t.forEach((x) => typeof x === "string" && types.add(x));
-      if (o["@graph"]) walk3(o["@graph"]);
-    }
-  };
-  for (const r of raw) {
-    try {
-      walk3(JSON.parse(r));
-    } catch {
-      invalid++;
-    }
-  }
-  return { types: [...types].sort(), invalid };
-}
-function analyzePage(html3, page, fetch3, siteOrigin) {
-  const $2 = load(html3);
-  const issues = [];
-  const add2 = (code, severity, details) => issues.push({ code, severity, details });
-  const title = $2("head > title").first().text().trim() || null;
-  const meta3 = $2('meta[name="description"]').attr("content")?.trim() || null;
-  const robotsMeta = ($2('meta[name="robots"]').attr("content") ?? "").toLowerCase();
-  const robots = [robotsMeta, (fetch3.xRobotsTag ?? "").toLowerCase()].filter(Boolean).join(", ") || null;
-  const canonicalRaw = $2('link[rel="canonical"]').attr("href");
-  const canonical = canonicalRaw ? toPageRef(new URL(canonicalRaw, fetch3.finalUrl).href, siteOrigin)?.url ?? new URL(canonicalRaw, fetch3.finalUrl).href : null;
-  const hreflang = {};
-  $2('link[rel="alternate"][hreflang]').each((_, el) => {
-    const h = $2(el).attr("hreflang"), href = $2(el).attr("href");
-    if (h && href) {
-      try {
-        hreflang[h] = toPageRef(new URL(href, fetch3.finalUrl).href, siteOrigin)?.url ?? href;
-      } catch {
-      }
-    }
-  });
-  const htmlLang = ($2("html").attr("lang") ?? "").toLowerCase() || null;
-  const htmlDir = ($2("html").attr("dir") ?? "").toLowerCase() || null;
-  const schema = schemaTypes($2('script[type="application/ld+json"]').map((_, el) => $2(el).text()).get());
-  const images = $2("body img");
-  const imagesMissingAlt = images.filter((_, el) => $2(el).attr("alt") === void 0).length;
-  const h1 = $2("h1").map((_, el) => $2(el).text().replace(/\s+/g, " ").trim()).get().filter(Boolean);
-  const headings = $2("h2, h3").map((_, el) => ({ level: Number(el.tagName.slice(1)), text: $2(el).text().replace(/\s+/g, " ").trim() })).get().filter((h) => h.text).slice(0, 80);
-  const links = /* @__PURE__ */ new Map();
-  $2("a[href]").each((_, el) => {
-    const href = $2(el).attr("href") ?? "";
-    if (!href || href.startsWith("#") || /^(mailto|tel|javascript|whatsapp):/i.test(href)) return;
-    let abs;
-    try {
-      abs = new URL(href, fetch3.finalUrl).href;
-    } catch {
-      return;
-    }
-    const ref = toPageRef(abs.split("#")[0], siteOrigin);
-    if (!ref || links.has(ref.url)) return;
-    links.set(ref.url, {
-      target_url: ref.url,
-      anchor_text: ($2(el).text() || $2(el).attr("aria-label") || $2(el).find("img").attr("alt") || "").replace(/\s+/g, " ").trim().slice(0, 300),
-      nofollow: /\bnofollow\b/i.test($2(el).attr("rel") ?? "")
-    });
-  });
-  const main2 = $2("main").length ? $2("main").first().clone() : $2("body").clone();
-  main2.find("script, style, noscript, svg, template, iframe, header, nav, footer").remove();
-  const text3 = load(`<div>${(main2.html() ?? "").replace(/></g, "> <")}</div>`).text().replace(/\s+/g, " ").trim();
-  const wordCount = text3 ? text3.split(" ").filter((w) => /[\p{L}\p{N}]/u.test(w)).length : 0;
-  if (fetch3.redirectChain.length > 0) add2("redirected", "warning", { from: page.url, to: fetch3.finalUrl });
-  if (fetch3.redirectChain.length > 1) add2("redirect_chain", "warning", { hops: fetch3.redirectChain.length, chain: [...fetch3.redirectChain, fetch3.finalUrl] });
-  const indexable = !/\bnoindex\b/.test(robots ?? "");
-  if (!indexable) add2("noindex", "critical", { robots });
-  if (!canonical) add2("canonical_missing", "warning");
-  else if (!sameUrl(canonical, toPageRef(fetch3.finalUrl, siteOrigin)?.url ?? fetch3.finalUrl)) add2("canonical_other", "warning", { canonical });
-  if (!title) add2("title_missing", "critical");
-  else if (title.length > 65) add2("title_too_long", "info", { length: title.length });
-  else if (title.length < 20) add2("title_too_short", "info", { length: title.length });
-  if (!meta3) add2("meta_missing", "warning");
-  else if (meta3.length > 165) add2("meta_too_long", "info", { length: meta3.length });
-  else if (meta3.length < 70) add2("meta_too_short", "info", { length: meta3.length });
-  if (h1.length === 0) add2("h1_missing", "warning");
-  else if (h1.length > 1) add2("h1_multiple", "info", { count: h1.length });
-  const other = page.locale === "en" ? "ar" : "en";
-  if (!Object.keys(hreflang).some((k) => k.toLowerCase().startsWith(other))) add2("hreflang_missing", "warning");
-  else if (!hreflang["x-default"]) add2("hreflang_xdefault_missing", "info");
-  if (page.locale === "ar" ? !(htmlLang?.startsWith("ar") && htmlDir === "rtl") : !htmlLang?.startsWith("en")) {
-    add2("lang_mismatch", "warning", { lang: htmlLang, dir: htmlDir });
-  }
-  if (wordCount < 250 && page.page_type !== "home") add2("thin_content", "info", { words: wordCount });
-  if (imagesMissingAlt > 0) add2("images_missing_alt", "info", { count: imagesMissingAlt, of: images.length });
-  if (schema.invalid > 0) add2("schema_invalid", "warning", { blocks: schema.invalid });
-  else if (schema.types.length === 0) add2("schema_missing", "info");
-  if (fetch3.responseMs > 1500) add2("slow_response", "info", { ms: fetch3.responseMs });
-  if (fetch3.bytes > 6e5) add2("large_html", "info", { kb: Math.round(fetch3.bytes / 1024) });
-  return {
-    audit: {
-      http_status: fetch3.status,
-      final_url: fetch3.finalUrl,
-      redirect_chain: fetch3.redirectChain,
-      response_ms: fetch3.responseMs,
-      html_bytes: fetch3.bytes,
-      indexable,
-      robots,
-      canonical_url: canonical,
-      title,
-      meta_description: meta3,
-      h1,
-      word_count: wordCount,
-      html_lang: htmlLang,
-      html_dir: htmlDir,
-      hreflang,
-      schema_types: schema.types,
-      images_total: images.length,
-      images_missing_alt: imagesMissingAlt,
-      internal_links_out: links.size,
-      content_hash: createHash("sha1").update(text3).digest("hex")
-    },
-    links: [...links.values()],
-    content: { text: text3.slice(0, 3e4), headings },
-    issues
-  };
-}
 
 // src/lib/audit/fetch-page.ts
 var USER_AGENT2 = "TopTierSEO-Audit/1.0 (+https://seo.toptiertechservices.com)";

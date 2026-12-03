@@ -44,6 +44,7 @@ export const ISSUE_INFO: Record<string, { title: string; fix: string }> = {
   lang_mismatch: { title: "HTML language or direction does not match the page", fix: "Arabic pages need lang=\"ar\" and dir=\"rtl\"; English pages lang=\"en\"." },
   thin_content: { title: "Very little text (under 250 words)", fix: "Add useful, specific content: what is included, prices, areas served, FAQs." },
   images_missing_alt: { title: "Images without alt text", fix: "Describe each meaningful image in its alt attribute (in the page's language)." },
+  raw_link_markup: { title: "Link markup visible as text", fix: "Visitors see \"[[text|/path]]\" instead of a link: the website shows this text without link support. Render it with renderRichText or remove the markup." },
   schema_invalid: { title: "Structured data (JSON-LD) cannot be read", fix: "Fix the JSON syntax; test with Google's Rich Results Test." },
   schema_missing: { title: "No structured data", fix: "Add LocalBusiness / Service / FAQPage JSON-LD as appropriate." },
   slow_response: { title: "Slow server response (over 1.5 s)", fix: "Check caching and hosting; slow responses hurt crawling and Core Web Vitals." },
@@ -121,6 +122,9 @@ export function analyzePage(html: string, page: PageMeta, fetch: FetchInfo, site
   main.find("script, style, noscript, svg, template, iframe, header, nav, footer").remove();
   // put a space between elements so "<h1>A</h1><p>B</p>" reads "A B", not "AB"
   const text = cheerio.load(`<div>${(main.html() ?? "").replace(/></g, "> <")}</div>`).text().replace(/\s+/g, " ").trim();
+  // The website's link markup must never reach visitors as text.
+  const rawMarkup = text.match(/\[\[[^\]]{1,120}\|[^\]]{1,200}\]\]/g);
+  if (rawMarkup) add("raw_link_markup", "warning", { count: rawMarkup.length, sample: rawMarkup[0].slice(0, 160) });
   const wordCount = text ? text.split(" ").filter((w) => /[\p{L}\p{N}]/u.test(w)).length : 0;
 
   // ---------------------------------------------------------------- rules

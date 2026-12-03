@@ -47,3 +47,18 @@ and live pages are checked every 15 minutes. **Check pull requests now** in the 
 
 Safety: the token the job uses is limited to `top-tier` with contents + pull requests; the code refuses to write to
 `main`, never merges, and edits one file. Every step is in the change request's history and the Activity log.
+
+## Internal links (also approval → pull request)
+
+On **Internal linking**, tick up to 10 suggestions and click **Propose ticked links**. The change request goes through
+the same approval steps. The pull request:
+
+* wraps each anchor in the website's own link markup `[[anchor|/path]]` in the exact paragraph the suggestion came from
+  (found by its surrounding text; if the first place is a summary box, later places on the same page are tried);
+* never changes wording. For English pages the paragraph's Arabic translation is moved to its new key, so the Arabic page
+  keeps its text; for Arabic pages the link goes into the Arabic translation;
+* only edits text the website already shows with links (a field with at least two links in the same file), so markup
+  can never appear as plain text; anything else is listed in the pull request as "add by hand".
+
+After the merge the job checks each source page shows the link, and fails the change if link markup is visible as text.
+The technical audit also flags "Link markup visible as text" on any page.

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { proposeLinkChange } from "@/app/actions/approvals";
 import { setSuggestionStatus } from "@/app/actions/seo";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { FilterGroup, FilterRow } from "@/components/filters";
@@ -52,6 +53,19 @@ export default async function InternalLinksPage({ searchParams }: { searchParams
       <div className="mt-6 grid gap-6 xl:grid-cols-3">
         <div className="xl:col-span-2">
           <FilterRow><FilterGroup basePath="/internal-links" param="view" options={VIEWS} current={view} params={{ view }} label="Suggestions" /></FilterRow>
+          {canEdit && (view === "new" || view === "planned") && !!sugg?.length && (
+            <Card className="mb-3">
+              <CardBody>
+                <ActionForm action={proposeLinkChange} id="propose-links-form" className="flex flex-wrap items-end gap-3">
+                  <div className="min-w-0 flex-1 text-sm text-ink-700">
+                    <p className="font-medium text-ink-900">Add links to the website</p>
+                    <p className="text-xs text-ink-500">Tick up to 10 suggestions below, then propose them. They go to the Approval center; after an admin approves, a pull request adds the links on the website. The wording never changes.</p>
+                  </div>
+                  <SubmitButton pendingText="Creating…">Propose ticked links</SubmitButton>
+                </ActionForm>
+              </CardBody>
+            </Card>
+          )}
           {!sugg?.length ? <Card><CardBody><EmptyState title="Nothing here">{view === "new" ? "Suggestions are refreshed after each technical audit run." : undefined}</EmptyState></CardBody></Card> : (
             <div className="space-y-3">
               {sugg.map((s) => {
@@ -61,6 +75,10 @@ export default async function InternalLinksPage({ searchParams }: { searchParams
                   <Card key={s.id}>
                     <CardBody>
                       <p className="text-sm text-ink-900">
+                        {canEdit && (view === "new" || view === "planned") && (
+                          <input type="checkbox" name="ids" value={s.id} form="propose-links-form" aria-label={`Select: link ${s.anchor_text} on ${src?.path}`}
+                            className="me-2 size-4 translate-y-0.5 accent-red-700" />
+                        )}
                         On <a href={src?.url} target="_blank" rel="noreferrer" className="font-medium hover:text-red-700"><bdi>{src?.path}</bdi></a>, link
                         {" "}<Badge tone="brand"><bdi>{s.anchor_text}</bdi></Badge> to{" "}
                         <a href={tgt?.url} target="_blank" rel="noreferrer" className="font-medium hover:text-red-700"><bdi>{tgt?.path}</bdi></a>

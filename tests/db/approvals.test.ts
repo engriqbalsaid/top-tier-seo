@@ -86,6 +86,16 @@ describe("change requests", () => {
     expect((await q("select id from public.change_requests")).length).toBe(before);
   });
 
+  it("allow internal-link changes, several at once and without a single page", async () => {
+    const links = JSON.stringify([{ suggestion_id: "s1", source_path: "/services/x", anchor: "leak detection", context: "c" }]);
+    const ins = () => asUser(editor, () => q<{ id: string; kind: string }>("insert into public.change_requests (kind, title, page_id, changes) values ('internal_link', 'Internal links: 1', null, $1) returning id, kind", [links]));
+    const [a] = await ins(); const [b] = await ins();
+    expect([a.kind, b.kind]).toEqual(["internal_link", "internal_link"]);
+    await asUser(editor, () => expect(q("insert into public.change_requests (kind, title, changes) values ('redirect', 'x', $1)", [links])).rejects.toThrow(/change_requests_kind_check/));
+    // the same workflow rules apply
+    await expect(setStatus(editor, a.id, "approved")).rejects.toThrow(/not allowed/);
+  });
+
   it("have a scheduled job", async () => {
     expect(await q("select module, enabled from public.scheduled_tasks where task_key = 'change_requests'")).toEqual([{ module: "approvals", enabled: false }]);
   });
