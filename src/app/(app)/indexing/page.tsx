@@ -63,6 +63,15 @@ export default async function IndexingPage({ searchParams }: { searchParams: Pro
     supabase.from("index_submissions").select("page_id, url, channel, status, message, run_id, submitted_at").order("submitted_at", { ascending: false }).limit(2000),
     supabase.from("seo_settings").select("gsc_site_url").maybeSingle(),
   ]);
+  // Google's own inspection link, from each problem page's latest URL Inspection result
+  const inspectLinks = new Map<string, string>();
+  if (view === "problems" && pages?.length) {
+    const { data: hist } = await supabase.from("index_status_history").select("page_id, link:raw->>inspectionResultLink, inspected_at")
+      .in("page_id", pages.map((p) => p.id)).order("inspected_at", { ascending: false }).limit(5000);
+    for (const h of (hist ?? []) as unknown as { page_id: string; link: string | null }[]) {
+      if (!inspectLinks.has(h.page_id) && h.link?.startsWith("https://search.google.com/")) inspectLinks.set(h.page_id, h.link);
+    }
+  }
   type Sub = { page_id: string | null; url: string; channel: string; status: string; message: string | null; run_id: string | null; submitted_at: string };
   const subRows = (subs ?? []) as Sub[];
   const lastSent = new Map<string, string>();
@@ -74,8 +83,9 @@ export default async function IndexingPage({ searchParams }: { searchParams: Pro
     .eq("in_sitemap", true).is("removed_at", null).not("index_verdict", "is", null).neq("index_verdict", "PASS").limit(10000);
   const fixCount = (unindexed ?? []).filter((p) => classifyIndexState(p.index_coverage_state, p.index_verdict).action === "fix").length;
   const gscProperty = settings?.gsc_site_url ?? null;
-  const inspectLink = (url: string) => gscProperty
-    ? `https://search.google.com/search-console/inspect?resource_id=${encodeURIComponent(gscProperty)}&id=${encodeURIComponent(url)}` : null;
+  // Search Console's inspection page needs the link Google returns with each URL Inspection result (its "id" is a
+  // token, not the page address); pages not re-inspected since this was added fall back to the property overview.
+  const overviewLink = gscProperty ? `https://search.google.com/search-console?resource_id=${encodeURIComponent(gscProperty)}` : null;
 
   const snap = o.last_snapshot;
   return (
@@ -197,12 +207,14 @@ export default async function IndexingPage({ searchParams }: { searchParams: Pro
                       </td>
                       {view === "problems" && (() => {
                         const a = classifyIndexState(p.index_coverage_state, p.index_verdict);
-                        const link = inspectLink(p.url);
+                        const link = inspectLinks.get(p.id) ?? null;
                         return (
                           <td className="max-w-sm px-4 py-2 text-xs">
                             <Badge tone={a.action === "fix" ? "warning" : "neutral"}>{a.action === "fix" ? `Fix: ${a.reason}` : "Submitted automatically"}</Badge>
                             <p className="mt-1 text-ink-600">{a.advice}</p>
-                            {link && <a href={link} target="_blank" rel="noreferrer" className="mt-1 inline-block font-medium text-red-700 hover:underline">Inspect in Search Console</a>}
+                            {link ? <a href={link} target="_blank" rel="noreferrer" className="mt-1 inline-block font-medium text-red-700 hover:underline">Inspect in Search Console</a>
+                              : overviewLink && <p className="mt-1"><a href={overviewLink} target="_blank" rel="noreferrer" className="font-medium text-red-700 hover:underline">Open Search Console</a>
+                                <span className="text-ink-500"> and paste the address into “Inspect any URL” at the top. (A direct link appears after the next daily inspection.)</span></p>}
                           </td>
                         );
                       })()}

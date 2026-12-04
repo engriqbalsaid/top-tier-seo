@@ -87345,7 +87345,8 @@ async function inspectUrl(o, inspectionUrl) {
     onRequest: o.onRequest,
     body: { inspectionUrl, siteUrl: o.siteUrl, languageCode: "en-US" }
   });
-  return res.inspectionResult?.indexStatusResult ?? {};
+  const link = res.inspectionResult?.inspectionResultLink;
+  return { ...res.inspectionResult?.indexStatusResult ?? {}, ...link ? { inspectionResultLink: link } : {} };
 }
 async function submitSitemap(o, feedpath) {
   await googleJson({
