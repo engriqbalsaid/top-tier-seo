@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Pager, PAGE_SIZE, pageRange, parsePage } from "@/components/pager";
 import Link from "next/link";
 import { proposeLinkChange } from "@/app/actions/approvals";
 import { setSuggestionStatus } from "@/app/actions/seo";
@@ -30,14 +31,18 @@ export default async function InternalLinksPage({ searchParams }: { searchParams
   const canEdit = roleAtLeast(profile?.role, "editor");
   const sp = await searchParams;
   const view = VIEWS.find((v) => v.key === sp.view)?.key ?? "new";
-  const { data } = await supabase.rpc("internal_link_overview");
+  const page = parsePage(sp);
+  const { from, to } = pageRange(page);
+  // the overview and this page of suggestions load together
+  const [{ data }, { data: sugg, count: total }] = await Promise.all([
+    supabase.rpc("internal_link_overview"),
+    supabase.from("internal_link_suggestions")
+      .select("id, anchor_text, context, reason, score, status, source:seo_pages!internal_link_suggestions_source_page_id_fkey(path, url), target:seo_pages!internal_link_suggestions_target_page_id_fkey(path, url)", { count: "exact" })
+      .eq("status", view).order("score", { ascending: false }).range(from, to),
+  ]);
   const o = data as Overview | null;
   const header = <PageHeader title="Internal linking" description="How your pages link to each other: pages with few or no links pointing to them, and links worth adding where the text already mentions another page's topic." />;
   if (!o?.pages) return <>{header}<NoDataYet source="audit" task="technical_audit" /></>;
-
-  const { data: sugg } = await supabase.from("internal_link_suggestions")
-    .select("id, anchor_text, context, reason, score, status, source:seo_pages!internal_link_suggestions_source_page_id_fkey(path, url), target:seo_pages!internal_link_suggestions_target_page_id_fkey(path, url)")
-    .eq("status", view).order("score", { ascending: false }).limit(150);
   const orphans = o.weak.filter((w) => w.inbound === 0);
 
   return (
@@ -99,6 +104,7 @@ export default async function InternalLinksPage({ searchParams }: { searchParams
                   </Card>
                 );
               })}
+              {(total ?? 0) > PAGE_SIZE && <Card><Pager basePath="/internal-links" params={{ view }} page={page} total={total ?? 0} label="suggestions" className="border-t-0" /></Card>}
             </div>
           )}
         </div>

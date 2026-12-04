@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Pager, PAGE_SIZE, pageRange, parsePage } from "@/components/pager";
 import { Badge, Card, CardBody, EmptyState, PageHeader } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { formatDubai } from "@/lib/utils";
@@ -7,13 +8,15 @@ export const metadata: Metadata = { title: "Activity log" };
 
 const actorTone = { user: "neutral", ai: "brand", system: "warning", cron: "success" } as const;
 
-export default async function ActivityPage() {
+export default async function ActivityPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const { supabase } = await requireUser();
-  const { data: logs, error } = await supabase
+  const page = parsePage(await searchParams);
+  const { from, to } = pageRange(page);
+  const { data: logs, error, count } = await supabase
     .from("activity_logs")
-    .select("id, created_at, actor_type, actor_label, module, action, entity_type, details")
+    .select("id, created_at, actor_type, actor_label, module, action, entity_type, details", { count: "exact" })
     .order("created_at", { ascending: false })
-    .limit(200);
+    .range(from, to);
 
   return (
     <>
@@ -51,6 +54,7 @@ export default async function ActivityPage() {
               </tbody>
             </table>
           )}
+          <Pager basePath="/activity" page={page} total={count ?? 0} size={PAGE_SIZE} label="entries" />
         </CardBody>
       </Card>
     </>

@@ -21,16 +21,16 @@ interface Indexing { in_sitemap: number; inspected: number; indexed: number; not
 
 export default async function DashboardPage() {
   const { supabase } = await requireUser();
-  const [{ data: overview }, { data: budget }, { data: activity }, { data: range }, { data: idx }, { data: tasks }] = await Promise.all([
+  const [{ data: overview }, { data: budget }, { data: activity }, { data: range }, { data: idx }, { data: tasks }, { data: openCrs }] = await Promise.all([
     supabase.rpc("dashboard_overview"),
     supabase.rpc("ai_budget_status"),
     supabase.from("activity_logs").select("id, created_at, actor_type, actor_label, module, action").order("created_at", { ascending: false }).limit(6),
     supabase.rpc("google_data_range"),
     supabase.rpc("indexing_overview"),
     supabase.from("scheduled_tasks").select("task_key, last_status"),
+    supabase.from("change_requests").select("id, title, status, updated_at")
+      .in("status", ["pending_approval", "approved", "pr_opened", "merged", "failed"]).order("updated_at", { ascending: false }).limit(20),
   ]);
-  const { data: openCrs } = await supabase.from("change_requests").select("id, title, status, updated_at")
-    .in("status", ["pending_approval", "approved", "pr_opened", "merged", "failed"]).order("updated_at", { ascending: false }).limit(20);
   const pending = (openCrs ?? []).filter((c) => c.status === "pending_approval");
   const o = overview as Overview | null;
   const b = budget as { spent_usd: number; budget_usd: number } | null;

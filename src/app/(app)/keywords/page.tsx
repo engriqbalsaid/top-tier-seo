@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Pager, pageSlice, parsePage } from "@/components/pager";
 import Link from "next/link";
 import { addKeywords, autoAssignTargetPages, trackQuery } from "@/app/actions/seo";
 import { ActionForm, FieldError, SubmitButton } from "@/components/action-form";
@@ -50,6 +51,7 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
   const all = (rows ?? []) as Row[];
   const list = view === "tracked" ? all.filter((r) => r.tracked) : all;
   const noTarget = all.filter((r) => !r.target_path).length;
+  const pg = pageSlice(list, parsePage(sp));
   const known = new Set(all.map((r) => `${r.keyword.toLowerCase()}|${r.locale}`));
   const suggestions = ((topQueries ?? []) as { query: string; locale: string; impressions: number; clicks: number; avg_position: number }[])
     .filter((q) => !known.has(`${q.query.toLowerCase()}|${q.locale}`)).slice(0, 12);
@@ -88,7 +90,7 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-ink-100">
-                  {list.map((r) => (
+                  {pg.rows.map((r) => (
                     <tr key={r.id} className="hover:bg-ink-50">
                       <td className="px-3 py-2">
                         <Link href={`/keywords/${r.id}`} className="font-medium text-ink-900 hover:text-red-700"><bdi>{r.keyword}</bdi></Link>
@@ -109,6 +111,7 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
                 </tbody>
               </table>
             )}
+            <Pager basePath="/keywords" params={{ view, period: f.period }} page={pg.page} total={list.length} label="keywords" />
           </CardBody>
         </Card>
 
