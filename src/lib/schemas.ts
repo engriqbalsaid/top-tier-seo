@@ -88,3 +88,10 @@ export const suggestionStatusSchema = z.object({
   id: z.uuid(),
   status: z.enum(["new", "planned", "done", "dismissed"]),
 });
+
+// ------------------------------------------------------------- growth opportunities
+export const growthStatusSchema = z.object({
+  query_id: z.uuid(),
+  status: z.enum(["new", "planned", "in_progress", "done", "dismissed"]),
+  note: optionalText(z.string().max(500)).optional(),
+});

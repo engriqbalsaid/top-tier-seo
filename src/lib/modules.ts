@@ -16,6 +16,7 @@ export interface ModuleDef {
 export const MODULES: ModuleDef[] = [
   { slug: "", label: "Executive dashboard", group: "Overview", phase: 1, description: "Key SEO numbers, trends, alerts and pending approvals at a glance." },
   { slug: "assistant", label: "AI SEO assistant", group: "Overview", phase: 5, description: "Ask Claude about your SEO data. It can draft recommendations and changes, never publish them." },
+  { slug: "opportunities", label: "SEO opportunities", group: "Overview", phase: 3, description: "Queries you already appear for, grouped by how far they are from winning clicks (A–D), with the next step for each." },
   { slug: "search-console", label: "Search Console", group: "Performance", phase: 2, description: "Clicks, impressions, CTR and positions by page, query, device and language (EN/AR)." },
   { slug: "analytics", label: "Analytics", group: "Performance", phase: 2, description: "Organic landing pages, engagement and leads (quote form, WhatsApp, calls) from GA4." },
   { slug: "keywords", label: "Keywords & rankings", group: "Performance", phase: 3, description: "Keyword research, volume, difficulty and daily Dubai rankings for tracked keywords." },

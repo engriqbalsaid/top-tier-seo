@@ -5,13 +5,13 @@ import { usePathname } from "next/navigation";
 import { useState, type ComponentType } from "react";
 import {
   Activity, Bot, ChartColumn, ChartLine, ClipboardCheck, FileText, Globe, KeyRound, LayoutDashboard,
-  Link2, Mail, Map, Menu, Network, SearchCheck, Settings, Split, Swords, Wrench, X,
+  Link2, Mail, Map, Menu, Network, Rocket, SearchCheck, Settings, Split, Swords, Wrench, X,
 } from "lucide-react";
 import { CURRENT_PHASE, GROUPS, MODULES, hrefFor } from "@/lib/modules";
 import { cn } from "@/lib/utils";
 
 const ICONS: Record<string, ComponentType<{ className?: string }>> = {
-  "": LayoutDashboard, assistant: Bot, "search-console": SearchCheck, analytics: ChartColumn, keywords: KeyRound,
+  "": LayoutDashboard, assistant: Bot, opportunities: Rocket, "search-console": SearchCheck, analytics: ChartColumn, keywords: KeyRound,
   content: FileText, "internal-links": Network, cannibalization: Split, technical: Wrench, indexing: Map,
   "ai-search": Globe, backlinks: Link2, competitors: Swords, approvals: ClipboardCheck, reports: Mail,
   activity: Activity, settings: Settings,
