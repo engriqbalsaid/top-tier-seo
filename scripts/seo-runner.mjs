@@ -112446,7 +112446,7 @@ var AUTOMATION_USER = "00000000-0000-0000-0000-000000000a11";
 
 // src/lib/changes/build.ts
 async function buildMetaChanges(db, pageId, proposed) {
-  const cols = "id, url, path, locale, title, meta_description, alternate_page_id";
+  const cols = "id, url, path, locale, title, meta_description, h1, alternate_page_id";
   const { data: page } = await db.from("seo_pages").select(cols).eq("id", pageId).is("removed_at", null).maybeSingle();
   if (!page) return { error: "Page not found." };
   if (!page.alternate_page_id) {
@@ -112460,8 +112460,12 @@ async function buildMetaChanges(db, pageId, proposed) {
     path: p.path,
     url: p.url,
     locale,
-    current: { title: p.title ?? "", description: p.meta_description ?? "" },
-    proposed: { title: proposed[locale].title.trim(), description: proposed[locale].description.trim() }
+    current: { title: p.title ?? "", description: p.meta_description ?? "", ...proposed[locale].h1 !== void 0 ? { h1: p.h1 ?? "" } : {} },
+    proposed: {
+      title: proposed[locale].title.trim(),
+      description: proposed[locale].description.trim(),
+      ...proposed[locale].h1 !== void 0 ? { h1: proposed[locale].h1.trim() } : {}
+    }
   });
   return { changes: [change(en, "en"), change(ar, "ar")], mainPageId: en.id, enPath: en.path };
 }
@@ -127187,6 +127191,8 @@ var TITLE_MIN = 10;
 var TITLE_MAX = 70;
 var DESC_MIN = 50;
 var DESC_MAX = 170;
+var H1_MIN = 10;
+var H1_MAX = 90;
 function overrideKey(path5) {
   let base = path5.replace(/[?#].*$/, "");
   try {
@@ -127208,7 +127214,14 @@ function metaProblems(changes) {
     if (d.length < DESC_MIN || d.length > DESC_MAX) out.push(`${lang} description must be ${DESC_MIN}-${DESC_MAX} characters (now ${d.length}).`);
     if (c.locale === "ar" && !/[؀-ۿ]/.test(t + d)) out.push("The Arabic title and description must be written in Arabic.");
     if (/[<>]/.test(t + d)) out.push(`${lang} text must not contain < or >.`);
-    if (t === c.current.title.trim() && d === c.current.description.trim()) out.push(`${lang}: nothing changes.`);
+    const h = c.proposed.h1?.trim();
+    if (h !== void 0 && (h.length < H1_MIN || h.length > H1_MAX)) out.push(`${lang} H1 must be ${H1_MIN}-${H1_MAX} characters (now ${h.length}).`);
+    if (h !== void 0 && c.locale === "ar" && !/[؀-ۿ]/.test(h)) out.push("The Arabic H1 must be written in Arabic.");
+    if (h !== void 0 && /[<>]/.test(h)) out.push(`${lang} H1 must not contain < or >.`);
+    if (t === c.current.title.trim() && d === c.current.description.trim() && (h === void 0 || h === (c.current.h1 ?? "").trim())) out.push(`${lang}: nothing changes.`);
+  }
+  if (changes.some((c) => c.proposed.h1 !== void 0) && !changes.every((c) => c.proposed.h1 !== void 0)) {
+    out.push("An H1 change needs the English and the Arabic H1 together.");
   }
   return out;
 }
@@ -127220,7 +127233,8 @@ function applyOverrides(currentText, changes, ref) {
     table = parsed;
   }
   for (const c of changes) {
-    table[overrideKey(c.path)] = { title: c.proposed.title.trim(), description: c.proposed.description.trim(), ref };
+    const h1 = c.proposed.h1?.trim() ?? table[overrideKey(c.path)]?.h1;
+    table[overrideKey(c.path)] = { title: c.proposed.title.trim(), description: c.proposed.description.trim(), ...h1 ? { h1 } : {}, ref };
   }
   const sorted = Object.fromEntries(Object.keys(table).sort().map((k) => [k, table[k]]));
   return `${JSON.stringify(sorted, null, 2)}
@@ -127229,10 +127243,12 @@ function applyOverrides(currentText, changes, ref) {
 var mdCell2 = (s) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
 function pullRequestText(cr, appUrl) {
   const en = cr.changes.find((c) => c.locale === "en");
-  const title = `SEO: title and description for ${en?.path ?? cr.changes[0].path}`.slice(0, 120);
+  const withH1 = cr.changes.some((c) => c.proposed.h1 !== void 0);
+  const title = `SEO: title, description${withH1 ? " and H1" : ""} for ${en?.path ?? cr.changes[0].path}`.replace(", description for", " and description for").slice(0, 120);
   const rows = cr.changes.flatMap((c) => [
     `| ${c.locale.toUpperCase()} | Title | ${mdCell2(c.current.title || "\u2013")} | ${mdCell2(c.proposed.title)} |`,
-    `| ${c.locale.toUpperCase()} | Description | ${mdCell2(c.current.description || "\u2013")} | ${mdCell2(c.proposed.description)} |`
+    `| ${c.locale.toUpperCase()} | Description | ${mdCell2(c.current.description || "\u2013")} | ${mdCell2(c.proposed.description)} |`,
+    ...c.proposed.h1 !== void 0 ? [`| ${c.locale.toUpperCase()} | H1 | ${mdCell2(c.current.h1 || "\u2013")} | ${mdCell2(c.proposed.h1)} |`] : []
   ]);
   const body = [
     `Approved change request **${mdCell2(cr.title)}** from the Top Tier SEO dashboard.`,
@@ -127258,8 +127274,9 @@ function checkLive(html3, c) {
   const $2 = load(html3);
   const title = $2("head title").first().text().trim();
   const description = ($2('head meta[name="description"]').attr("content") ?? "").trim();
-  const ok = title.startsWith(c.proposed.title.trim()) && description === c.proposed.description.trim();
-  return { title, description, ok };
+  const h1 = $2("h1").first().text().replace(/\s+/g, " ").trim();
+  const ok = title.startsWith(c.proposed.title.trim()) && description === c.proposed.description.trim() && (c.proposed.h1 === void 0 || h1 === c.proposed.h1.trim());
+  return { title, description, h1, ok };
 }
 
 // src/lib/periods.ts
@@ -127276,7 +127293,7 @@ function periodRange(period, lastDate) {
 }
 
 // src/lib/runner/jobs/auto-optimize.ts
-var META_FIXABLE = /* @__PURE__ */ new Set(["focus_not_in_title", "focus_not_in_meta", "title_length", "meta_length", "low_ctr"]);
+var META_FIXABLE = /* @__PURE__ */ new Set(["focus_not_in_title", "focus_not_in_meta", "focus_not_in_h1", "title_length", "meta_length", "low_ctr"]);
 var RECENT_DAYS = 30;
 var OPEN = ["draft", "pending_approval", "approved", "pr_opened", "merged"];
 var LINKS_PER_NIGHT = 5;
@@ -127375,9 +127392,10 @@ var autoOptimize = async (ctx) => {
           cost_usd: cost,
           created_by: null
         }).select("id").maybeSingle();
+        const withH1 = cand.failed.includes("focus_not_in_h1");
         const built = await buildMetaChanges(ctx.db, page.id, {
-          en: { title: draft.en.title, description: draft.en.meta_description },
-          ar: { title: draft.ar.title, description: draft.ar.meta_description }
+          en: { title: draft.en.title, description: draft.en.meta_description, ...withH1 ? { h1: draft.en.h1 } : {} },
+          ar: { title: draft.ar.title, description: draft.ar.meta_description, ...withH1 ? { h1: draft.ar.h1 } : {} }
         });
         if ("error" in built) {
           counts.skipped++;
@@ -127392,7 +127410,7 @@ var autoOptimize = async (ctx) => {
         }
         const { data: cr, error: error62 } = await ctx.db.from("change_requests").insert({
           kind: "meta",
-          title: `Auto: title and description for ${built.enPath}`,
+          title: `Auto: title, description${withH1 ? " and H1" : ""} for ${built.enPath}`.replace(", description for", " and description for"),
           source: "ai",
           created_by: AUTOMATION_USER,
           reason: (`${draft.rationale}

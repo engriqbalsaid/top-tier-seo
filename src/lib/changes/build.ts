@@ -3,11 +3,11 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { LinkChange } from "./links";
 import type { MetaChange, MetaText } from "./meta";
 
-interface PageRow { id: string; url: string; path: string; locale: string; title: string | null; meta_description: string | null; alternate_page_id: string | null }
+interface PageRow { id: string; url: string; path: string; locale: string; title: string | null; meta_description: string | null; h1: string | null; alternate_page_id: string | null }
 
 export async function buildMetaChanges(db: SupabaseClient, pageId: string, proposed: { en: MetaText; ar: MetaText }):
   Promise<{ changes: MetaChange[]; mainPageId: string; enPath: string } | { error: string }> {
-  const cols = "id, url, path, locale, title, meta_description, alternate_page_id";
+  const cols = "id, url, path, locale, title, meta_description, h1, alternate_page_id";
   const { data: page } = await db.from("seo_pages").select(cols).eq("id", pageId).is("removed_at", null).maybeSingle<PageRow>();
   if (!page) return { error: "Page not found." };
   if (!page.alternate_page_id) {
@@ -18,8 +18,9 @@ export async function buildMetaChanges(db: SupabaseClient, pageId: string, propo
   const en = page.locale === "en" ? page : alt, ar = page.locale === "en" ? alt : page;
   const change = (p: PageRow, locale: "en" | "ar"): MetaChange => ({
     page_id: p.id, path: p.path, url: p.url, locale,
-    current: { title: p.title ?? "", description: p.meta_description ?? "" },
-    proposed: { title: proposed[locale].title.trim(), description: proposed[locale].description.trim() },
+    current: { title: p.title ?? "", description: p.meta_description ?? "", ...(proposed[locale].h1 !== undefined ? { h1: p.h1 ?? "" } : {}) },
+    proposed: { title: proposed[locale].title.trim(), description: proposed[locale].description.trim(),
+      ...(proposed[locale].h1 !== undefined ? { h1: proposed[locale].h1!.trim() } : {}) },
   });
   return { changes: [change(en, "en"), change(ar, "ar")], mainPageId: en.id, enPath: en.path };
 }

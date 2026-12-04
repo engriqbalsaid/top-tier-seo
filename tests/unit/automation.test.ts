@@ -80,7 +80,7 @@ const DRAFT = {
   en: { title: "AC Repair Dubai | Same-Day Visits", meta_description: "AC repair and maintenance in Dubai for villas and apartments: certified technicians, same-day visits and clear prices.",
     h1: "AC Repair in Dubai", intro: "i", sections: [], faqs: [] },
   ar: { title: "إصلاح المكيفات في دبي | زيارة في نفس اليوم", meta_description: "إصلاح وصيانة المكيفات في دبي للفلل والشقق مع فنيين معتمدين وزيارات في نفس اليوم وأسعار واضحة.",
-    h1: "إصلاح المكيفات", intro: "i", sections: [], faqs: [] },
+    h1: "إصلاح المكيفات في دبي", intro: "i", sections: [], faqs: [] },
 };
 const claude = (draft = DRAFT) => (async () => json({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: "end_turn", stop_sequence: null,
   usage: { input_tokens: 2000, output_tokens: 600 }, content: [{ type: "text", text: JSON.stringify(draft) }] })) as unknown as typeof fetch;
@@ -109,6 +109,14 @@ describe("auto_optimize job", () => {
     const steps = ops.filter((o) => o.table === "change_requests" && o.op === "update").map((o) => (o.payload as { status: string }).status);
     expect(steps).toEqual(["pending_approval", "approved"]);
     expect(ops.some((o) => o.table === "activity_logs" && (o.payload as { action: string }).action === "automation.title_change")).toBe(true);
+  });
+
+  it("also rewrites the H1 when the main search is missing from it", async () => {
+    const { db, ops } = fakeDb({ mode: "auto", pages: PAGES, scores: [{ ...SCORES[0], failed: ["focus_not_in_title", "focus_not_in_h1"] }] });
+    await autoOptimize(ctx(db, claude()));
+    const cr = ops.find((o) => o.table === "change_requests" && o.op === "insert")!.payload as { title: string; changes: { locale: string; proposed: { h1?: string } }[] };
+    expect(cr.title).toBe("Auto: title, description and H1 for /services/ac-maintenance-repair-dubai");
+    expect(cr.changes.map((c) => c.proposed.h1)).toEqual([DRAFT.en.h1, DRAFT.ar.h1]);
   });
 
   it("in draft mode stops at 'waiting for approval'", async () => {
