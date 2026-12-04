@@ -81,3 +81,7 @@ merged automatically; people's changes still need a person to merge.
 (matched from the question's words, or set by hand). The weekly check records whether that page is cited and flags
 lost citations in the Activity log; the nightly automation works on those pages first and asks Claude to make the new
 title and description answer the questions.
+
+**H1 headings.** When a page's main search is missing from its H1, the automatic change also sets a new English and
+Arabic H1. It goes into the same `seo-overrides.json` entry (`"h1"`), which the website applies with `seoH1()` (website
+pull request "SEO overrides: optional H1 per page"; merge that one first). The live check then also compares the H1.

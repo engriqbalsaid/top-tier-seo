@@ -6,7 +6,7 @@ import { z } from "zod";
 import { requireRole } from "@/lib/auth";
 import { buildLinkChanges, buildMetaChanges } from "@/lib/changes/build";
 import { linkProblems } from "@/lib/changes/links";
-import { metaProblems } from "@/lib/changes/meta";
+import { metaProblems, type MetaChange } from "@/lib/changes/meta";
 import { changeProblems } from "@/lib/changes/problems";
 import type { ActionState } from "./types";
 
@@ -58,8 +58,13 @@ export async function updateChangeRequest(_: ActionState, formData: FormData): P
   const id = z.uuid().safeParse(formData.get("id"));
   const f = read(formData);
   if (!id.success || !f.success) return { ok: false, message: "Please fill in all fields." };
+  // the form edits title and description; an H1 already in the draft (written by the automation) is kept
+  const { data: existing } = await ctx.supabase.from("change_requests").select("changes").eq("id", id.data).maybeSingle();
+  const h1 = (locale: string) => ((existing?.changes ?? []) as MetaChange[]).find((c) => c.locale === locale)?.proposed.h1;
+  const keep = (locale: string) => (h1(locale) !== undefined ? { h1: h1(locale) } : {});
   const built = await buildMetaChanges(ctx.supabase, f.data.page_id, {
-    en: { title: f.data.en_title, description: f.data.en_description }, ar: { title: f.data.ar_title, description: f.data.ar_description } });
+    en: { title: f.data.en_title, description: f.data.en_description, ...keep("en") },
+    ar: { title: f.data.ar_title, description: f.data.ar_description, ...keep("ar") } });
   if ("error" in built) return { ok: false, message: built.error };
   const problems = metaProblems(built.changes);
   if (problems.length) return { ok: false, message: problems.join(" ") };

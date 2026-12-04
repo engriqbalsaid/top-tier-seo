@@ -227,23 +227,23 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                         <tr><th className="px-3 py-2 text-start font-medium">Page</th><th className="px-3 py-2 text-start font-medium">Field</th><th className="px-3 py-2 text-start font-medium">Now</th><th className="px-3 py-2 text-start font-medium">Proposed</th></tr>
                       </thead>
                       <tbody className="divide-y divide-ink-100 align-top">
-                        {selected.changes.flatMap((c) => (["title", "description"] as const).map((f, i) => (
+                        {selected.changes.flatMap((c) => { const fields = c.proposed.h1 !== undefined ? (["title", "description", "h1"] as const) : (["title", "description"] as const); return fields.map((f, i) => (
                           <tr key={`${c.page_id}-${f}`}>
                             {i === 0 && (
-                              <td rowSpan={2} className="px-3 py-2">
+                              <td rowSpan={fields.length} className="px-3 py-2">
                                 <Badge className="me-1">{c.locale.toUpperCase()}</Badge>
                                 <a href={c.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-ink-900 hover:text-red-700" dir="auto">
                                   <bdi className="max-w-[14rem] truncate">{c.path}</bdi><ExternalLink className="size-3" aria-hidden />
                                 </a>
                               </td>
                             )}
-                            <td className="px-3 py-2 text-xs text-ink-500">{f === "title" ? "Title" : "Description"}</td>
+                            <td className="px-3 py-2 text-xs text-ink-500">{f === "title" ? "Title" : f === "h1" ? "H1" : "Description"}</td>
                             <td className="px-3 py-2 text-ink-500 line-through decoration-ink-300" dir={c.locale === "ar" ? "rtl" : "ltr"}>{c.current[f] || "–"}</td>
                             <td className="px-3 py-2 text-ink-950" dir={c.locale === "ar" ? "rtl" : "ltr"}>
-                              {c.proposed[f]} <span className="text-xs text-ink-400">({c.proposed[f].length})</span>
+                              {c.proposed[f]} <span className="text-xs text-ink-400">({(c.proposed[f] ?? "").length})</span>
                             </td>
                           </tr>
-                        )))}
+                        )); })}
                       </tbody>
                     </table>
                   </div>

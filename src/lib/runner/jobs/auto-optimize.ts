@@ -1,6 +1,6 @@
 // Automation (Settings → Automation). Every night:
-//  1. pages scoring below the threshold whose title or description is the problem get a new English + Arabic title and
-//     description from Claude (written from the page's own text and Search Console queries), checked like a person's;
+//  1. pages scoring below the threshold whose title, description or H1 is the problem get a new English + Arabic title
+//     and description (and H1, when the main search is missing from it) from Claude (written from the page's own text and Search Console queries), checked like a person's;
 //     Pages that should answer a tracked AI question but are not cited (AI search visibility) go first, and the
 //     questions are given to Claude so the new text answers them;
 //  2. the best new internal-link suggestions are bundled into one link change.
@@ -18,8 +18,8 @@ import { COMPANY_ID } from "@/lib/constants";
 import { periodRange } from "@/lib/periods";
 import type { TaskContext, TaskHandler } from "../tasks";
 
-/** Checks a new title and description can fix (the others need body text changes, which stay with people). */
-export const META_FIXABLE = new Set(["focus_not_in_title", "focus_not_in_meta", "title_length", "meta_length", "low_ctr"]);
+/** Checks a new title, description and H1 can fix (the others need body text changes, which stay with people). */
+export const META_FIXABLE = new Set(["focus_not_in_title", "focus_not_in_meta", "focus_not_in_h1", "title_length", "meta_length", "low_ctr"]);
 const RECENT_DAYS = 30;                 // never change the same page twice within a month
 const OPEN = ["draft", "pending_approval", "approved", "pr_opened", "merged"];
 const LINKS_PER_NIGHT = 5;
@@ -112,13 +112,16 @@ export const autoOptimize: TaskHandler = async (ctx) => {
         counts.cost_usd += cost;
         const { data: savedDraft } = await ctx.db.from("content_drafts").insert({ page_id: page.id, focus_query: draft.focus_query, rationale: draft.rationale,
           en: draft.en, ar: draft.ar, model, cost_usd: cost, created_by: null }).select("id").maybeSingle();
+        // the visible H1 changes only when the main search is missing from it (the website applies it from seo-overrides.json)
+        const withH1 = cand.failed.includes("focus_not_in_h1");
         const built = await buildMetaChanges(ctx.db, page.id, {
-          en: { title: draft.en.title, description: draft.en.meta_description }, ar: { title: draft.ar.title, description: draft.ar.meta_description } });
+          en: { title: draft.en.title, description: draft.en.meta_description, ...(withH1 ? { h1: draft.en.h1 } : {}) },
+          ar: { title: draft.ar.title, description: draft.ar.meta_description, ...(withH1 ? { h1: draft.ar.h1 } : {}) } });
         if ("error" in built) { counts.skipped++; errors.push({ step: cand.path, message: built.error }); continue; }
         const problems = metaProblems(built.changes);
         if (problems.length) { counts.skipped++; await log(ctx, "automation.skipped", null, { page: cand.path, problems }); continue; }
         const { data: cr, error } = await ctx.db.from("change_requests").insert({
-          kind: "meta", title: `Auto: title and description for ${built.enPath}`, source: "ai", created_by: AUTOMATION_USER,
+          kind: "meta", title: `Auto: title, description${withH1 ? " and H1" : ""} for ${built.enPath}`.replace(", description for", " and description for"), source: "ai", created_by: AUTOMATION_USER,
           reason: (`${draft.rationale}\n\nWritten automatically: content score ${cand.score} (below ${threshold}); ${cand.failed.filter((f) => META_FIXABLE.has(f)).join(", ")}.` +
             (input.aiQuestions?.length ? `\nAI answers do not cite this page yet for: ${input.aiQuestions.join(" · ")}` : "")).slice(0, 4000),
           page_id: built.mainPageId, changes: built.changes, content_draft_id: savedDraft?.id ?? null,
