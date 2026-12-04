@@ -31,6 +31,8 @@ export interface DraftInput {
   text: string;
   queries: { query: string; clicks: number; impressions: number; avg_position: number | null; in_title: boolean; in_h1: boolean; in_text: boolean }[];
   failedChecks: string[];
+  /** Questions customers ask AI assistants that this page should answer but is not cited for. */
+  aiQuestions?: string[];
 }
 
 export function draftPrompt(d: DraftInput): string {
@@ -45,6 +47,8 @@ export function draftPrompt(d: DraftInput): string {
     "",
     "Searches this page appears for (last 3 months): query | clicks | impressions | position | in title | in H1 | in text",
     ...d.queries.slice(0, 30).map((q) => `${q.query} | ${q.clicks} | ${q.impressions} | ${q.avg_position ?? "-"} | ${q.in_title ? "yes" : "no"} | ${q.in_h1 ? "yes" : "no"} | ${q.in_text ? "yes" : "no"}`),
+    ...(d.aiQuestions?.length ? ["", "Questions customers ask AI assistants (ChatGPT, Google AI) that this page should answer, but AI answers do not cite it yet. Make the title, description, intro and FAQs answer them directly and clearly:",
+      ...d.aiQuestions.slice(0, 10).map((q) => `- ${q}`)] : []),
     "",
     "Headings on the page:",
     ...d.headings.slice(0, 40).map((h) => `${"  ".repeat(h.level - 2)}H${h.level}: ${h.text}`),

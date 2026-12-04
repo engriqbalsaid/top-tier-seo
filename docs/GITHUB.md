@@ -76,3 +76,8 @@ To use it: add **Checks: Read-only** to the App (App settings → Permissions) a
 installation (GitHub emails you, or Settings → Applications → Configure); add the `auto_optimize` cron line from
 `docs/HOSTINGER.md`; keep `change_requests` running every 15 minutes. Only changes the automation wrote are ever
 merged automatically; people's changes still need a person to merge.
+
+**AI search questions first.** Each tracked question on **AI search visibility** has a page that should answer it
+(matched from the question's words, or set by hand). The weekly check records whether that page is cited and flags
+lost citations in the Activity log; the nightly automation works on those pages first and asks Claude to make the new
+title and description answer the questions.

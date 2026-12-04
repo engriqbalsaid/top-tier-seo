@@ -92194,6 +92194,255 @@ function robotsAiAccess(robotsTxt) {
 var BUSINESS_TYPES = /^(Organization|LocalBusiness|HomeAndConstructionBusiness|HVACBusiness|Plumber|HousePainter|Electrician|GeneralContractor|RoofingContractor|ProfessionalService)$/;
 var hasBusinessSchema = (types) => types.some((t) => BUSINESS_TYPES.test(t));
 
+// src/lib/seo/target-pages.ts
+var STOP = /* @__PURE__ */ new Set([
+  "a",
+  "an",
+  "the",
+  "in",
+  "on",
+  "at",
+  "of",
+  "for",
+  "to",
+  "and",
+  "or",
+  "with",
+  "from",
+  "by",
+  "is",
+  "are",
+  "my",
+  "me",
+  "near",
+  "best",
+  "top",
+  "how",
+  "what",
+  "why",
+  "when",
+  "can",
+  "do",
+  "does",
+  "i",
+  "you",
+  "your",
+  "it",
+  "uae",
+  "\u0641\u064A",
+  "\u0645\u0646",
+  "\u0639\u0644\u0649",
+  "\u0627\u0644\u0649",
+  "\u0625\u0644\u0649",
+  "\u0648",
+  "\u0639\u0646",
+  "\u0645\u0639",
+  "\u0623\u0641\u0636\u0644",
+  "\u0627\u0641\u0636\u0644",
+  "\u0643\u064A\u0641",
+  "\u0645\u0627",
+  "\u0647\u0644",
+  "\u0627\u0644\u0625\u0645\u0627\u0631\u0627\u062A",
+  "\u0627\u0644\u0627\u0645\u0627\u0631\u0627\u062A"
+]);
+var WEAK = /* @__PURE__ */ new Set(["dubai", "\u062F\u0628\u064A", "service", "services", "company", "\u062E\u062F\u0645\u0627\u062A", "\u062E\u062F\u0645\u0629", "\u0634\u0631\u0643\u0629"]);
+var ROUTE = /* @__PURE__ */ new Set(["area", "blog", "ar", "\u0645\u0646\u0627\u0637\u0642", "\u0645\u062F\u0648\u0646\u0629"]);
+var EXTRA_WORD_PENALTY = 0.15;
+var KIND_RANK = { service: 3, sub_service: 3, home: 3, service_area: 2, area: 2, project: 1, static: 1, other: 1, blog: 0, blog_index: 0 };
+var AR_SAME = { "\u062A\u0635\u0644\u064A\u062D": "\u0627\u0635\u0644\u0627\u062D", "\u0635\u0644\u0627\u062D": "\u0627\u0635\u0644\u0627\u062D" };
+function arabicFold(t) {
+  if (!/[\u0600-\u06FF]/.test(t)) return t;
+  let w = t.replace(/[أإآ]/g, "\u0627").replace(/ى/g, "\u064A");
+  if (w.length > 4 && w.startsWith("\u0627\u0644")) w = w.slice(2);
+  return AR_SAME[w] ?? w;
+}
+function tokens(text3) {
+  return (text3.toLowerCase().normalize("NFKC").match(/[\p{L}\p{N}]+/gu) ?? []).map(arabicFold).map((t) => t.length > 4 && /[a-z]s$/.test(t) && !t.endsWith("ss") ? t.slice(0, -1) : t).map((t) => t.length > 5 && /[a-z]ing$/.test(t) ? t.slice(0, -3) : t).filter((t) => t.length > 1 && !STOP.has(t));
+}
+var decode = (p) => {
+  try {
+    return decodeURI(p);
+  } catch {
+    return p;
+  }
+};
+function textMatch(keyword, locale, pages) {
+  const kw = [...new Set(tokens(keyword))];
+  if (!kw.length) return null;
+  const weight = (t) => WEAK.has(t) ? 0.2 : 1;
+  const total = kw.reduce((s, t) => s + weight(t), 0);
+  const scored = pages.filter((p) => p.locale === locale && p.page_type !== "blog_index").map((p) => {
+    const pathT = new Set(tokens(decode(p.path).replace(/[/-]/g, " ")));
+    const textT = new Set(tokens(`${p.title ?? ""} ${p.h1 ?? ""}`));
+    let got = 0, score = 0;
+    for (const t of kw) {
+      const inPath = pathT.has(t), inText = textT.has(t);
+      if (inPath || inText) got += weight(t);
+      score += weight(t) * ((inPath ? 1 : 0) + (inText ? 0.8 : 0));
+    }
+    const extra = [...pathT].filter((t) => !kw.includes(t) && !WEAK.has(t) && !ROUTE.has(t)).length;
+    const bonus = (p.page_type === "service" || p.page_type === "sub_service" ? 0.3 : 0) - extra * EXTRA_WORD_PENALTY - decode(p.path).length / 1e3;
+    return { page_id: p.id, coverage: got / total, score: score + bonus, kind: KIND_RANK[p.page_type] ?? 1 };
+  }).filter((s) => s.coverage > 0).sort((a, b) => b.score - a.score);
+  const [best, second] = scored;
+  if (!best || best.coverage < 0.6) return null;
+  if (second && second.score > best.score / 1.25 && second.coverage >= best.coverage && best.kind <= second.kind) return null;
+  return { page_id: best.page_id, coverage: best.coverage };
+}
+async function assignTargetPages(db, now = /* @__PURE__ */ new Date()) {
+  const { data: kwData, error: error62 } = await db.from("seo_keywords").select("id, keyword, normalized, locale").is("target_page_id", null).limit(2e3);
+  if (error62) throw new Error(`Could not read keywords: ${error62.message}`);
+  const kws = kwData ?? [];
+  const result = { checked: kws.length, assigned: 0, by: { search_console: 0, rank_tracking: 0, text_match: 0 }, unmatched: [] };
+  if (!kws.length) return result;
+  const { data: pageData } = await db.from("seo_pages").select("id, path, locale, page_type, title, h1").is("removed_at", null).eq("in_sitemap", true).limit(5e3);
+  const pages = pageData ?? [];
+  const pageById = new Map(pages.map((p) => [p.id, p]));
+  const choice = /* @__PURE__ */ new Map();
+  const since = new Date(now.getTime() - 90 * 864e5).toISOString().slice(0, 10);
+  const byQuery = new Map(kws.map((k) => [`${k.normalized}|${k.locale}`, k.id]));
+  const queries = [...new Set(kws.map((k) => k.normalized))];
+  for (let i = 0; i < queries.length; i += 100) {
+    const { data: qs } = await db.from("gsc_queries").select("id, query, locale").in("query", queries.slice(i, i + 100));
+    const qRows = qs ?? [];
+    if (!qRows.length) continue;
+    const { data: qp } = await db.from("gsc_daily_query_page").select("query_id, page_id, impressions").in("query_id", qRows.map((q) => q.id)).gte("date", since).limit(5e4);
+    const sums = /* @__PURE__ */ new Map();
+    for (const r of qp ?? []) {
+      const m = sums.get(r.query_id) ?? /* @__PURE__ */ new Map();
+      m.set(r.page_id, (m.get(r.page_id) ?? 0) + Number(r.impressions));
+      sums.set(r.query_id, m);
+    }
+    for (const q of qRows) {
+      const kwId = byQuery.get(`${q.query.toLowerCase()}|${q.locale}`);
+      const m = sums.get(q.id);
+      if (!kwId || !m) continue;
+      const [best] = [...m.entries()].filter(([pid]) => pageById.get(pid)?.locale === q.locale).sort((a, b) => b[1] - a[1]);
+      if (best && best[1] > 0) choice.set(kwId, { page_id: best[0], method: "search_console" });
+    }
+  }
+  const rest = kws.filter((k) => !choice.has(k.id));
+  for (let i = 0; i < rest.length; i += 200) {
+    const ids = rest.slice(i, i + 200).map((k) => k.id);
+    const { data: ranks } = await db.from("keyword_rank_history").select("keyword_id, page_id, checked_on").in("keyword_id", ids).not("page_id", "is", null).order("checked_on", { ascending: false }).limit(5e3);
+    for (const r of ranks ?? []) {
+      if (!choice.has(r.keyword_id) && pageById.has(r.page_id)) choice.set(r.keyword_id, { page_id: r.page_id, method: "rank_tracking" });
+    }
+  }
+  for (const k of kws) {
+    if (choice.has(k.id)) continue;
+    const m = textMatch(k.keyword, k.locale, pages);
+    if (m) choice.set(k.id, { page_id: m.page_id, method: "text_match" });
+    else result.unmatched.push(k.keyword);
+  }
+  const byPage = /* @__PURE__ */ new Map();
+  for (const [kwId, c] of choice) {
+    const g = byPage.get(c.page_id) ?? { ids: [], methods: [] };
+    g.ids.push(kwId);
+    g.methods.push(c.method);
+    byPage.set(c.page_id, g);
+  }
+  for (const [pageId, g] of byPage) {
+    const { data: data2, error: e } = await db.from("seo_keywords").update({ target_page_id: pageId }).in("id", g.ids).is("target_page_id", null).select("id");
+    if (e) throw new Error(`Could not save target pages: ${e.message}`);
+    const saved = new Set((data2 ?? []).map((r) => r.id));
+    g.ids.forEach((id, i) => {
+      if (saved.has(id)) {
+        result.assigned++;
+        result.by[g.methods[i]]++;
+      }
+    });
+  }
+  return result;
+}
+
+// src/lib/ai/visibility-targets.ts
+var NEEDS_WORK = /* @__PURE__ */ new Set(["lost", "not_cited", "other_page"]);
+var STATUS_LABEL = {
+  page_cited: "page cited",
+  other_page: "another page cited",
+  lost: "citation lost",
+  not_cited: "not cited",
+  unknown: "not asked yet"
+};
+function normUrl(u) {
+  try {
+    const x = new URL(u);
+    let path5 = x.pathname;
+    try {
+      path5 = decodeURI(path5);
+    } catch {
+    }
+    if (path5.length > 1) path5 = path5.replace(/\/+$/, "");
+    return `${x.hostname.toLowerCase().replace(/^www\./, "")}${path5}`;
+  } catch {
+    return null;
+  }
+}
+function citationStatus(targetUrl, checks) {
+  const ok = checks.filter((c) => !c.error);
+  if (!ok.length) return "unknown";
+  const target = targetUrl ? normUrl(targetUrl) : null;
+  const citesTarget = (c) => !!target && c.cited_urls.some((u) => normUrl(u) === target);
+  const [latest, ...older] = ok;
+  if (!target) return latest.site_cited ? "other_page" : "not_cited";
+  if (citesTarget(latest)) return "page_cited";
+  if (older.some(citesTarget)) return "lost";
+  return latest.site_cited ? "other_page" : "not_cited";
+}
+async function promptStatuses(db) {
+  const { data: prompts, error: error62 } = await db.from("ai_visibility_prompts").select("id, prompt, locale, target_page_id").eq("active", true);
+  if (error62) throw new Error(`Could not read AI questions: ${error62.message}`);
+  const list = prompts ?? [];
+  if (!list.length) return [];
+  const targetIds = [...new Set(list.map((p) => p.target_page_id).filter((x) => !!x))];
+  const [{ data: pages }, { data: checks }] = await Promise.all([
+    targetIds.length ? db.from("seo_pages").select("id, url, path, alternate_page_id").in("id", targetIds) : Promise.resolve({ data: [] }),
+    db.from("ai_visibility_checks").select("prompt_id, site_cited, cited_urls, error, checked_at").in("prompt_id", list.map((p) => p.id)).order("checked_at", { ascending: false }).limit(list.length * 8)
+  ]);
+  const pageById = new Map((pages ?? []).map((p) => [p.id, p]));
+  const byPrompt = /* @__PURE__ */ new Map();
+  for (const c of checks ?? []) {
+    const a = byPrompt.get(c.prompt_id) ?? [];
+    if (a.length < 4) a.push(c);
+    byPrompt.set(c.prompt_id, a);
+  }
+  return list.map((p) => {
+    const page = p.target_page_id ? pageById.get(p.target_page_id) : void 0;
+    return {
+      prompt_id: p.id,
+      prompt: p.prompt,
+      locale: p.locale,
+      target_page_id: page?.id ?? null,
+      target_path: page?.path ?? null,
+      alternate_page_id: page?.alternate_page_id ?? null,
+      status: citationStatus(page?.url ?? null, byPrompt.get(p.id) ?? [])
+    };
+  });
+}
+function priorityPages(statuses) {
+  const out = /* @__PURE__ */ new Map();
+  for (const s of statuses) {
+    if (!s.target_page_id || !NEEDS_WORK.has(s.status)) continue;
+    for (const id of [s.target_page_id, s.alternate_page_id]) if (id) out.set(id, [...out.get(id) ?? [], s.prompt]);
+  }
+  return out;
+}
+async function assignPromptTargets(db) {
+  const { data: prompts } = await db.from("ai_visibility_prompts").select("id, prompt, locale").is("target_page_id", null).is("target_method", null);
+  const list = prompts ?? [];
+  if (!list.length) return { checked: 0, assigned: 0 };
+  const { data: pages } = await db.from("seo_pages").select("id, path, locale, page_type, title, h1").is("removed_at", null).eq("in_sitemap", true).limit(5e3);
+  let assigned = 0;
+  for (const p of list) {
+    const m = textMatch(p.prompt, p.locale, pages ?? []);
+    if (!m) continue;
+    const { error: error62 } = await db.from("ai_visibility_prompts").update({ target_page_id: m.page_id, target_method: "auto" }).eq("id", p.id);
+    if (!error62) assigned++;
+  }
+  return { checked: list.length, assigned };
+}
+
 // src/lib/runner/jobs/ai-visibility.ts
 var BRAND_NAMES = ["Top Tier Technical Services", "Top Tier Technical", "TopTier", "Top Tier", "\u062A\u0648\u0628 \u062A\u064A\u0631"];
 async function readiness(ctx, origin) {
@@ -92227,7 +92476,7 @@ var aiVisibility = async (ctx) => {
   const settings = await loadSettings(ctx.db);
   const site = new URL(settings.site_url);
   const errors2 = [];
-  const counts = { questions: 0, checked: 0, mentioned: 0, cited: 0, failed: 0, searches: 0, cost_usd: 0 };
+  const counts = { questions: 0, checked: 0, mentioned: 0, cited: 0, failed: 0, searches: 0, cost_usd: 0, targets_assigned: 0, page_cited: 0, needs_work: 0, lost: 0 };
   const ready = await readiness(ctx, site.origin);
   if (!ctx.dryRun) {
     const { error: error62 } = await ctx.db.from("ai_readiness_checks").insert(ready);
@@ -92299,11 +92548,35 @@ var aiVisibility = async (ctx) => {
       }
     }
   }
+  if (!ctx.dryRun && !ctx.signal.aborted) {
+    try {
+      counts.targets_assigned = (await assignPromptTargets(ctx.db)).assigned;
+      for (const st of await promptStatuses(ctx.db)) {
+        if (st.status === "page_cited") counts.page_cited++;
+        if (st.status === "lost" || st.status === "not_cited" || st.status === "other_page") counts.needs_work++;
+        if (st.status === "lost") {
+          counts.lost++;
+          await ctx.db.from("activity_logs").insert({
+            actor_type: "system",
+            actor_label: "AI search visibility",
+            module: "ai_search",
+            action: "ai_visibility.citation_lost",
+            entity_type: "ai_visibility_prompt",
+            entity_id: st.prompt_id,
+            details: { question: st.prompt, page: st.target_path, status: STATUS_LABEL[st.status] }
+          });
+        }
+      }
+    } catch (e) {
+      errors2.push({ step: "targets", message: e.message });
+    }
+  }
   counts.cost_usd = Math.round(counts.cost_usd * 1e4) / 1e4;
   const blocked = Object.entries(ready.robots).filter(([, v]) => v === "blocked").map(([k]) => k);
   const summary = [
     ctx.dryRun ? `Dry run: would ask ${list.length} question(s)` : `${counts.checked} of ${list.length} question(s) answered`,
     counts.checked ? `mentioned in ${counts.mentioned}, site cited in ${counts.cited}` : null,
+    counts.page_cited || counts.needs_work ? `right page cited for ${counts.page_cited}, ${counts.needs_work} page(s) need work${counts.lost ? ` (${counts.lost} lost their citation)` : ""}` : null,
     `llms.txt ${ready.llms_txt.status === 200 ? "present" : "missing"}`,
     blocked.length ? `robots.txt blocks ${blocked.join(", ")}` : null,
     counts.cost_usd ? `$${counts.cost_usd.toFixed(2)}` : null
@@ -92436,7 +92709,7 @@ __export(external_exports, {
   currencyCode: () => currencyCode2,
   custom: () => custom,
   date: () => date2,
-  decode: () => decode2,
+  decode: () => decode3,
   decodeAsync: () => decodeAsync2,
   deepPartial: () => deepPartial,
   describe: () => describe3,
@@ -92843,7 +93116,7 @@ __export(core_exports2, {
   config: () => config,
   createStandardJSONSchemaMethod: () => createStandardJSONSchemaMethod,
   createToJSONSchemaMethod: () => createToJSONSchemaMethod,
-  decode: () => decode,
+  decode: () => decode2,
   decodeAsync: () => decodeAsync,
   describe: () => describe2,
   encode: () => encode2,
@@ -94193,7 +94466,7 @@ var _decode = (_Err) => {
   };
   return fn;
 };
-var decode = /* @__PURE__ */ _decode($ZodRealError);
+var decode2 = /* @__PURE__ */ _decode($ZodRealError);
 var _encodeAsync = (_Err) => {
   const parseAsync3 = _parseAsync(_Err);
   const fn = async (schema, value, _ctx, _params) => {
@@ -109558,7 +109831,7 @@ var parseAsync2 = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse2 = /* @__PURE__ */ _safeParse(ZodRealError);
 var safeParseAsync2 = /* @__PURE__ */ _safeParseAsync(ZodRealError);
 var encode3 = /* @__PURE__ */ _encode(ZodRealError);
-var decode2 = /* @__PURE__ */ _decode(ZodRealError);
+var decode3 = /* @__PURE__ */ _decode(ZodRealError);
 var encodeAsync2 = /* @__PURE__ */ _encodeAsync(ZodRealError);
 var decodeAsync2 = /* @__PURE__ */ _decodeAsync(ZodRealError);
 var safeEncode2 = /* @__PURE__ */ _safeEncode(ZodRealError);
@@ -109718,7 +109991,7 @@ var ZodType = /* @__PURE__ */ $constructor("ZodType", (inst, def) => {
     return encode3(this, data2, params, { callee: _encode2 });
   },
   decode: function _decode2(data2, params) {
-    return decode2(this, data2, params, { callee: _decode2 });
+    return decode3(this, data2, params, { callee: _decode2 });
   },
   encodeAsync: async function _encodeAsync2(data2, params) {
     return await encodeAsync2(this, data2, params, { callee: _encodeAsync2 });
@@ -112134,6 +112407,11 @@ function draftPrompt(d) {
     "",
     "Searches this page appears for (last 3 months): query | clicks | impressions | position | in title | in H1 | in text",
     ...d.queries.slice(0, 30).map((q) => `${q.query} | ${q.clicks} | ${q.impressions} | ${q.avg_position ?? "-"} | ${q.in_title ? "yes" : "no"} | ${q.in_h1 ? "yes" : "no"} | ${q.in_text ? "yes" : "no"}`),
+    ...d.aiQuestions?.length ? [
+      "",
+      "Questions customers ask AI assistants (ChatGPT, Google AI) that this page should answer, but AI answers do not cite it yet. Make the title, description, intro and FAQs answer them directly and clearly:",
+      ...d.aiQuestions.slice(0, 10).map((q) => `- ${q}`)
+    ] : [],
     "",
     "Headings on the page:",
     ...d.headings.slice(0, 40).map((h) => `${"  ".repeat(h.level - 2)}H${h.level}: ${h.text}`),
@@ -127006,8 +127284,9 @@ var dubaiDayStart = (now) => {
   const d = new Date(now.getTime() + 4 * 36e5);
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - 4 * 36e5).toISOString();
 };
-function pickPages(scores, threshold, exclude) {
-  return scores.filter((s) => s.score < threshold && Number(s.impressions) > 0 && s.failed.some((f) => META_FIXABLE.has(f)) && !exclude.has(s.page_id)).sort((a, b) => Number(b.impressions) * (100 - b.score) - Number(a.impressions) * (100 - a.score));
+function pickPages(scores, threshold, exclude, aiPriority = /* @__PURE__ */ new Map()) {
+  const value = (s) => Number(s.impressions) * (100 - s.score);
+  return scores.filter((s) => s.score < threshold && Number(s.impressions) > 0 && s.failed.some((f) => META_FIXABLE.has(f)) && !exclude.has(s.page_id)).sort((a, b) => Number(aiPriority.has(b.page_id)) - Number(aiPriority.has(a.page_id)) || value(b) - value(a));
 }
 async function advance(ctx, id, mode, note) {
   const steps = mode === "auto" ? ["pending_approval", "approved"] : ["pending_approval"];
@@ -127026,7 +127305,13 @@ var autoOptimize = async (ctx) => {
   if (mode === "off") return { status: "skipped", summary: "Automation is off (Settings \u2192 Automation)" };
   const daily = Number(s?.automation_daily_pages ?? 5), threshold = Number(s?.automation_score_threshold ?? 85);
   const errors2 = [];
-  const counts = { pages_checked: 0, title_changes: 0, skipped: 0, links: 0, cost_usd: 0 };
+  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, skipped: 0, links: 0, cost_usd: 0 };
+  let aiPriority = /* @__PURE__ */ new Map();
+  try {
+    aiPriority = priorityPages(await promptStatuses(ctx.db));
+  } catch (e) {
+    errors2.push({ step: "ai_questions", message: e.message });
+  }
   const { data: today } = await ctx.db.from("change_requests").select("id").eq("created_by", AUTOMATION_USER).eq("kind", "meta").gte("created_at", dubaiDayStart(ctx.now()));
   let remaining = Math.max(0, daily - (today ?? []).length);
   const since = new Date(ctx.now().getTime() - RECENT_DAYS * 864e5).toISOString();
@@ -127049,7 +127334,7 @@ var autoOptimize = async (ctx) => {
   if (client && last2 && remaining > 0) {
     const r = periodRange("3m", last2);
     const { data: scores } = await ctx.db.rpc("content_scores", { p_from: r.from, p_to: r.to });
-    const candidates = pickPages(scores ?? [], threshold, exclude);
+    const candidates = pickPages(scores ?? [], threshold, exclude, aiPriority);
     for (const cand of candidates) {
       if (remaining <= 0 || ctx.signal.aborted) break;
       counts.pages_checked++;
@@ -127073,7 +127358,8 @@ var autoOptimize = async (ctx) => {
         headings: content.headings ?? [],
         text: content.text,
         queries: queries ?? [],
-        failedChecks: cand.failed
+        failedChecks: cand.failed,
+        aiQuestions: [.../* @__PURE__ */ new Set([...aiPriority.get(page.id) ?? [], ...aiPriority.get(page.alternate_page_id) ?? []])]
       };
       remaining--;
       try {
@@ -127109,9 +127395,10 @@ var autoOptimize = async (ctx) => {
           title: `Auto: title and description for ${built.enPath}`,
           source: "ai",
           created_by: AUTOMATION_USER,
-          reason: `${draft.rationale}
+          reason: (`${draft.rationale}
 
-Written automatically: content score ${cand.score} (below ${threshold}); ${cand.failed.filter((f) => META_FIXABLE.has(f)).join(", ")}.`.slice(0, 4e3),
+Written automatically: content score ${cand.score} (below ${threshold}); ${cand.failed.filter((f) => META_FIXABLE.has(f)).join(", ")}.` + (input2.aiQuestions?.length ? `
+AI answers do not cite this page yet for: ${input2.aiQuestions.join(" \xB7 ")}` : "")).slice(0, 4e3),
           page_id: built.mainPageId,
           changes: built.changes,
           content_draft_id: savedDraft?.id ?? null
@@ -127123,7 +127410,14 @@ Written automatically: content score ${cand.score} (below ${threshold}); ${cand.
         }
         await advance(ctx, cr.id, mode, `Written automatically for a content score of ${cand.score}`);
         counts.title_changes++;
-        await log(ctx, "automation.title_change", cr.id, { page: built.enPath, score: cand.score, mode, cost_usd: Math.round(cost * 1e4) / 1e4 });
+        if (input2.aiQuestions?.length) counts.ai_pages++;
+        await log(ctx, "automation.title_change", cr.id, {
+          page: built.enPath,
+          score: cand.score,
+          mode,
+          cost_usd: Math.round(cost * 1e4) / 1e4,
+          ...input2.aiQuestions?.length ? { ai_questions: input2.aiQuestions } : {}
+        });
       } catch (e) {
         if (e instanceof BudgetExceededError) {
           errors2.push({ step: "budget", message: e.message });
@@ -127165,7 +127459,7 @@ Written automatically: content score ${cand.score} (below ${threshold}); ${cand.
   }
   counts.cost_usd = Math.round(counts.cost_usd * 1e4) / 1e4;
   const what = mode === "auto" ? "approved automatically; pull requests open and merge once the website's checks pass" : "waiting for approval";
-  const summary = `${counts.title_changes} title/description change(s) and ${counts.links} link(s) ${what}${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last2 ? "; no Search Console data yet" : ""}`;
+  const summary = `${counts.title_changes} title/description change(s)${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""} and ${counts.links} link(s) ${what}${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last2 ? "; no Search Console data yet" : ""}`;
   const did = counts.title_changes + counts.links > 0;
   return { status: errors2.length ? did ? "partial" : "failed" : "succeeded", counts, errors: errors2.slice(0, 10), summary, costUsd: counts.cost_usd };
 };
@@ -128110,168 +128404,6 @@ var hostMatches = (link, domain2) => {
 function positionOf(organic, domain2) {
   const d = bareDomain(domain2);
   return organic.filter((r) => hostMatches(r.link, d)).sort((a, b) => a.position - b.position)[0] ?? null;
-}
-
-// src/lib/seo/target-pages.ts
-var STOP = /* @__PURE__ */ new Set([
-  "a",
-  "an",
-  "the",
-  "in",
-  "on",
-  "at",
-  "of",
-  "for",
-  "to",
-  "and",
-  "or",
-  "with",
-  "from",
-  "by",
-  "is",
-  "are",
-  "my",
-  "me",
-  "near",
-  "best",
-  "top",
-  "how",
-  "what",
-  "why",
-  "when",
-  "can",
-  "do",
-  "does",
-  "i",
-  "you",
-  "your",
-  "it",
-  "uae",
-  "\u0641\u064A",
-  "\u0645\u0646",
-  "\u0639\u0644\u0649",
-  "\u0627\u0644\u0649",
-  "\u0625\u0644\u0649",
-  "\u0648",
-  "\u0639\u0646",
-  "\u0645\u0639",
-  "\u0623\u0641\u0636\u0644",
-  "\u0627\u0641\u0636\u0644",
-  "\u0643\u064A\u0641",
-  "\u0645\u0627",
-  "\u0647\u0644",
-  "\u0627\u0644\u0625\u0645\u0627\u0631\u0627\u062A",
-  "\u0627\u0644\u0627\u0645\u0627\u0631\u0627\u062A"
-]);
-var WEAK = /* @__PURE__ */ new Set(["dubai", "\u062F\u0628\u064A", "service", "services", "company", "\u062E\u062F\u0645\u0627\u062A", "\u062E\u062F\u0645\u0629", "\u0634\u0631\u0643\u0629"]);
-var ROUTE = /* @__PURE__ */ new Set(["area", "blog", "ar", "\u0645\u0646\u0627\u0637\u0642", "\u0645\u062F\u0648\u0646\u0629"]);
-var EXTRA_WORD_PENALTY = 0.15;
-var KIND_RANK = { service: 3, sub_service: 3, home: 3, service_area: 2, area: 2, project: 1, static: 1, other: 1, blog: 0, blog_index: 0 };
-var AR_SAME = { "\u062A\u0635\u0644\u064A\u062D": "\u0627\u0635\u0644\u0627\u062D", "\u0635\u0644\u0627\u062D": "\u0627\u0635\u0644\u0627\u062D" };
-function arabicFold(t) {
-  if (!/[\u0600-\u06FF]/.test(t)) return t;
-  let w = t.replace(/[أإآ]/g, "\u0627").replace(/ى/g, "\u064A");
-  if (w.length > 4 && w.startsWith("\u0627\u0644")) w = w.slice(2);
-  return AR_SAME[w] ?? w;
-}
-function tokens(text3) {
-  return (text3.toLowerCase().normalize("NFKC").match(/[\p{L}\p{N}]+/gu) ?? []).map(arabicFold).map((t) => t.length > 4 && /[a-z]s$/.test(t) && !t.endsWith("ss") ? t.slice(0, -1) : t).map((t) => t.length > 5 && /[a-z]ing$/.test(t) ? t.slice(0, -3) : t).filter((t) => t.length > 1 && !STOP.has(t));
-}
-var decode3 = (p) => {
-  try {
-    return decodeURI(p);
-  } catch {
-    return p;
-  }
-};
-function textMatch(keyword, locale, pages) {
-  const kw = [...new Set(tokens(keyword))];
-  if (!kw.length) return null;
-  const weight = (t) => WEAK.has(t) ? 0.2 : 1;
-  const total = kw.reduce((s, t) => s + weight(t), 0);
-  const scored = pages.filter((p) => p.locale === locale && p.page_type !== "blog_index").map((p) => {
-    const pathT = new Set(tokens(decode3(p.path).replace(/[/-]/g, " ")));
-    const textT = new Set(tokens(`${p.title ?? ""} ${p.h1 ?? ""}`));
-    let got = 0, score = 0;
-    for (const t of kw) {
-      const inPath = pathT.has(t), inText = textT.has(t);
-      if (inPath || inText) got += weight(t);
-      score += weight(t) * ((inPath ? 1 : 0) + (inText ? 0.8 : 0));
-    }
-    const extra = [...pathT].filter((t) => !kw.includes(t) && !WEAK.has(t) && !ROUTE.has(t)).length;
-    const bonus = (p.page_type === "service" || p.page_type === "sub_service" ? 0.3 : 0) - extra * EXTRA_WORD_PENALTY - decode3(p.path).length / 1e3;
-    return { page_id: p.id, coverage: got / total, score: score + bonus, kind: KIND_RANK[p.page_type] ?? 1 };
-  }).filter((s) => s.coverage > 0).sort((a, b) => b.score - a.score);
-  const [best, second] = scored;
-  if (!best || best.coverage < 0.6) return null;
-  if (second && second.score > best.score / 1.25 && second.coverage >= best.coverage && best.kind <= second.kind) return null;
-  return { page_id: best.page_id, coverage: best.coverage };
-}
-async function assignTargetPages(db, now = /* @__PURE__ */ new Date()) {
-  const { data: kwData, error: error62 } = await db.from("seo_keywords").select("id, keyword, normalized, locale").is("target_page_id", null).limit(2e3);
-  if (error62) throw new Error(`Could not read keywords: ${error62.message}`);
-  const kws = kwData ?? [];
-  const result = { checked: kws.length, assigned: 0, by: { search_console: 0, rank_tracking: 0, text_match: 0 }, unmatched: [] };
-  if (!kws.length) return result;
-  const { data: pageData } = await db.from("seo_pages").select("id, path, locale, page_type, title, h1").is("removed_at", null).eq("in_sitemap", true).limit(5e3);
-  const pages = pageData ?? [];
-  const pageById = new Map(pages.map((p) => [p.id, p]));
-  const choice = /* @__PURE__ */ new Map();
-  const since = new Date(now.getTime() - 90 * 864e5).toISOString().slice(0, 10);
-  const byQuery = new Map(kws.map((k) => [`${k.normalized}|${k.locale}`, k.id]));
-  const queries = [...new Set(kws.map((k) => k.normalized))];
-  for (let i = 0; i < queries.length; i += 100) {
-    const { data: qs } = await db.from("gsc_queries").select("id, query, locale").in("query", queries.slice(i, i + 100));
-    const qRows = qs ?? [];
-    if (!qRows.length) continue;
-    const { data: qp } = await db.from("gsc_daily_query_page").select("query_id, page_id, impressions").in("query_id", qRows.map((q) => q.id)).gte("date", since).limit(5e4);
-    const sums = /* @__PURE__ */ new Map();
-    for (const r of qp ?? []) {
-      const m = sums.get(r.query_id) ?? /* @__PURE__ */ new Map();
-      m.set(r.page_id, (m.get(r.page_id) ?? 0) + Number(r.impressions));
-      sums.set(r.query_id, m);
-    }
-    for (const q of qRows) {
-      const kwId = byQuery.get(`${q.query.toLowerCase()}|${q.locale}`);
-      const m = sums.get(q.id);
-      if (!kwId || !m) continue;
-      const [best] = [...m.entries()].filter(([pid]) => pageById.get(pid)?.locale === q.locale).sort((a, b) => b[1] - a[1]);
-      if (best && best[1] > 0) choice.set(kwId, { page_id: best[0], method: "search_console" });
-    }
-  }
-  const rest = kws.filter((k) => !choice.has(k.id));
-  for (let i = 0; i < rest.length; i += 200) {
-    const ids = rest.slice(i, i + 200).map((k) => k.id);
-    const { data: ranks } = await db.from("keyword_rank_history").select("keyword_id, page_id, checked_on").in("keyword_id", ids).not("page_id", "is", null).order("checked_on", { ascending: false }).limit(5e3);
-    for (const r of ranks ?? []) {
-      if (!choice.has(r.keyword_id) && pageById.has(r.page_id)) choice.set(r.keyword_id, { page_id: r.page_id, method: "rank_tracking" });
-    }
-  }
-  for (const k of kws) {
-    if (choice.has(k.id)) continue;
-    const m = textMatch(k.keyword, k.locale, pages);
-    if (m) choice.set(k.id, { page_id: m.page_id, method: "text_match" });
-    else result.unmatched.push(k.keyword);
-  }
-  const byPage = /* @__PURE__ */ new Map();
-  for (const [kwId, c] of choice) {
-    const g = byPage.get(c.page_id) ?? { ids: [], methods: [] };
-    g.ids.push(kwId);
-    g.methods.push(c.method);
-    byPage.set(c.page_id, g);
-  }
-  for (const [pageId, g] of byPage) {
-    const { data: data2, error: e } = await db.from("seo_keywords").update({ target_page_id: pageId }).in("id", g.ids).is("target_page_id", null).select("id");
-    if (e) throw new Error(`Could not save target pages: ${e.message}`);
-    const saved = new Set((data2 ?? []).map((r) => r.id));
-    g.ids.forEach((id, i) => {
-      if (saved.has(id)) {
-        result.assigned++;
-        result.by[g.methods[i]]++;
-      }
-    });
-  }
-  return result;
 }
 
 // src/lib/runner/jobs/rank-tracking.ts

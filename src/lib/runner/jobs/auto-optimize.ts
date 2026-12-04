@@ -1,12 +1,15 @@
 // Automation (Settings → Automation). Every night:
 //  1. pages scoring below the threshold whose title or description is the problem get a new English + Arabic title and
 //     description from Claude (written from the page's own text and Search Console queries), checked like a person's;
+//     Pages that should answer a tracked AI question but are not cited (AI search visibility) go first, and the
+//     questions are given to Claude so the new text answers them;
 //  2. the best new internal-link suggestions are bundled into one link change.
 // In "draft" mode the changes wait in the Approval center for an admin. In "auto" mode the automation approves them
 // itself (the database allows that only for changes it wrote); the change_requests job then opens the pull request and
 // merges it once every check on it has passed, and verifies the live pages.
 import { AiConfigError, BudgetExceededError, claudeClient } from "@/lib/ai/claude";
 import { writeDraft, type DraftInput } from "@/lib/ai/drafts";
+import { priorityPages, promptStatuses } from "@/lib/ai/visibility-targets";
 import { AUTOMATION_USER } from "@/lib/automation/constants";
 import { buildLinkChanges, buildMetaChanges } from "@/lib/changes/build";
 import { linkProblems } from "@/lib/changes/links";
@@ -28,11 +31,15 @@ const dubaiDayStart = (now: Date) => {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - 4 * 3_600_000).toISOString();
 };
 
-/** Pages worth fixing tonight: below the threshold, with search traffic and a title/description problem, biggest first. */
-export function pickPages(scores: Score[], threshold: number, exclude: Set<string>): Score[] {
+/**
+ * Pages worth fixing tonight: below the threshold, with search traffic and a title/description problem. Pages that
+ * should be cited for an AI question but are not come first; then the biggest opportunity.
+ */
+export function pickPages(scores: Score[], threshold: number, exclude: Set<string>, aiPriority: ReadonlyMap<string, unknown> = new Map()): Score[] {
+  const value = (s: Score) => Number(s.impressions) * (100 - s.score);
   return scores
     .filter((s) => s.score < threshold && Number(s.impressions) > 0 && s.failed.some((f) => META_FIXABLE.has(f)) && !exclude.has(s.page_id))
-    .sort((a, b) => Number(b.impressions) * (100 - b.score) - Number(a.impressions) * (100 - a.score));
+    .sort((a, b) => Number(aiPriority.has(b.page_id)) - Number(aiPriority.has(a.page_id)) || value(b) - value(a));
 }
 
 async function advance(ctx: TaskContext, id: string, mode: string, note: string) {
@@ -55,7 +62,9 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   if (mode === "off") return { status: "skipped", summary: "Automation is off (Settings → Automation)" };
   const daily = Number(s?.automation_daily_pages ?? 5), threshold = Number(s?.automation_score_threshold ?? 85);
   const errors: { step: string; message: string }[] = [];
-  const counts = { pages_checked: 0, title_changes: 0, skipped: 0, links: 0, cost_usd: 0 };
+  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, skipped: 0, links: 0, cost_usd: 0 };
+  let aiPriority = new Map<string, string[]>();
+  try { aiPriority = priorityPages(await promptStatuses(ctx.db)); } catch (e) { errors.push({ step: "ai_questions", message: (e as Error).message }); }
 
   // pages already handled today, and pages changed recently or with a change in progress
   const { data: today } = await ctx.db.from("change_requests").select("id").eq("created_by", AUTOMATION_USER).eq("kind", "meta").gte("created_at", dubaiDayStart(ctx.now()));
@@ -81,7 +90,7 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   if (client && last && remaining > 0) {
     const r = periodRange("3m", last);
     const { data: scores } = await ctx.db.rpc("content_scores", { p_from: r.from, p_to: r.to });
-    const candidates = pickPages((scores ?? []) as Score[], threshold, exclude);
+    const candidates = pickPages((scores ?? []) as Score[], threshold, exclude, aiPriority);
     for (const cand of candidates) {
       if (remaining <= 0 || ctx.signal.aborted) break;
       counts.pages_checked++;
@@ -95,7 +104,8 @@ export const autoOptimize: TaskHandler = async (ctx) => {
       ]);
       if (!content?.text) { counts.skipped++; continue; }
       const input: DraftInput = { page, alternatePath: alt?.path ?? null, headings: (content.headings ?? []) as DraftInput["headings"], text: content.text,
-        queries: (queries ?? []) as DraftInput["queries"], failedChecks: cand.failed };
+        queries: (queries ?? []) as DraftInput["queries"], failedChecks: cand.failed,
+        aiQuestions: [...new Set([...(aiPriority.get(page.id) ?? []), ...(aiPriority.get(page.alternate_page_id) ?? [])])] };
       remaining--;   // a page counts against tonight's limit once Claude has worked on it
       try {
         const { draft, cost, model } = await writeDraft(client, ctx.db, ctx.db, input);
@@ -109,13 +119,16 @@ export const autoOptimize: TaskHandler = async (ctx) => {
         if (problems.length) { counts.skipped++; await log(ctx, "automation.skipped", null, { page: cand.path, problems }); continue; }
         const { data: cr, error } = await ctx.db.from("change_requests").insert({
           kind: "meta", title: `Auto: title and description for ${built.enPath}`, source: "ai", created_by: AUTOMATION_USER,
-          reason: `${draft.rationale}\n\nWritten automatically: content score ${cand.score} (below ${threshold}); ${cand.failed.filter((f) => META_FIXABLE.has(f)).join(", ")}.`.slice(0, 4000),
+          reason: (`${draft.rationale}\n\nWritten automatically: content score ${cand.score} (below ${threshold}); ${cand.failed.filter((f) => META_FIXABLE.has(f)).join(", ")}.` +
+            (input.aiQuestions?.length ? `\nAI answers do not cite this page yet for: ${input.aiQuestions.join(" · ")}` : "")).slice(0, 4000),
           page_id: built.mainPageId, changes: built.changes, content_draft_id: savedDraft?.id ?? null,
         }).select("id").single();
         if (error) { counts.skipped++; if (error.code !== "23505") errors.push({ step: cand.path, message: error.message }); continue; }
         await advance(ctx, cr.id, mode, `Written automatically for a content score of ${cand.score}`);
         counts.title_changes++;
-        await log(ctx, "automation.title_change", cr.id, { page: built.enPath, score: cand.score, mode, cost_usd: Math.round(cost * 10000) / 10000 });
+        if (input.aiQuestions?.length) counts.ai_pages++;
+        await log(ctx, "automation.title_change", cr.id, { page: built.enPath, score: cand.score, mode, cost_usd: Math.round(cost * 10000) / 10000,
+          ...(input.aiQuestions?.length ? { ai_questions: input.aiQuestions } : {}) });
       } catch (e) {
         if (e instanceof BudgetExceededError) { errors.push({ step: "budget", message: e.message }); break; }
         if (ctx.signal.aborted) break;
@@ -152,7 +165,7 @@ export const autoOptimize: TaskHandler = async (ctx) => {
 
   counts.cost_usd = Math.round(counts.cost_usd * 10000) / 10000;
   const what = mode === "auto" ? "approved automatically; pull requests open and merge once the website's checks pass" : "waiting for approval";
-  const summary = `${counts.title_changes} title/description change(s) and ${counts.links} link(s) ${what}` +
+  const summary = `${counts.title_changes} title/description change(s)${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""} and ${counts.links} link(s) ${what}` +
     `${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last ? "; no Search Console data yet" : ""}`;
   const did = counts.title_changes + counts.links > 0;
   return { status: errors.length ? (did ? "partial" : "failed") : "succeeded", counts, errors: errors.slice(0, 10), summary, costUsd: counts.cost_usd };

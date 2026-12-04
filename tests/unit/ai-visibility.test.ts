@@ -95,8 +95,8 @@ function fakeDb(o: { budget?: { spent_usd: number; budget_usd: number } } = {}) 
   const chain = (table: string) => {
     let op = "select", payload: unknown = null, opts: unknown;
     const c: Record<string, unknown> = {};
-    for (const m of ["select", "eq", "in", "order", "limit"]) c[m] = () => c;
-    for (const m of ["insert", "upsert"]) c[m] = (p: unknown, x?: unknown) => { op = m; payload = p; opts = x; return c; };
+    for (const m of ["select", "eq", "in", "order", "limit", "is"]) c[m] = () => c;
+    for (const m of ["insert", "upsert", "update"]) c[m] = (p: unknown, x?: unknown) => { op = m; payload = p; opts = x; return c; };
     c.maybeSingle = async () => ({ data: tables[table] ?? null, error: null });
     c.then = (res: (v: unknown) => unknown) => { if (op !== "select") ops.push({ table, op, payload, opts }); return Promise.resolve({ data: op === "select" ? tables[table] ?? null : null, error: null }).then(res); };
     return c;
