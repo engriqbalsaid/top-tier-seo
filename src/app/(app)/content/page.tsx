@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Pager, pageSlice, parsePage } from "@/components/pager";
 import Link from "next/link";
 import { FilterGroup, FilterRow } from "@/components/filters";
 import { NoDataYet } from "@/components/no-data";
@@ -51,6 +52,7 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
   const counts = new Map<string, number>();
   rows.forEach((r) => r.failed.forEach((c) => counts.set(c, (counts.get(c) ?? 0) + 1)));
   const params = { lang: f.locale, sort, dir };
+  const pg = pageSlice(rows, parsePage(sp));
   const headerParams = { lang: f.locale };
 
   return (
@@ -81,7 +83,7 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
                 </tr>
               </thead>
               <tbody className="divide-y divide-ink-100">
-                {rows.slice(0, 200).map((r) => (
+                {pg.rows.map((r) => (
                   <tr key={r.page_id} className="align-top hover:bg-ink-50">
                     <td className="px-3 py-2">
                       <Link href={`/content/${r.page_id}`} className="font-medium text-ink-900 hover:text-red-700"><Badge className="me-1.5">{r.locale.toUpperCase()}</Badge><bdi>{r.path}</bdi></Link>
@@ -97,6 +99,7 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
               </tbody>
             </table>
           )}
+          <Pager basePath="/content" params={params} page={pg.page} total={rows.length} label="pages" />
         </CardBody>
       </Card>
       <p className="mt-2 text-xs text-ink-500">Open a page to write an AI improvement draft (English + Arabic). A proposed change goes to the Approval center and becomes a pull request on the website only after an admin approves it.</p>

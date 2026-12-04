@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Pager, pageSlice, parsePage } from "@/components/pager";
 import { dismissCannibalization } from "@/app/actions/seo";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { FilterGroup, FilterRow } from "@/components/filters";
@@ -19,7 +20,8 @@ interface Candidate {
 export default async function CannibalizationPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const { supabase, profile } = await requireUser();
   const canEdit = roleAtLeast(profile?.role, "editor");
-  const f = parseFilters(await searchParams);
+  const sp = await searchParams;
+  const f = parseFilters(sp);
   const { data: range } = await supabase.rpc("google_data_range");
   const last = (range as { gsc_last: string | null } | null)?.gsc_last;
   const header = <PageHeader title="Cannibalization" description="Search queries where two or more of your pages in the same language share Google's impressions, so they compete with each other instead of one page ranking strongly." />;
@@ -30,6 +32,7 @@ export default async function CannibalizationPage({ searchParams }: { searchPara
   const rows = (data ?? []) as Candidate[];
   const open = rows.filter((r) => !r.dismissed);
   const periods = PERIODS.filter((p) => p.key !== "7d");
+  const pg = pageSlice(rows, parsePage(sp), 20);
 
   return (
     <>
@@ -39,7 +42,7 @@ export default async function CannibalizationPage({ searchParams }: { searchPara
       </FilterRow>
       {!rows.length ? <Card><CardBody><EmptyState title="No cannibalization found">Each query in this period is dominated by one page.</EmptyState></CardBody></Card> : (
         <div className="space-y-4">
-          {rows.map((r) => (
+          {pg.rows.map((r) => (
             <Card key={r.query_id} className={r.dismissed ? "opacity-70" : ""}>
               <CardBody>
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -88,6 +91,7 @@ export default async function CannibalizationPage({ searchParams }: { searchPara
               </CardBody>
             </Card>
           ))}
+          {rows.length > 20 && <Card><Pager basePath="/cannibalization" params={{ period: f.period }} page={pg.page} total={rows.length} size={20} label="queries" className="border-t-0" /></Card>}
         </div>
       )}
     </>

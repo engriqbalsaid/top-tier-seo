@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Pager, pageRange, parsePage } from "@/components/pager";
 import { CircleAlert, Info, TriangleAlert } from "lucide-react";
 import { NoDataYet } from "@/components/no-data";
 import { Badge, Card, CardBody, CardHeader, EmptyState, PageHeader, Stat } from "@/components/ui";
@@ -46,10 +47,13 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
   if (!o?.audited) return <>{header}<NoDataYet source="audit" task="technical_audit" /></>;
 
   const code = typeof sp.issue === "string" && ISSUE_INFO[sp.issue] ? sp.issue : null;
-  const [{ data: site }, { data: issuePages }, { data: speed }] = await Promise.all([
+  const page = parsePage(sp);
+  const { from: rowFrom, to: rowTo } = pageRange(page);
+  const [{ data: site }, { data: issuePages, count: issueTotal }, { data: speed }] = await Promise.all([
     supabase.rpc("site_issues"),
-    code ? supabase.from("audit_issues").select("id, details, first_seen_at, seo_pages(path, url, locale)").eq("issue_code", code).is("resolved_at", null).limit(300)
-      : Promise.resolve({ data: null }),
+    code ? supabase.from("audit_issues").select("id, details, first_seen_at, seo_pages(path, url, locale)", { count: "exact" }).eq("issue_code", code).is("resolved_at", null)
+      .order("first_seen_at", { ascending: false }).range(rowFrom, rowTo)
+      : Promise.resolve({ data: null, count: null }),
     supabase.from("seo_pages").select("id, path, url, locale, performance_score, lcp_ms, cls, inp_ms, cwv_source, psi_tested_at")
       .not("psi_tested_at", "is", null).order("performance_score", { ascending: true }).limit(50),
   ]);
@@ -89,7 +93,7 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
 
       {code && (
         <Card className="mt-6" id="pages">
-          <CardHeader title={`${ISSUE_INFO[code].title}: ${(issuePages ?? []).length} page(s)`} description={ISSUE_INFO[code].fix} />
+          <CardHeader title={`${ISSUE_INFO[code].title}: ${(issueTotal ?? 0).toLocaleString("en")} page(s)`} description={ISSUE_INFO[code].fix} />
           <CardBody className="p-0">
             <ul className="divide-y divide-ink-100 text-sm">
               {(issuePages ?? []).map((i) => {
@@ -103,6 +107,7 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
                 );
               })}
             </ul>
+            <Pager basePath="/technical" params={{ issue: code }} page={page} total={issueTotal ?? 0} label="pages" />
           </CardBody>
         </Card>
       )}

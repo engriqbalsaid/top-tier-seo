@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { CircleAlert, CircleCheck, CircleDashed } from "lucide-react";
 import { FilterGroup, FilterRow } from "@/components/filters";
+import { Pager, pageRange, parsePage } from "@/components/pager";
 import { NoDataYet } from "@/components/no-data";
 import { Badge, Card, CardBody, CardHeader, EmptyState, PageHeader, Stat } from "@/components/ui";
 import { runTaskNow } from "@/app/actions/settings";
@@ -53,13 +54,15 @@ export default async function IndexingPage({ searchParams }: { searchParams: Pro
   if (!o || (!o.in_sitemap && !o.last_snapshot)) return <>{header}<NoDataYet source="sitemap" task="index_inspection" /></>;
 
   let query = supabase.from("seo_pages")
-    .select("id, url, path, locale, page_type, index_verdict, index_coverage_state, last_inspected_at, alternate_page_id")
+    .select("id, url, path, locale, page_type, index_verdict, index_coverage_state, last_inspected_at, alternate_page_id", { count: "exact" })
     .eq("in_sitemap", true).is("removed_at", null);
   if (view === "problems") query = query.not("index_verdict", "is", null).neq("index_verdict", "PASS");
   if (view === "unpaired") query = query.is("alternate_page_id", null);
   if (view === "uninspected") query = query.is("last_inspected_at", null);
-  const [{ data: pages }, { data: subs }, { data: settings }] = await Promise.all([
-    query.order("path").limit(500),
+  const page = parsePage(sp);
+  const { from: rowFrom, to: rowTo } = pageRange(page);
+  const [{ data: pages, count: total }, { data: subs }, { data: settings }] = await Promise.all([
+    query.order("path").range(rowFrom, rowTo),
     supabase.from("index_submissions").select("page_id, url, channel, status, message, run_id, submitted_at").order("submitted_at", { ascending: false }).limit(2000),
     supabase.from("seo_settings").select("gsc_site_url").maybeSingle(),
   ]);
@@ -171,7 +174,7 @@ export default async function IndexingPage({ searchParams }: { searchParams: Pro
       </Card>
 
       <div className="mt-6">
-        <FilterRow note={`${pages?.length ?? 0} page(s)${(pages?.length ?? 0) === 500 ? " (first 500)" : ""}`}>
+        <FilterRow note={`${(total ?? 0).toLocaleString("en")} page(s)`}>
           <FilterGroup basePath="/indexing" param="view" options={VIEWS} current={view} params={{ view }} label="Pages to show" />
         </FilterRow>
         <Card>
@@ -223,6 +226,7 @@ export default async function IndexingPage({ searchParams }: { searchParams: Pro
                 </tbody>
               </table>
             )}
+            <Pager basePath="/indexing" params={{ view }} page={page} total={total ?? 0} label="pages" />
           </CardBody>
         </Card>
         <p className="mt-2 text-xs text-ink-500">
