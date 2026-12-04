@@ -1,5 +1,6 @@
 import { AiConfigError, assertBudget, BudgetExceededError, claudeClient, recordAiUsage } from "@/lib/ai/claude";
 import { analyzeAnswer, askWithSearch, hasBusinessSchema, robotsAiAccess, type Brand, type Competitor } from "@/lib/ai/visibility";
+import { assignPromptTargets, promptStatuses, STATUS_LABEL } from "@/lib/ai/visibility-targets";
 import type { TaskContext, TaskHandler } from "../tasks";
 import { loadSettings, numParam } from "./common";
 
@@ -41,7 +42,7 @@ export const aiVisibility: TaskHandler = async (ctx) => {
   const settings = await loadSettings(ctx.db);
   const site = new URL(settings.site_url);
   const errors: { step: string; message: string }[] = [];
-  const counts = { questions: 0, checked: 0, mentioned: 0, cited: 0, failed: 0, searches: 0, cost_usd: 0 };
+  const counts = { questions: 0, checked: 0, mentioned: 0, cited: 0, failed: 0, searches: 0, cost_usd: 0, targets_assigned: 0, page_cited: 0, needs_work: 0, lost: 0 };
 
   const ready = await readiness(ctx, site.origin);
   if (!ctx.dryRun) {
@@ -105,11 +106,31 @@ export const aiVisibility: TaskHandler = async (ctx) => {
     }
   }
 
+  // which page should answer each question, and is it cited? Lost citations are flagged in the Activity log; the
+  // nightly automation (Settings → Automation) works on those pages first.
+  if (!ctx.dryRun && !ctx.signal.aborted) {
+    try {
+      counts.targets_assigned = (await assignPromptTargets(ctx.db)).assigned;
+      for (const st of await promptStatuses(ctx.db)) {
+        if (st.status === "page_cited") counts.page_cited++;
+        if (st.status === "lost" || st.status === "not_cited" || st.status === "other_page") counts.needs_work++;
+        if (st.status === "lost") {
+          counts.lost++;
+          await ctx.db.from("activity_logs").insert({ actor_type: "system", actor_label: "AI search visibility", module: "ai_search", action: "ai_visibility.citation_lost",
+            entity_type: "ai_visibility_prompt", entity_id: st.prompt_id, details: { question: st.prompt, page: st.target_path, status: STATUS_LABEL[st.status] } });
+        }
+      }
+    } catch (e) {
+      errors.push({ step: "targets", message: (e as Error).message });
+    }
+  }
+
   counts.cost_usd = Math.round(counts.cost_usd * 10_000) / 10_000;
   const blocked = Object.entries(ready.robots).filter(([, v]) => v === "blocked").map(([k]) => k);
   const summary = [
     ctx.dryRun ? `Dry run: would ask ${list.length} question(s)` : `${counts.checked} of ${list.length} question(s) answered`,
     counts.checked ? `mentioned in ${counts.mentioned}, site cited in ${counts.cited}` : null,
+    counts.page_cited || counts.needs_work ? `right page cited for ${counts.page_cited}, ${counts.needs_work} page(s) need work${counts.lost ? ` (${counts.lost} lost their citation)` : ""}` : null,
     `llms.txt ${ready.llms_txt.status === 200 ? "present" : "missing"}`,
     blocked.length ? `robots.txt blocks ${blocked.join(", ")}` : null,
     counts.cost_usd ? `$${counts.cost_usd.toFixed(2)}` : null,

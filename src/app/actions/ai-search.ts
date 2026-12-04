@@ -46,3 +46,34 @@ export async function deleteVisibilityPrompt(_: ActionState, formData: FormData)
   revalidatePath("/ai-search");
   return { ok: true };
 }
+
+/** Sets the page that should answer a question (a path or full address), or "none". Empty: matched automatically again. */
+export async function setVisibilityPromptTarget(_: ActionState, formData: FormData): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const id = z.uuid().safeParse(formData.get("id"));
+  if (!id.success) return { ok: false, message: "Invalid request." };
+  const raw = String(formData.get("target") ?? "").trim().slice(0, 500);
+  let update: { target_page_id: string | null; target_method: "manual" | null };
+  let label = raw;
+  if (!raw) update = { target_page_id: null, target_method: null };
+  else if (raw.toLowerCase() === "none") update = { target_page_id: null, target_method: "manual" };
+  else {
+    let path = raw;
+    try { path = new URL(raw, "https://x.invalid").pathname; } catch { /* keep */ }
+    try { path = decodeURI(path); } catch { /* keep */ }
+    if (path.length > 1) path = path.replace(/\/+$/, "");
+    const { data: q } = await ctx.supabase.from("ai_visibility_prompts").select("locale").eq("id", id.data).maybeSingle();
+    const { data: page } = await ctx.supabase.from("seo_pages").select("id, path, locale").eq("path", path).is("removed_at", null).maybeSingle();
+    if (!page) return { ok: false, fieldErrors: { target: `No page with the address ${path}` } };
+    if (q && page.locale !== q.locale) return { ok: false, fieldErrors: { target: `Pick a page in the question's language (${q.locale === "ar" ? "Arabic" : "English"})` } };
+    update = { target_page_id: page.id, target_method: "manual" };
+    label = page.path;
+  }
+  const { error } = await ctx.supabase.from("ai_visibility_prompts").update(update).eq("id", id.data);
+  if (error) return { ok: false, message: error.message };
+  await ctx.supabase.rpc("log_activity", { p_module: "ai_search", p_action: "ai_prompt.target_set", p_entity_type: "ai_visibility_prompt", p_entity_id: id.data,
+    p_details: { target: label || "automatic" } });
+  revalidatePath("/ai-search");
+  return { ok: true, message: raw ? "Saved." : "Cleared: matched automatically on the next check." };
+}

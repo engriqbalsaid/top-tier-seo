@@ -1,11 +1,13 @@
 import type { Metadata } from "next";
 import { CircleCheck, CircleX } from "lucide-react";
-import { addVisibilityPrompt, deleteVisibilityPrompt, setVisibilityPromptActive } from "@/app/actions/ai-search";
+import { addVisibilityPrompt, deleteVisibilityPrompt, setVisibilityPromptActive, setVisibilityPromptTarget } from "@/app/actions/ai-search";
 import { runTaskNow } from "@/app/actions/settings";
 import { ActionForm, FieldError, SubmitButton } from "@/components/action-form";
 import { LineChart } from "@/components/charts/line-chart";
 import { Badge, Card, CardBody, CardHeader, EmptyState, Input, Label, PageHeader, Stat } from "@/components/ui";
+import { citationStatus, NEEDS_WORK, STATUS_LABEL, type CitationStatus } from "@/lib/ai/visibility-targets";
 import { requireUser, roleAtLeast } from "@/lib/auth";
+import Link from "next/link";
 import { fmtInt } from "@/lib/format";
 import { formatDubai } from "@/lib/utils";
 
@@ -18,8 +20,15 @@ interface Overview {
 }
 interface Check {
   prompt_id: string; checked_at: string; brand_mentioned: boolean; site_cited: boolean; cited_domains: string[];
-  competitors_mentioned: string[]; answer: string; error: string | null; searches: number; cost_usd: number;
+  competitors_mentioned: string[]; answer: string; error: string | null; searches: number; cost_usd: number; cited_urls: string[];
 }
+interface Prompt {
+  id: string; prompt: string; locale: string; topic: string | null; active: boolean; target_method: string | null;
+  target: { id: string; path: string; url: string } | null;
+}
+const TONE: Record<CitationStatus, "success" | "warning" | "error" | "neutral"> = {
+  page_cited: "success", other_page: "warning", lost: "error", not_cited: "error", unknown: "neutral",
+};
 interface Readiness {
   checked_at: string;
   llms_txt: { status?: number; bytes?: number; has_title?: boolean };
@@ -37,15 +46,31 @@ export default async function AiSearchPage() {
   const canEdit = roleAtLeast(profile?.role, "editor"), isAdmin = roleAtLeast(profile?.role, "admin");
   const [{ data: ov }, { data: prompts }, { data: checks }, { data: ready }, { data: budget }] = await Promise.all([
     supabase.rpc("ai_visibility_overview", { p_days: 90 }),
-    supabase.from("ai_visibility_prompts").select("id, prompt, locale, topic, active").order("locale").order("created_at"),
-    supabase.from("ai_visibility_checks").select("prompt_id, checked_at, brand_mentioned, site_cited, cited_domains, competitors_mentioned, answer, error, searches, cost_usd")
+    supabase.from("ai_visibility_prompts").select("id, prompt, locale, topic, active, target_method, target:seo_pages(id, path, url)").order("locale").order("created_at"),
+    supabase.from("ai_visibility_checks").select("prompt_id, checked_at, brand_mentioned, site_cited, cited_domains, cited_urls, competitors_mentioned, answer, error, searches, cost_usd")
       .order("checked_at", { ascending: false }).limit(500),
     supabase.from("ai_readiness_checks").select("checked_at, llms_txt, robots, schema").order("checked_at", { ascending: false }).limit(1).maybeSingle(),
     supabase.rpc("ai_budget_status"),
   ]);
   const o = ov as Overview | null;
   const latest = new Map<string, Check>();
-  for (const c of (checks ?? []) as Check[]) if (!latest.has(c.prompt_id)) latest.set(c.prompt_id, c);
+  const recent = new Map<string, Check[]>();
+  for (const c of (checks ?? []) as Check[]) {
+    if (!latest.has(c.prompt_id)) latest.set(c.prompt_id, c);
+    const a = recent.get(c.prompt_id) ?? [];
+    if (a.length < 4) a.push(c);
+    recent.set(c.prompt_id, a);
+  }
+  const list = (prompts ?? []) as unknown as Prompt[];
+  const status = new Map(list.map((p) => [p.id, citationStatus(p.target?.url ?? null, recent.get(p.id) ?? [])]));
+  const toImprove = new Map<string, { path: string; questions: string[]; lost: boolean }>();
+  for (const p of list) {
+    const st = status.get(p.id)!;
+    if (!p.active || !p.target || !NEEDS_WORK.has(st)) continue;
+    const e = toImprove.get(p.target.id) ?? { path: p.target.path, questions: [], lost: false };
+    e.questions.push(p.prompt); e.lost ||= st === "lost";
+    toImprove.set(p.target.id, e);
+  }
   const r = ready as Readiness | null;
   const blocked = r ? Object.entries(r.robots).filter(([k, v]) => k !== "error" && v === "blocked").map(([k]) => k) : [];
   const b = budget as { spent_usd: number; budget_usd: number } | null;
@@ -102,12 +127,31 @@ export default async function AiSearchPage() {
       </div>
 
       <Card className="mt-6">
+        <CardHeader title="Pages to improve for AI answers"
+          description="Pages that should answer a tracked question but are not cited for it. The nightly automation (Settings → Automation) rewrites their title and description first, written to answer these questions, when the page scores below the threshold." />
+        <CardBody className="p-0">
+          {!toImprove.size ? <div className="p-5"><EmptyState title="Nothing to improve yet">Appears after a weekly check, for questions with a target page.</EmptyState></div> : (
+            <ul className="divide-y divide-ink-100">
+              {[...toImprove.entries()].sort((a, b) => Number(b[1].lost) - Number(a[1].lost) || b[1].questions.length - a[1].questions.length).map(([id, e]) => (
+                <li key={id} className="px-5 py-3 text-sm">
+                  <p className="font-medium text-ink-900" dir="auto"><Link href={`/content/${id}`} className="hover:underline">{e.path}</Link>
+                    {e.lost && <Badge className="ms-1.5" tone="error">citation lost</Badge>}</p>
+                  <ul className="mt-1 list-disc ps-5 text-xs text-ink-600">{e.questions.map((q) => <li key={q} dir="auto">{q}</li>)}</ul>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardBody>
+      </Card>
+
+      <Card className="mt-6">
         <CardHeader title="Questions" description="Latest answer per question. Open a row to read the answer and the sources." />
         <CardBody className="p-0">
           {!prompts?.length ? <div className="p-5"><EmptyState title="No questions yet" /></div> : (
             <ul className="divide-y divide-ink-100">
-              {prompts.map((p) => {
+              {list.map((p) => {
                 const c = latest.get(p.id);
+                const st = status.get(p.id)!;
                 return (
                   <li key={p.id} className="px-5 py-3">
                     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -126,6 +170,27 @@ export default async function AiSearchPage() {
                             </div>
                           )
                         ) : <p className="mt-1 text-xs text-ink-500">Not asked yet</p>}
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-ink-600">
+                          <span>Page that should answer it:</span>
+                          {p.target ? <Link href={`/content/${p.target.id}`} className="font-medium text-ink-800 hover:underline" dir="auto">{p.target.path}</Link>
+                            : <span className="text-ink-400">{p.target_method === "manual" ? "none" : "not matched yet"}</span>}
+                          {p.target && <span className="text-ink-400">({p.target_method === "manual" ? "chosen" : "matched automatically"})</span>}
+                          {p.target && <Badge tone={TONE[st]}>{STATUS_LABEL[st]}</Badge>}
+                        </div>
+                        {canEdit && (
+                          <details className="mt-1">
+                            <summary className="cursor-pointer text-xs text-ink-500">Change page</summary>
+                            <ActionForm action={setVisibilityPromptTarget} className="mt-1 flex flex-wrap items-start gap-2">
+                              <input type="hidden" name="id" value={p.id} />
+                              <div>
+                                <Input name="target" aria-label="Page address" defaultValue={p.target?.path ?? ""} placeholder={p.locale === "ar" ? "/ar/…" : "/services/…"} className="h-8 w-72 text-xs" dir="auto" />
+                                <FieldError name="target" />
+                              </div>
+                              <SubmitButton variant="secondary" className="h-8 px-2 text-xs">Save</SubmitButton>
+                            </ActionForm>
+                            <p className="mt-1 text-xs text-ink-400">A page address, “none”, or empty to match automatically.</p>
+                          </details>
+                        )}
                       </div>
                       {canEdit && (
                         <div className="flex gap-1">
