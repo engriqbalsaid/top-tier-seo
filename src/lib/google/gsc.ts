@@ -51,16 +51,19 @@ export interface IndexStatusResult {
   crawledAs?: string;
   sitemap?: string[];
   referringUrls?: string[];
+  /** Search Console's own link to this inspection (from inspectionResult, kept with the result). */
+  inspectionResultLink?: string;
 }
 
 /** URL Inspection API (quota: 2,000 per day and 600 per minute per property). */
 export async function inspectUrl(o: GscClientOptions, inspectionUrl: string): Promise<IndexStatusResult> {
-  const res = await googleJson<{ inspectionResult?: { indexStatusResult?: IndexStatusResult } }>({
+  const res = await googleJson<{ inspectionResult?: { indexStatusResult?: IndexStatusResult; inspectionResultLink?: string } }>({
     url: `${API}/v1/urlInspection/index:inspect`,
     token: o.token, fetchImpl: o.fetchImpl, signal: o.signal, onRequest: o.onRequest,
     body: { inspectionUrl, siteUrl: o.siteUrl, languageCode: "en-US" },
   });
-  return res.inspectionResult?.indexStatusResult ?? {};
+  const link = res.inspectionResult?.inspectionResultLink;
+  return { ...(res.inspectionResult?.indexStatusResult ?? {}), ...(link ? { inspectionResultLink: link } : {}) };
 }
 
 /**
