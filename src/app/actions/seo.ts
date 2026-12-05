@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireRole } from "@/lib/auth";
 import {
-  addKeywordsSchema, competitorSchema, dismissSchema, fieldErrors, opportunitySchema, suggestionStatusSchema, trackQuerySchema, updateKeywordSchema,
+  addKeywordsSchema, competitorSchema, dismissSchema, fieldErrors, growthStatusSchema, opportunitySchema, suggestionStatusSchema, trackQuerySchema, updateKeywordSchema,
 } from "@/lib/schemas";
 import { assignTargetPages } from "@/lib/seo/target-pages";
 import type { ActionState } from "./types";
@@ -166,4 +166,19 @@ export async function autoAssignTargetPages(): Promise<ActionState> {
   } catch (e) {
     return { ok: false, message: (e as Error).message };
   }
+}
+
+// ------------------------------------------------------------ growth opportunities
+export async function setGrowthStatus(_: ActionState, formData: FormData): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const parsed = growthStatusSchema.safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return { ok: false, message: "Invalid request." };
+  const { query_id, status, note } = parsed.data;
+  const { error } = await ctx.supabase.from("seo_opportunity_status")
+    .upsert({ query_id, status, note: note ?? null, updated_by: ctx.user.id }, { onConflict: "company_id,query_id" });
+  if (error) return { ok: false, message: dbError(error) };
+  await log(ctx, "opportunities", `opportunity.${status}`, "gsc_query", query_id, { note: note ?? null });
+  revalidatePath("/opportunities");
+  return { ok: true, message: "Saved." };
 }

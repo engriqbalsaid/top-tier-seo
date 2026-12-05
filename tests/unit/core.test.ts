@@ -58,7 +58,7 @@ describe("roles", () => {
 
 describe("module registry", () => {
   it("has the 15 planned modules plus activity and settings, with unique slugs", () => {
-    expect(MODULES.length).toBe(17);
+    expect(MODULES.length).toBe(18);
     expect(new Set(MODULES.map((m) => m.slug)).size).toBe(MODULES.length);
     expect(findModule("approvals")?.phase).toBe(6);
     expect(hrefFor(findModule("")!)).toBe("/");
