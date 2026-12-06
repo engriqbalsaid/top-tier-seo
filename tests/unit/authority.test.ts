@@ -193,6 +193,17 @@ describe("moz_weekly job", () => {
     expect(calls.find((c) => c.fn === "record_api_usage")?.args).toMatchObject({ p_provider: "moz", p_units: 5 });
   });
 
+  it("leaves keyword volumes to Google Ads once it is set up", async () => {
+    const { db, calls } = fakeDb(
+      { seo_settings: settings, competitors: [], seo_keywords: [{ id: "k1", keyword: "ac repair dubai", locale: "en" }] },
+      { moz_quota_status: { used: 0, limit: 10000 }, ingest_referring_domains: { new: 0, lost: 0 } },
+    );
+    const ads = { GOOGLE_ADS_DEVELOPER_TOKEN: "d", GOOGLE_ADS_CLIENT_ID: "c", GOOGLE_ADS_CLIENT_SECRET: "s", GOOGLE_ADS_REFRESH_TOKEN: "r", GOOGLE_ADS_CUSTOMER_ID: "123-456-7890" };
+    const r = await mozWeekly(ctx(db, moz().fetchImpl, { env: { MOZ_API_TOKEN: "moz", ...ads } }));
+    expect(calls.some((c) => c.fn === "ingest_keyword_metrics")).toBe(false);
+    expect(String(r.counts?.keyword_metrics)).toMatch(/Google Ads/);
+  });
+
   it("stops before exceeding the monthly quota", async () => {
     const { db, calls } = fakeDb({ seo_settings: settings, competitors: [] }, { moz_quota_status: { used: 9999, limit: 10000 } });
     const r = await mozWeekly(ctx(db, moz().fetchImpl));

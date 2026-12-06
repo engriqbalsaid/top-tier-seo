@@ -13,7 +13,7 @@ import { RANK_DEPTH_PAGES } from "@/lib/serp/serper";
 export const metadata: Metadata = { title: "Keyword" };
 
 const SOURCES: Record<string, string> = {
-  manual: "added manually", gsc: "added from Search Console", moz: "added from Moz", ai: "suggested by the AI assistant", import: "imported",
+  manual: "added manually", gsc: "added from Search Console", moz: "added from Moz", ai: "suggested by the AI assistant", import: "imported", google_ads: "added from Google Ads Keyword Planner",
 };
 
 const INTENTS = ["informational", "commercial", "transactional", "navigational", "local"] as const;
@@ -24,7 +24,7 @@ export default async function KeywordPage({ params }: { params: Promise<{ id: st
   const { supabase, profile } = await requireUser();
   const canEdit = roleAtLeast(profile?.role, "editor");
   const { data: k } = await supabase.from("seo_keywords")
-    .select("id, keyword, locale, intent, cluster, tracked, source, target_page_id, search_volume, difficulty, metrics_source, metrics_updated_at")
+    .select("id, keyword, locale, intent, cluster, tracked, source, target_page_id, search_volume, difficulty, metrics_source, metrics_updated_at, ads_competition, ads_competition_index, ads_low_bid, ads_high_bid, ads_currency")
     .eq("id", id).maybeSingle();
   if (!k) notFound();
 
@@ -52,8 +52,14 @@ export default async function KeywordPage({ params }: { params: Promise<{ id: st
         <Stat label="Google rank (Dubai)" value={latestSerp ? `#${latestSerp.serp_position}` : serpDays.length ? `not in top ${RANK_DEPTH_PAGES * 10}` : "–"}
           hint={k.tracked ? (latestSerp ? `checked ${latestSerp.date}` : "no check yet") : "not tracked"} />
         <Stat label="Search Console clicks" value={fmtInt(gscClicks)} hint={`${fmtInt(gscImpr)} impressions`} />
-        <Stat label="Search volume" value={k.search_volume == null ? "–" : fmtInt(k.search_volume)} hint={k.metrics_source ? `Moz${k.metrics_source.includes(":") ? ` (${k.metrics_source.split(":")[1]} market)` : ""}${k.metrics_updated_at ? `, ${String(k.metrics_updated_at).slice(0, 10)}` : ""}` : "from Moz, weekly"} />
-        <Stat label="Difficulty" value={k.difficulty == null ? "–" : `${Math.round(Number(k.difficulty))} / 100`} />
+        <Stat label="Search volume" value={k.search_volume == null ? "–" : fmtInt(k.search_volume)}
+          hint={!k.metrics_source ? "Google Ads Keyword Planner, weekly" : `${String(k.metrics_source).startsWith("google_ads") ? "Google Ads Keyword Planner, UAE" : `Moz${String(k.metrics_source).includes(":") ? ` (${String(k.metrics_source).split(":")[1]} market)` : ""}`}${k.metrics_updated_at ? `, ${String(k.metrics_updated_at).slice(0, 10)}` : ""}`} />
+        {k.ads_competition && ["LOW", "MEDIUM", "HIGH"].includes(String(k.ads_competition)) ? (
+          <Stat label="Ads competition" value={`${String(k.ads_competition).charAt(0)}${String(k.ads_competition).slice(1).toLowerCase()}${k.ads_competition_index != null ? ` · ${k.ads_competition_index}` : ""}`}
+            hint={`Paid search, not organic difficulty${k.ads_low_bid != null && k.ads_high_bid != null ? ` · bids ${k.ads_currency ?? ""} ${Number(k.ads_low_bid).toFixed(2)}–${Number(k.ads_high_bid).toFixed(2)}` : ""}`} />
+        ) : (
+          <Stat label="Difficulty" value={k.difficulty == null ? "–" : `${Math.round(Number(k.difficulty))} / 100`} hint={k.difficulty == null ? undefined : "Moz, organic"} />
+        )}
       </div>
 
       <div className="mt-6 grid gap-6 xl:grid-cols-2">

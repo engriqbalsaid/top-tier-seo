@@ -1,3 +1,4 @@
+import { adsConfigured } from "@/lib/google/ads";
 import { bareDomain, keywordMetrics, linkingDomains, MozApiError, MozShapeError, siteMetrics, type MozOptions } from "@/lib/moz/client";
 
 /** Moz error code for "No keyword metrics found for the provided query". */
@@ -11,7 +12,8 @@ import { loadSettings, numParam } from "./common";
  *   1. Domain Authority, spam score and linking root domains for our site and each active competitor
  *   2. our linking domains (new / lost referring domains)
  *   3. each competitor's linking domains (for the link gap)
- *   4. search volume and difficulty for keywords without fresh metrics
+ *   4. search volume and difficulty for keywords without fresh metrics, only while Google Ads is not set up
+ *      (once it is, keyword data comes from Keyword Planner and Moz rows are kept for backlinks)
  * A failing step is recorded and the remaining steps still run.
  */
 export const mozWeekly: TaskHandler = async (ctx) => {
@@ -85,7 +87,8 @@ export const mozWeekly: TaskHandler = async (ctx) => {
 
   const maxKw = numParam(ctx.params, "max_keywords", 100, 0, 5000);
   const locale = typeof ctx.params.moz_locale === "string" ? ctx.params.moz_locale : "en-US";
-  if (maxKw > 0) {
+  if (maxKw > 0 && adsConfigured(ctx.env)) counts.keyword_metrics = "from Google Ads Keyword Planner (google_ads_keywords job)";
+  else if (maxKw > 0) {
     await step("keyword_metrics", 1, async () => {
       const staleBefore = new Date(ctx.now().getTime() - 30 * 86_400_000).toISOString();
       const { data: kws, error } = await ctx.db.from("seo_keywords").select("id, keyword, locale")
