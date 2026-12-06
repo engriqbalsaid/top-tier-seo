@@ -27,6 +27,10 @@ describe("automation", () => {
     expect(await q("select enabled, module from public.scheduled_tasks where task_key = 'auto_optimize'")).toEqual([{ enabled: false, module: "automation" }]);
   });
 
+  it("works through SEO opportunities by default", async () => {
+    expect(await q("select automation_opportunities from public.seo_settings")).toEqual([{ automation_opportunities: true }]);
+  });
+
   it("only editors' settings rules apply: an editor cannot switch it on", async () => {
     await as(db, "authenticated", editor, () => q("update public.seo_settings set automation_mode = 'auto'"));
     expect((await q<{ automation_mode: string }>("select automation_mode from public.seo_settings"))[0].automation_mode).toBe("off");

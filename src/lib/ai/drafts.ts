@@ -35,6 +35,8 @@ export interface DraftInput {
   aiQuestions?: string[];
   /** Cannibalization fix: another page should rank for this query, so this page must stop targeting it. */
   refocus?: { query: string; primaryPath: string };
+  /** SEO opportunity: the search this page should win (band A: on page 1 without clicks; band B: on page 2). */
+  opportunity?: { query: string; band: "A" | "B"; position: number; impressions: number; clicks: number };
 }
 
 export function draftPrompt(d: DraftInput): string {
@@ -53,6 +55,9 @@ export function draftPrompt(d: DraftInput): string {
       ...d.aiQuestions.slice(0, 10).map((q) => `- ${q}`)] : []),
     ...(d.refocus ? ["", `CANNIBALIZATION FIX: this page competes with ${d.refocus.primaryPath} for the search "${d.refocus.query}". That other page is now the one that should rank for it.`,
       `Refocus this page on its own distinct topic (the other searches above that it serves best). Do NOT use "${d.refocus.query}" or a close variant as the focus of the title, H1 or meta description, and pick a different focus_query. Keep it accurate to what the page actually covers.`] : []),
+    ...(d.opportunity ? ["", d.opportunity.band === "A"
+      ? `PRIORITY SEARCH: "${d.opportunity.query}". The page is already on Google's first page for it (average position ${d.opportunity.position}, ${d.opportunity.impressions} impressions) but got ${d.opportunity.clicks} clicks. Make the title and meta description answer this search directly and give a clear reason to click (what is offered, where, why choose it), using the search's words naturally. Keep focus_query = "${d.opportunity.query}".`
+      : `PRIORITY SEARCH: "${d.opportunity.query}". The page is on Google's second page for it (average position ${d.opportunity.position}, ${d.opportunity.impressions} impressions). Use the search's words naturally in the title, the H1 and the meta description so the page is clearly about it. Keep focus_query = "${d.opportunity.query}".`] : []),
     "",
     "Headings on the page:",
     ...d.headings.slice(0, 40).map((h) => `${"  ".repeat(h.level - 2)}H${h.level}: ${h.text}`),

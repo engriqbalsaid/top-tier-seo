@@ -112418,6 +112418,7 @@ function draftPrompt(d) {
       `CANNIBALIZATION FIX: this page competes with ${d.refocus.primaryPath} for the search "${d.refocus.query}". That other page is now the one that should rank for it.`,
       `Refocus this page on its own distinct topic (the other searches above that it serves best). Do NOT use "${d.refocus.query}" or a close variant as the focus of the title, H1 or meta description, and pick a different focus_query. Keep it accurate to what the page actually covers.`
     ] : [],
+    ...d.opportunity ? ["", d.opportunity.band === "A" ? `PRIORITY SEARCH: "${d.opportunity.query}". The page is already on Google's first page for it (average position ${d.opportunity.position}, ${d.opportunity.impressions} impressions) but got ${d.opportunity.clicks} clicks. Make the title and meta description answer this search directly and give a clear reason to click (what is offered, where, why choose it), using the search's words naturally. Keep focus_query = "${d.opportunity.query}".` : `PRIORITY SEARCH: "${d.opportunity.query}". The page is on Google's second page for it (average position ${d.opportunity.position}, ${d.opportunity.impressions} impressions). Use the search's words naturally in the title, the H1 and the meta description so the page is clearly about it. Keep focus_query = "${d.opportunity.query}".`] : [],
     "",
     "Headings on the page:",
     ...d.headings.slice(0, 40).map((h) => `${"  ".repeat(h.level - 2)}H${h.level}: ${h.text}`),
@@ -127298,11 +127299,364 @@ function periodRange(period, lastDate) {
   }
 }
 
+// src/lib/seo/cannibalization.ts
+var SMALL = /* @__PURE__ */ new Set([
+  "the",
+  "and",
+  "for",
+  "from",
+  "with",
+  "in",
+  "on",
+  "at",
+  "of",
+  "to",
+  "a",
+  "an",
+  "is",
+  "or",
+  "by",
+  "near",
+  "me",
+  "dubai",
+  "uae",
+  "\u0641\u064A",
+  "\u0645\u0646",
+  "\u0639\u0644\u0649",
+  "\u0639\u0646",
+  "\u0645\u0639",
+  "\u062F\u0628\u064A"
+]);
+var words = (s) => s.split(/[\s\p{P}]+/u).filter(Boolean);
+function findAnchor(text3, query) {
+  const ws = words(query.trim());
+  for (let len = ws.length; len >= 2; len--) {
+    for (let i = 0; i + len <= ws.length; i++) {
+      const part = ws.slice(i, i + len);
+      if (part.filter((w) => !SMALL.has(w.toLowerCase())).length < Math.min(2, len)) continue;
+      const phrase = part.join(" ");
+      const ctx = contextsAround(text3, phrase, 90, 1)[0];
+      if (ctx) {
+        const plain = ctx.replace(/^…|…$/g, "");
+        const at = plain.toLowerCase().indexOf(phrase.toLowerCase());
+        return { anchor: at >= 0 ? plain.slice(at, at + phrase.length) : phrase, context: ctx };
+      }
+    }
+  }
+  return null;
+}
+function hasQueryWords(text3, query) {
+  const hay = (text3 ?? "").toLowerCase();
+  const ws = words(query.toLowerCase()).filter((w) => w.length >= 2 && !SMALL.has(w));
+  return ws.length > 0 && ws.every((w) => hay.includes(w));
+}
+
+// src/lib/seo/opportunities.ts
+function bandFor(position, clicks) {
+  if (position == null || !Number.isFinite(position)) return null;
+  if (position <= 10.5) return clicks === 0 ? "A" : null;
+  if (position <= 20.5) return "B";
+  if (position <= 50.5) return "C";
+  return "D";
+}
+var words2 = (q) => q.toLowerCase().split(/[\s\p{P}]+/u).filter(Boolean);
+var hasAny = (ws, q, list) => list.some((t) => t.includes(" ") ? q.toLowerCase().includes(t) : ws.includes(t));
+var NAVIGATIONAL = ["top tier", "toptier", "toptiertechservices", "\u062A\u0648\u0628 \u062A\u064A\u0631"];
+var PRICE = [
+  "price",
+  "prices",
+  "pricing",
+  "cost",
+  "costs",
+  "rate",
+  "rates",
+  "charges",
+  "fee",
+  "fees",
+  "quote",
+  "quotation",
+  "cheap",
+  "affordable",
+  "\u0633\u0639\u0631",
+  "\u0627\u0633\u0639\u0627\u0631",
+  "\u0623\u0633\u0639\u0627\u0631",
+  "\u062A\u0643\u0644\u0641\u0629",
+  "\u062A\u0643\u0627\u0644\u064A\u0641",
+  "\u0631\u062E\u064A\u0635"
+];
+var QUESTION_START = [
+  "how",
+  "why",
+  "what",
+  "when",
+  "which",
+  "who",
+  "is",
+  "are",
+  "can",
+  "should",
+  "does",
+  "do",
+  "\u0643\u064A\u0641",
+  "\u0644\u0645\u0627\u0630\u0627",
+  "\u0645\u0627",
+  "\u0645\u0627\u0630\u0627",
+  "\u0645\u062A\u0649",
+  "\u0647\u0644",
+  "\u0643\u0645"
+];
+var INFO = ["diy", "guide", "tips", "meaning", "ways", "ideas", "causes", "signs", "difference", "\u0637\u0631\u064A\u0642\u0629", "\u0627\u0633\u0628\u0627\u0628", "\u0623\u0633\u0628\u0627\u0628", "\u0646\u0635\u0627\u0626\u062D"];
+var COMMERCIAL = ["best", "top", "vs", "versus", "review", "reviews", "compare", "comparison", "recommended", "\u0627\u0641\u0636\u0644", "\u0623\u0641\u0636\u0644"];
+var TRANSACTIONAL = [
+  "near me",
+  "company",
+  "companies",
+  "service",
+  "services",
+  "contractor",
+  "contractors",
+  "repair",
+  "fix",
+  "fixing",
+  "installation",
+  "install",
+  "replacement",
+  "cleaning",
+  "maintenance",
+  "emergency",
+  "24/7",
+  "book",
+  "booking",
+  "hire",
+  "technician",
+  "plumber",
+  "electrician",
+  "handyman",
+  "painter",
+  "painting",
+  "renovation",
+  "fit out",
+  "fitout",
+  "\u0634\u0631\u0643\u0629",
+  "\u0634\u0631\u0643\u0627\u062A",
+  "\u062E\u062F\u0645\u0629",
+  "\u062E\u062F\u0645\u0627\u062A",
+  "\u0635\u064A\u0627\u0646\u0629",
+  "\u062A\u0635\u0644\u064A\u062D",
+  "\u0627\u0635\u0644\u0627\u062D",
+  "\u0625\u0635\u0644\u0627\u062D",
+  "\u062A\u0631\u0643\u064A\u0628",
+  "\u062A\u0646\u0638\u064A\u0641",
+  "\u0641\u0646\u064A",
+  "\u0633\u0628\u0627\u0643",
+  "\u0643\u0647\u0631\u0628\u0627\u0626\u064A",
+  "\u0631\u0642\u0645",
+  "\u0642\u0631\u064A\u0628"
+];
+function classifyIntent(query) {
+  const ws = words2(query);
+  if (!ws.length) return "unclear";
+  if (hasAny(ws, query, NAVIGATIONAL)) return "navigational";
+  if (hasAny(ws, query, PRICE)) return "transactional";
+  if (QUESTION_START.includes(ws[0]) || hasAny(ws, query, INFO)) return "informational";
+  if (hasAny(ws, query, COMMERCIAL)) return "commercial";
+  if (hasAny(ws, query, TRANSACTIONAL)) return "transactional";
+  return "unclear";
+}
+var NOT_A_LEAD = [
+  "job",
+  "jobs",
+  "vacancy",
+  "vacancies",
+  "salary",
+  "career",
+  "careers",
+  "hiring",
+  "course",
+  "courses",
+  "training",
+  "certificate",
+  "license",
+  "licence",
+  "pdf",
+  "wikipedia",
+  "amazon",
+  "noon",
+  "dubizzle",
+  "for sale",
+  "buy",
+  "shop",
+  "\u0648\u0638\u0627\u0626\u0641",
+  "\u0648\u0638\u064A\u0641\u0629",
+  "\u0631\u0627\u062A\u0628",
+  "\u062F\u0648\u0631\u0629",
+  "\u062F\u0648\u0631\u0627\u062A",
+  "\u0644\u0644\u0628\u064A\u0639",
+  "\u0634\u0631\u0627\u0621"
+];
+var SERVICE_PAGES = /* @__PURE__ */ new Set(["home", "service", "sub_service", "service_area", "area"]);
+function classifyRelevance(query, pageType, intent) {
+  if (hasAny(words2(query), query, NOT_A_LEAD)) return { relevance: "low", reason: "Looks like a job, training or shopping search, not a service lead." };
+  if (pageType && SERVICE_PAGES.has(pageType)) {
+    if (intent === "informational") return { relevance: "medium", reason: "Shows a service page, but the searcher wants information." };
+    return { relevance: "high", reason: "Shows a service page for a service you offer." };
+  }
+  if (pageType === "blog") {
+    if (intent === "transactional" || intent === "commercial") return { relevance: "medium", reason: "Buying-intent search landing on a blog post: a service page may serve it better." };
+    return { relevance: "medium", reason: "Informational search on a blog post: brand reach, fewer direct leads." };
+  }
+  return { relevance: "low", reason: pageType ? "Shows a page that is not about a service." : "No page found for this query yet." };
+}
+var GENERIC_CTR = {
+  1: 0.28,
+  2: 0.15,
+  3: 0.1,
+  4: 0.07,
+  5: 0.05,
+  6: 0.04,
+  7: 0.03,
+  8: 0.025,
+  9: 0.02,
+  10: 0.018,
+  11: 0.012,
+  12: 0.011,
+  13: 0.01,
+  14: 9e-3,
+  15: 8e-3,
+  16: 7e-3,
+  17: 7e-3,
+  18: 6e-3,
+  19: 6e-3,
+  20: 5e-3,
+  21: 3e-3
+};
+var MIN_CURVE_IMPRESSIONS = 300;
+function buildCtrCurve(rows) {
+  const byPos = new Map(rows.map((r) => [Number(r.pos), r]));
+  const curve = /* @__PURE__ */ new Map();
+  for (let p = 1; p <= 21; p++) {
+    const r = byPos.get(p);
+    curve.set(p, r && Number(r.impressions) >= MIN_CURVE_IMPRESSIONS ? { ctr: Number(r.clicks) / Number(r.impressions), source: "site" } : { ctr: GENERIC_CTR[p], source: "generic" });
+  }
+  return curve;
+}
+var ctrAt = (curve, position) => curve.get(Math.min(21, Math.max(1, Math.round(position))));
+function targetPosition(band, position) {
+  switch (band) {
+    case "A":
+      return Math.max(1, Math.round(position));
+    // same position: the gap is CTR, not ranking
+    case "B":
+      return 8;
+    case "C":
+      return 15;
+    case "D":
+      return 30;
+  }
+}
+function recommendActions(r, band, relevance, intent) {
+  const out = [];
+  if (!r.page_id) return ["No page of yours shows for this query yet: decide whether a page should target it."];
+  if (relevance === "low") out.push("Low business value: act only if this is a service you offer.");
+  const missing = [r.in_title === false && "title", r.in_h1 === false && "H1"].filter(Boolean);
+  switch (band) {
+    case "A":
+      out.push("Rewrite the title and meta description so the snippet answers this search and invites the click.");
+      if (missing.length) out.push(`Use the query's words in the ${missing.join(" and ")}.`);
+      if (r.page_type !== "blog" && intent !== "informational") out.push("Check FAQ / Service schema so the result shows rich details.");
+      break;
+    case "B":
+      if (missing.length) out.push(`Use the query's words in the ${missing.join(" and ")}.`);
+      if (r.in_text === false) out.push("Add a section that answers this search in the page text.");
+      out.push("Add internal links to this page from related service and area pages, with descriptive anchors.");
+      break;
+    case "C":
+      if (r.in_text === false) out.push("Cover this topic on the page: a dedicated section or FAQ answer.");
+      else out.push("Expand the depth of the section that covers this topic; add an FAQ answer.");
+      if (missing.length) out.push(`Consider the query's words in the ${missing.join(" and ")} if it is the page's main topic.`);
+      out.push("Add internal links from related pages.");
+      break;
+    case "D":
+      out.push(r.in_text === false ? "The page barely covers this: decide whether another page fits better, or a new page for a service you offer." : "Long-term target: strengthen the page's authority (internal and external links) before rewriting it.");
+      break;
+  }
+  if (r.page_count >= 2) out.push("Several of your pages show for this query: check Cannibalization before editing.");
+  return out;
+}
+var INTENT_WEIGHT = { transactional: 1, commercial: 0.8, navigational: 0.5, informational: 0.5, unclear: 0.5 };
+var RELEVANCE_WEIGHT = { high: 1, medium: 0.6, low: 0.1 };
+function reachFactor(position) {
+  if (position <= 10.5) return 1;
+  if (position <= 20.5) return 0.9 - (position - 11) * 0.02;
+  if (position <= 50.5) return 0.6 - (position - 21) * 0.01;
+  return 0.15;
+}
+function priorityScore(impressions, position, relevance, intent) {
+  const volume = Math.min(1, Math.log10(Math.max(0, impressions) + 1) / 4);
+  return Math.round(40 * volume + 25 * reachFactor(position) + 25 * RELEVANCE_WEIGHT[relevance] + 10 * INTENT_WEIGHT[intent]);
+}
+function buildOpportunities(rows, curve, periodDays) {
+  const scale = 28 / Math.max(1, periodDays);
+  const out = [];
+  for (const raw of rows) {
+    const r = {
+      ...raw,
+      clicks: Number(raw.clicks),
+      impressions: Number(raw.impressions),
+      avg_position: raw.avg_position == null ? null : Number(raw.avg_position),
+      page_count: Number(raw.page_count ?? 0)
+    };
+    const band = bandFor(r.avg_position, r.clicks);
+    if (!band || r.avg_position == null) continue;
+    const ctr = r.impressions > 0 ? r.clicks / r.impressions : 0;
+    const intent = classifyIntent(r.query);
+    const { relevance, reason } = classifyRelevance(r.query, r.page_type, intent);
+    const target = targetPosition(band, r.avg_position);
+    const t = ctrAt(curve, target);
+    const est = Math.max(0, r.impressions * scale * (t.ctr - ctr));
+    out.push({
+      ...r,
+      band,
+      ctr,
+      intent,
+      relevance,
+      relevanceReason: reason,
+      actions: recommendActions(r, band, relevance, intent),
+      priority: priorityScore(r.impressions, r.avg_position, relevance, intent),
+      targetPosition: target,
+      estClicks28d: Math.round(est * 10) / 10,
+      estSource: t.source
+    });
+  }
+  return out.sort((a, b) => b.priority - a.priority || b.impressions - a.impressions || a.query.localeCompare(b.query));
+}
+
 // src/lib/runner/jobs/auto-optimize.ts
 var META_FIXABLE = /* @__PURE__ */ new Set(["focus_not_in_title", "focus_not_in_meta", "focus_not_in_h1", "title_length", "meta_length", "low_ctr"]);
 var RECENT_DAYS = 30;
 var OPEN = ["draft", "pending_approval", "approved", "pr_opened", "merged"];
 var LINKS_PER_NIGHT = 5;
+var OPP_MIN_IMPRESSIONS = 50;
+var OPP_LINK_TARGETS = 2;
+var OPP_LINKS_EACH = 2;
+var LINK_SOURCE_TYPES = ["service", "sub_service", "service_area", "area", "blog", "home"];
+function pickOpportunities(list, exclude, n) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const o of [...list].sort((a, b) => b.priority - a.priority || b.impressions - a.impressions)) {
+    if (out.length >= n) break;
+    if (o.status !== "new" || !o.page_id || exclude.has(o.page_id) || seen.has(o.page_id)) continue;
+    if (o.relevance === "low" || o.intent === "navigational" || o.impressions < OPP_MIN_IMPRESSIONS) continue;
+    if (!(o.band === "A" || o.band === "B" && (o.in_title === false || o.in_h1 === false))) continue;
+    seen.add(o.page_id);
+    out.push(o);
+  }
+  return out;
+}
+function pickLinkOpportunities(list, n) {
+  const seen = /* @__PURE__ */ new Set();
+  return [...list].sort((a, b) => b.priority - a.priority).filter((o) => o.status === "new" && o.page_id && (o.band === "B" || o.band === "C") && o.relevance === "high" && o.impressions >= OPP_MIN_IMPRESSIONS && o.query.trim().split(/\s+/).length >= 2 && !seen.has(o.page_id) && !!seen.add(o.page_id)).slice(0, n);
+}
 var dubaiDayStart = (now) => {
   const d = new Date(now.getTime() + 4 * 36e5);
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - 4 * 36e5).toISOString();
@@ -127323,12 +127677,13 @@ async function advance(ctx, id, mode, note) {
 }
 var log = (ctx, action, id, details) => ctx.db.from("activity_logs").insert({ actor_type: "system", actor_label: "Automation", module: "automation", action, entity_type: "change_request", entity_id: id, details });
 var autoOptimize = async (ctx) => {
-  const { data: s } = await ctx.db.from("seo_settings").select("automation_mode, automation_daily_pages, automation_score_threshold").eq("company_id", COMPANY_ID).maybeSingle();
+  const { data: s } = await ctx.db.from("seo_settings").select("automation_mode, automation_daily_pages, automation_score_threshold, automation_opportunities").eq("company_id", COMPANY_ID).maybeSingle();
   const mode = s?.automation_mode ?? "off";
   if (mode === "off") return { status: "skipped", summary: "Automation is off (Settings \u2192 Automation)" };
   const daily = Number(s?.automation_daily_pages ?? 5), threshold = Number(s?.automation_score_threshold ?? 85);
   const errors2 = [];
-  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, skipped: 0, links: 0, cost_usd: 0 };
+  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, opportunity_titles: 0, opportunity_link_suggestions: 0, skipped: 0, links: 0, cost_usd: 0 };
+  const opportunitiesOn = s?.automation_opportunities !== false;
   let aiPriority = /* @__PURE__ */ new Map();
   try {
     aiPriority = priorityPages(await promptStatuses(ctx.db));
@@ -127354,6 +127709,128 @@ var autoOptimize = async (ctx) => {
   }
   const { data: range } = await ctx.db.rpc("google_data_range");
   const last2 = range?.gsc_last;
+  let opportunities = [];
+  if (opportunitiesOn && last2) {
+    try {
+      const r = periodRange("3m", last2);
+      const [{ data: rows }, { data: ctr }] = await Promise.all([
+        ctx.db.rpc("growth_opportunities", { p_from: r.from, p_to: r.to, p_min_impressions: OPP_MIN_IMPRESSIONS }),
+        ctx.db.rpc("gsc_ctr_by_position", { p_from: r.from, p_to: r.to })
+      ]);
+      const days = Math.round((Date.parse(r.to) - Date.parse(r.from)) / 864e5) + 1;
+      opportunities = buildOpportunities(
+        Array.isArray(rows) ? rows : [],
+        buildCtrCurve(Array.isArray(ctr) ? ctr : []),
+        days
+      );
+    } catch (e) {
+      errors2.push({ step: "opportunities", message: e.message });
+    }
+  }
+  const setOpportunity = (o, note) => ctx.db.from("seo_opportunity_status").upsert({ query_id: o.query_id, status: "in_progress", note: note.slice(0, 500), updated_by: null }, { onConflict: "company_id,query_id" });
+  if (client && last2 && remaining > 0 && opportunities.length) {
+    const r = periodRange("3m", last2);
+    let budget = Math.min(remaining, Math.ceil(daily / 2));
+    for (const o of pickOpportunities(opportunities, exclude, budget * 2)) {
+      if (budget <= 0 || ctx.signal.aborted) break;
+      counts.pages_checked++;
+      const { data: page } = await ctx.db.from("seo_pages").select("id, url, path, locale, page_type, title, meta_description, h1, word_count, alternate_page_id").eq("id", o.page_id).maybeSingle();
+      if (!page?.alternate_page_id || exclude.has(page.alternate_page_id)) {
+        counts.skipped++;
+        continue;
+      }
+      const [{ data: content }, { data: queries }, { data: alt }] = await Promise.all([
+        ctx.db.from("page_content").select("text, headings").eq("page_id", page.id).maybeSingle(),
+        ctx.db.rpc("content_page_queries", { p_page_id: page.id, p_from: r.from, p_to: r.to }),
+        ctx.db.from("seo_pages").select("path").eq("id", page.alternate_page_id).maybeSingle()
+      ]);
+      if (!content?.text) {
+        counts.skipped++;
+        continue;
+      }
+      const band = o.band;
+      const input2 = {
+        page,
+        alternatePath: alt?.path ?? null,
+        headings: content.headings ?? [],
+        text: content.text,
+        queries: queries ?? [],
+        failedChecks: [],
+        opportunity: { query: o.query, band, position: Number(o.avg_position), impressions: o.impressions, clicks: o.clicks }
+      };
+      budget--;
+      remaining--;
+      try {
+        const { draft, cost, model } = await writeDraft(client, ctx.db, ctx.db, input2);
+        counts.cost_usd += cost;
+        const own2 = page.locale === "ar" ? draft.ar : draft.en;
+        if (!hasQueryWords(own2.title, o.query)) {
+          counts.skipped++;
+          await log(ctx, "automation.skipped", null, { page: page.path, query: o.query, problems: ["the new title does not use the search's words"] });
+          continue;
+        }
+        const { data: savedDraft } = await ctx.db.from("content_drafts").insert({
+          page_id: page.id,
+          focus_query: draft.focus_query,
+          rationale: draft.rationale,
+          en: draft.en,
+          ar: draft.ar,
+          model,
+          cost_usd: cost,
+          created_by: null
+        }).select("id").maybeSingle();
+        const withH1 = band === "B" && o.in_h1 === false;
+        const built = await buildMetaChanges(ctx.db, page.id, {
+          en: { title: draft.en.title, description: draft.en.meta_description, ...withH1 ? { h1: draft.en.h1 } : {} },
+          ar: { title: draft.ar.title, description: draft.ar.meta_description, ...withH1 ? { h1: draft.ar.h1 } : {} }
+        });
+        if ("error" in built) {
+          counts.skipped++;
+          errors2.push({ step: page.path, message: built.error });
+          continue;
+        }
+        const problems = metaProblems(built.changes);
+        if (problems.length) {
+          counts.skipped++;
+          await log(ctx, "automation.skipped", null, { page: page.path, query: o.query, problems });
+          continue;
+        }
+        const evidence = `Search Console (last 3 months): "${o.query}" \u2014 ${o.impressions} impressions, ${o.clicks} clicks, average position ${o.avg_position} (band ${band}: ${band === "A" ? "page 1 without clicks" : "page 2"}). Estimate, not a measurement: about ${Math.round(o.estClicks28d)} more clicks per 28 days at position ${o.targetPosition}.`;
+        const { data: cr, error: error62 } = await ctx.db.from("change_requests").insert({
+          kind: "meta",
+          title: `Auto: title, description${withH1 ? " and H1" : ""} for ${built.enPath}`.replace(", description for", " and description for") + ` (search: "${o.query}")`,
+          source: "ai",
+          created_by: AUTOMATION_USER,
+          reason: `${draft.rationale}
+
+Written automatically for an SEO opportunity. ${evidence}`.slice(0, 4e3),
+          page_id: built.mainPageId,
+          changes: built.changes,
+          content_draft_id: savedDraft?.id ?? null
+        }).select("id").single();
+        if (error62) {
+          counts.skipped++;
+          if (error62.code !== "23505") errors2.push({ step: page.path, message: error62.message });
+          continue;
+        }
+        await advance(ctx, cr.id, mode, `Written automatically for the search "${o.query}" (band ${band})`);
+        exclude.add(page.id);
+        exclude.add(page.alternate_page_id);
+        await setOpportunity(o, `Automation: title change ${cr.id}`);
+        counts.title_changes++;
+        counts.opportunity_titles++;
+        await log(ctx, "automation.opportunity_title", cr.id, { page: built.enPath, query: o.query, band, mode, cost_usd: Math.round(cost * 1e4) / 1e4 });
+      } catch (e) {
+        if (e instanceof BudgetExceededError) {
+          errors2.push({ step: "budget", message: e.message });
+          break;
+        }
+        if (ctx.signal.aborted) break;
+        counts.skipped++;
+        errors2.push({ step: page.path, message: e.message });
+      }
+    }
+  }
   if (client && last2 && remaining > 0) {
     const r = periodRange("3m", last2);
     const { data: scores } = await ctx.db.rpc("content_scores", { p_from: r.from, p_to: r.to });
@@ -127453,6 +127930,55 @@ AI answers do not cite this page yet for: ${input2.aiQuestions.join(" \xB7 ")}` 
       }
     }
   }
+  const linkTargets = pickLinkOpportunities(opportunities, OPP_LINK_TARGETS);
+  if (linkTargets.length && !ctx.signal.aborted) {
+    try {
+      const { data: livePages } = await ctx.db.from("seo_pages").select("id, path, locale, page_type, alternate_page_id").eq("in_sitemap", true).is("removed_at", null).in("page_type", LINK_SOURCE_TYPES);
+      const live = Array.isArray(livePages) ? livePages : [];
+      const texts = /* @__PURE__ */ new Map();
+      for (let from = 0; live.length; from += 500) {
+        const { data: data2 } = await ctx.db.from("page_content").select("page_id, text").order("page_id").range(from, from + 499);
+        const rows = Array.isArray(data2) ? data2 : [];
+        for (const t of rows) texts.set(t.page_id, t.text);
+        if (rows.length < 500) break;
+      }
+      const targetIds = linkTargets.map((o) => o.page_id);
+      const [{ data: links }, { data: sugg }] = await Promise.all([
+        ctx.db.from("page_links").select("source_page_id, target_page_id").in("target_page_id", targetIds),
+        ctx.db.from("internal_link_suggestions").select("source_page_id, target_page_id").in("target_page_id", targetIds)
+      ]);
+      const taken = new Set([...Array.isArray(links) ? links : [], ...Array.isArray(sugg) ? sugg : []].map((l) => `${l.source_page_id}>${l.target_page_id}`));
+      const typeRank = (t) => LINK_SOURCE_TYPES.indexOf(t);
+      for (const o of linkTargets) {
+        const target = live.find((p) => p.id === o.page_id);
+        const sources = live.filter((p) => p.locale === o.locale && p.id !== o.page_id && p.id !== target?.alternate_page_id && !taken.has(`${p.id}>${o.page_id}`)).sort((a, b) => typeRank(a.page_type) - typeRank(b.page_type) || a.path.localeCompare(b.path));
+        let added = 0;
+        for (const p of sources) {
+          if (added >= OPP_LINKS_EACH) break;
+          const found = findAnchor(texts.get(p.id) ?? "", o.query);
+          if (!found) continue;
+          const { error: error62 } = await ctx.db.from("internal_link_suggestions").insert({
+            source_page_id: p.id,
+            target_page_id: o.page_id,
+            anchor_text: found.anchor,
+            context: found.context,
+            score: 100,
+            status: "new",
+            reason: `SEO opportunity: "${o.query}" is at position ${o.avg_position} (${o.impressions} impressions in 3 months); a link with these words helps the page climb.`
+          });
+          if (error62) {
+            if (error62.code !== "23505") errors2.push({ step: "opportunity_links", message: error62.message });
+            continue;
+          }
+          added++;
+          counts.opportunity_link_suggestions++;
+        }
+        if (added) await setOpportunity(o, `Automation: ${added} internal link suggestion(s) to this page`);
+      }
+    } catch (e) {
+      errors2.push({ step: "opportunity_links", message: e.message });
+    }
+  }
   const { data: openLinks } = await ctx.db.from("change_requests").select("id").eq("kind", "internal_link").eq("created_by", AUTOMATION_USER).in("status", OPEN);
   if (!(openLinks ?? []).length && !ctx.signal.aborted) {
     const { data: sugg } = await ctx.db.from("internal_link_suggestions").select("id, context").eq("status", "new").order("score", { ascending: false }).limit(25);
@@ -127483,7 +128009,7 @@ AI answers do not cite this page yet for: ${input2.aiQuestions.join(" \xB7 ")}` 
   }
   counts.cost_usd = Math.round(counts.cost_usd * 1e4) / 1e4;
   const what = mode === "auto" ? "approved automatically; pull requests open and merge once the website's checks pass" : "waiting for approval";
-  const summary = `${counts.title_changes} title/description change(s)${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""} and ${counts.links} link(s) ${what}${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last2 ? "; no Search Console data yet" : ""}`;
+  const summary = `${counts.title_changes} title/description change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities)` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""} and ${counts.links} link(s) ${what}${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last2 ? "; no Search Console data yet" : ""}`;
   const did = counts.title_changes + counts.links > 0;
   return { status: errors2.length ? did ? "partial" : "failed" : "succeeded", counts, errors: errors2.slice(0, 10), summary, costUsd: counts.cost_usd };
 };

@@ -87,6 +87,7 @@ const automationSchema = z.object({
   automation_mode: z.enum(["off", "draft", "auto"]),
   automation_daily_pages: z.coerce.number().int().min(1, "At least 1").max(20, "At most 20"),
   automation_score_threshold: z.coerce.number().int().min(50, "At least 50").max(100, "At most 100"),
+  automation_opportunities: z.preprocess((v) => v === "on" || v === "true", z.boolean()),
 });
 
 /** Admin: the automation switch (off / draft / fully automatic), nightly page limit and score threshold. */

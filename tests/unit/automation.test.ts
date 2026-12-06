@@ -2,7 +2,8 @@ import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { AUTOMATION_USER } from "@/lib/automation/constants";
-import { autoOptimize, pickPages } from "@/lib/runner/jobs/auto-optimize";
+import { autoOptimize, pickLinkOpportunities, pickOpportunities, pickPages } from "@/lib/runner/jobs/auto-optimize";
+import { buildCtrCurve, buildOpportunities, type OpportunityRow } from "@/lib/seo/opportunities";
 import { changeRequests } from "@/lib/runner/jobs/change-requests";
 import type { TaskContext } from "@/lib/runner/tasks";
 
@@ -27,19 +28,20 @@ describe("choosing pages", () => {
 // ------------------------------------------------------------------ the nightly job with fakes
 
 interface Op { table: string; op: string; payload: unknown; filters: Record<string, unknown> }
-function fakeDb(o: { mode: string; todayCount?: number; pages: Record<string, Record<string, unknown>>; scores: unknown[]; suggestions?: unknown[]; insertError?: string }) {
+function fakeDb(o: { mode: string; todayCount?: number; pages: Record<string, Record<string, unknown>>; scores: unknown[]; suggestions?: unknown[]; insertError?: string; opps?: unknown[]; oppsOff?: boolean; livePages?: unknown[]; contents?: unknown[] }) {
   const ops: Op[] = [];
   let crN = 0;
   const chain = (table: string) => {
     const f: Record<string, unknown> = {};
     let op = "select", payload: unknown = null, single = false;
     const c: Record<string, unknown> = {};
-    for (const m of ["select", "order", "limit", "is", "neq", "not"]) c[m] = () => c;
+    for (const m of ["select", "order", "limit", "is", "neq", "not", "range"]) c[m] = () => c;
     c.eq = (k: string, v: unknown) => { f[k] = v; return c; };
     c.in = (k: string, v: unknown) => { f[k] = v; return c; };
     c.gte = (k: string, v: unknown) => { f[`${k}>=`] = v; return c; };
     c.update = (p: unknown) => { op = "update"; payload = p; return c; };
     c.insert = (p: unknown) => { op = "insert"; payload = p; return c; };
+    c.upsert = (p: unknown) => { op = "upsert"; payload = p; return c; };
     const data = () => {
       if (op !== "select") {
         ops.push({ table, op, payload, filters: { ...f } });
@@ -49,9 +51,10 @@ function fakeDb(o: { mode: string; todayCount?: number; pages: Record<string, Re
         }
         return { data: op === "insert" ? { id: `${table}-1` } : null, error: null };
       }
-      if (table === "seo_settings") return { data: { automation_mode: o.mode, automation_daily_pages: 5, automation_score_threshold: 85 }, error: null };
+      if (table === "seo_settings") return { data: { automation_mode: o.mode, automation_daily_pages: 5, automation_score_threshold: 85, automation_opportunities: !o.oppsOff }, error: null };
       if (table === "change_requests") return { data: f["created_by"] === AUTOMATION_USER && f.kind === "meta" ? Array.from({ length: o.todayCount ?? 0 }, (_, i) => ({ id: `t${i}` })) : [], error: null };
-      if (table === "seo_pages") return { data: o.pages[f.id as string] ?? null, error: null };
+      if (table === "seo_pages") return { data: f.id === undefined ? o.livePages ?? [] : o.pages[f.id as string] ?? null, error: null };
+      if (table === "page_content" && f.page_id === undefined) return { data: o.contents ?? [], error: null };
       if (table === "page_content") return { data: { text: "We repair AC units in Dubai villas and apartments with same-day visits.", headings: [] }, error: null };
       if (table === "internal_link_suggestions") return { data: o.suggestions ?? [], error: null };
       return { data: null, error: null };
@@ -64,6 +67,8 @@ function fakeDb(o: { mode: string; todayCount?: number; pages: Record<string, Re
   const rpc = async (fn: string) => {
     if (fn === "google_data_range") return { data: { gsc_last: "2026-12-01" }, error: null };
     if (fn === "content_scores") return { data: o.scores, error: null };
+    if (fn === "growth_opportunities") return { data: o.opps ?? [], error: null };
+    if (fn === "gsc_ctr_by_position") return { data: [], error: null };
     if (fn === "content_page_queries") return { data: [{ query: "ac repair dubai", clicks: 3, impressions: 400, avg_position: 8, in_title: false, in_h1: false, in_text: true }], error: null };
     if (fn === "ai_budget_status") return { data: { spent_usd: 1, budget_usd: 100 }, error: null };
     return { data: null, error: null };
@@ -156,6 +161,7 @@ function crDb(mode: string, createdBy = AUTOMATION_USER) {
     for (const m of ["select", "in", "order", "limit", "eq"]) c[m] = () => c;
     c.update = (p: unknown) => { op = "update"; payload = p; return c; };
     c.insert = (p: unknown) => { op = "insert"; payload = p; return c; };
+    c.upsert = (p: unknown) => { op = "upsert"; payload = p; return c; };
     const data = table === "change_requests" ? [cr] : table === "seo_settings" ? { site_url: `${SITE}/`, gsc_site_url: null, ga4_property_id: null, automation_mode: mode } : null;
     c.maybeSingle = async () => ({ data, error: null });
     c.then = (res: (v: unknown) => unknown) => { if (op !== "select") ops.push({ table, payload }); return Promise.resolve({ data: op === "select" ? data : null, error: null }).then(res); };
@@ -222,5 +228,97 @@ describe("auto-merge", () => {
     const { db } = crDb("auto"); const g = gh("forbidden");
     const r = await changeRequests(runCtx(db, g.f, g.now));
     expect(JSON.stringify(r.errors)).toMatch(/Checks: Read-only/);
+  });
+});
+
+// ------------------------------------------------------------------ SEO opportunities
+const opp = (o: Partial<OpportunityRow>): OpportunityRow => ({
+  query_id: "q1", query: "ac repair dubai", locale: "en", clicks: 0, impressions: 400, avg_position: 6,
+  page_id: "en1", path: "/services/ac-maintenance-repair-dubai", url: `${SITE}/services/ac-maintenance-repair-dubai`, page_type: "service", page_count: 1,
+  in_title: false, in_h1: false, in_text: true, search_volume: null, difficulty: null, status: "new", status_note: null, status_updated_at: null, ...o,
+});
+const scored = (rows: OpportunityRow[]) => buildOpportunities(rows, buildCtrCurve([]), 91);
+
+describe("choosing opportunities", () => {
+  it("takes open band A searches and band B searches missing from the title or H1, one per page, never brand, low-value or thin ones", () => {
+    const picked = pickOpportunities(scored([
+      opp({ query_id: "a", page_id: "p1" }),                                                 // A
+      opp({ query_id: "a2", page_id: "p1", query: "ac repair company dubai", impressions: 90 }),            // same page: one per page
+      opp({ query_id: "b", page_id: "p2", avg_position: 14, clicks: 2, in_title: false }),  // B, words missing
+      opp({ query_id: "b2", page_id: "p3", avg_position: 14, clicks: 2, in_title: true, in_h1: true }),   // B, words present: needs links instead
+      opp({ query_id: "c", page_id: "p4", avg_position: 30 }),                              // C: content, not a title
+      opp({ query_id: "j", page_id: "p5", query: "ac technician jobs dubai" }),             // low relevance
+      opp({ query_id: "n", page_id: "p6", query: "top tier technical services" }),          // brand
+      opp({ query_id: "t", page_id: "p7", impressions: 20 }),                               // too little evidence
+      opp({ query_id: "d", page_id: "p8", status: "dismissed" }),                           // a person dismissed it
+      opp({ query_id: "x", page_id: "p9" }),                                                // page changed recently
+    ]), new Set(["p9"]), 10);
+    expect(picked.map((o) => o.query_id).sort()).toEqual(["a", "b"]);
+    expect(pickOpportunities(scored([opp({ query_id: "a", page_id: "p1" }), opp({ query_id: "b", page_id: "p2" })]), new Set(), 1)).toHaveLength(1);
+  });
+
+  it("gives links to strong page 2-5 searches whose page already covers them", () => {
+    const picked = pickLinkOpportunities(scored([
+      opp({ query_id: "b", page_id: "p1", avg_position: 14, clicks: 1, in_title: true, in_h1: true }),
+      opp({ query_id: "c", page_id: "p2", avg_position: 30, clicks: 0 }),
+      opp({ query_id: "a", page_id: "p3" }),                                                     // band A: a title, not links
+      opp({ query_id: "w", page_id: "p4", avg_position: 14, query: "plumber" }),                // one word: no safe anchor
+      opp({ query_id: "m", page_id: "p5", avg_position: 14, page_type: "blog", query: "how to fix ac" }),   // not high relevance
+    ]), 5);
+    expect(picked.map((o) => o.query_id).sort()).toEqual(["b", "c"]);
+  });
+});
+
+describe("auto_optimize with SEO opportunities", () => {
+  it("writes the title for the search first, records the evidence and marks the opportunity in progress", async () => {
+    const { db, ops } = fakeDb({ mode: "draft", pages: PAGES, scores: SCORES, opps: [opp({})] });
+    const r = await autoOptimize(ctx(db, claude()));
+    expect(r.counts).toMatchObject({ opportunity_titles: 1, title_changes: 1 });
+    const inserts = ops.filter((o) => o.table === "change_requests" && o.op === "insert").map((o) => o.payload as { title: string; reason: string; page_id: string });
+    expect(inserts).toHaveLength(1);   // the same page is not changed again by the content-score step
+    expect(inserts[0].title).toBe('Auto: title and description for /services/ac-maintenance-repair-dubai (search: "ac repair dubai")');
+    expect(inserts[0].reason).toContain("400 impressions, 0 clicks, average position 6");
+    expect(inserts[0].reason).toContain("Estimate, not a measurement");
+    const status = ops.find((o) => o.table === "seo_opportunity_status")!;
+    expect(status).toMatchObject({ op: "upsert", payload: { query_id: "q1", status: "in_progress" } });
+    expect(ops.some((o) => o.table === "activity_logs" && (o.payload as { action: string }).action === "automation.opportunity_title")).toBe(true);
+  });
+
+  it("files nothing for an opportunity when the new title leaves out the search", async () => {
+    const { db, ops } = fakeDb({ mode: "draft", pages: PAGES, scores: [], opps: [opp({ query: "villa ac servicing jumeirah" })] });
+    const r = await autoOptimize(ctx(db, claude()));
+    expect(r.counts).toMatchObject({ opportunity_titles: 0, skipped: 1 });
+    expect(ops.some((o) => o.table === "change_requests" && o.op === "insert")).toBe(false);
+    expect(ops.some((o) => o.table === "seo_opportunity_status")).toBe(false);
+  });
+
+  it("suggests links to a strong page-2 search from pages that already use its words (service pages first; other languages and pages without the words skipped)", async () => {
+    const live = [
+      { id: "en1", path: "/services/ac-maintenance-repair-dubai", locale: "en", page_type: "service", alternate_page_id: "ar1" },
+      { id: "s1", path: "/areas/jumeirah", locale: "en", page_type: "service_area", alternate_page_id: null },
+      { id: "s2", path: "/blog/summer", locale: "en", page_type: "blog", alternate_page_id: null },
+      { id: "s3", path: "/services/plumbing", locale: "en", page_type: "service", alternate_page_id: null },
+      { id: "ar2", path: "/ar/x", locale: "ar", page_type: "service", alternate_page_id: null },
+    ];
+    const contents = [
+      { page_id: "s1", text: "Jumeirah villas need fast AC repair in Dubai summers, so we keep vans nearby." },
+      { page_id: "s2", text: "When the unit stops, book AC repair before the weekend." },
+      { page_id: "s3", text: "Leaking pipes and blocked drains." },
+      { page_id: "ar2", text: "ac repair dubai" },
+    ];
+    const { db, ops } = fakeDb({ mode: "draft", pages: PAGES, scores: [], livePages: live, contents,
+      opps: [opp({ avg_position: 14, clicks: 1, in_title: true, in_h1: true })] });
+    const r = await autoOptimize(ctx(db, claude()));
+    expect(r.counts).toMatchObject({ opportunity_link_suggestions: 2 });
+    const added = ops.filter((o) => o.table === "internal_link_suggestions" && o.op === "insert").map((o) => o.payload as { source_page_id: string; anchor_text: string; target_page_id: string });
+    expect(added.map((a) => [a.source_page_id, a.anchor_text, a.target_page_id])).toEqual([["s1", "AC repair", "en1"], ["s2", "AC repair", "en1"]]);
+    expect(ops.find((o) => o.table === "seo_opportunity_status")).toMatchObject({ payload: { status: "in_progress" } });
+  });
+
+  it("leaves opportunities alone when that part is switched off", async () => {
+    const { db, ops } = fakeDb({ mode: "draft", pages: PAGES, scores: [], opps: [opp({})], oppsOff: true });
+    const r = await autoOptimize(ctx(db, claude()));
+    expect(r.counts).toMatchObject({ opportunity_titles: 0 });
+    expect(ops.some((o) => o.table === "change_requests" && o.op === "insert")).toBe(false);
   });
 });

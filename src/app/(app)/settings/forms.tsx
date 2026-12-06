@@ -114,7 +114,7 @@ export function RunNow({ taskKey }: { taskKey: string }) {
   );
 }
 
-export interface AutomationValues { automation_mode: "off" | "draft" | "auto"; automation_daily_pages: number; automation_score_threshold: number }
+export interface AutomationValues { automation_mode: "off" | "draft" | "auto"; automation_daily_pages: number; automation_score_threshold: number; automation_opportunities: boolean }
 
 const MODES = [
   { value: "off", label: "Off", text: "Nothing is changed automatically." },
@@ -142,6 +142,13 @@ export function AutomationForm({ values, canEdit }: { values: AutomationValues; 
         <Field name="automation_score_threshold" label="Fix pages scoring below" type="number" min={50} max={100} step="1" defaultValue={values.automation_score_threshold}
           hint="Content optimisation score" error={e.automation_score_threshold} disabled={!canEdit} />
       </div>
+      <label className="flex items-start gap-2 text-sm text-ink-800">
+        <input type="checkbox" name="automation_opportunities" defaultChecked={values.automation_opportunities} disabled={!canEdit} className="mt-0.5 size-4 accent-red-700" />
+        <span>
+          <span className="font-medium text-ink-900">Work through SEO opportunities</span>
+          <span className="block text-ink-600">Up to half of each night&apos;s pages go to the best open opportunities: searches on page 1 with no clicks (A) get a title and description that win the click; page-2 searches (B) get their words into the title and H1. Strong page 2–5 searches also get internal links that use their words.</span>
+        </span>
+      </label>
       <p className="text-xs text-ink-500">
         Automatic changes: page titles and meta descriptions (when they are why a page scores low) and internal links. A page is changed at most once in 30 days.
         Body text, headings and new sections are not changed automatically; they stay as AI drafts on each page. Every change is in the Approval center and the Activity log.

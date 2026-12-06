@@ -49,7 +49,11 @@ export default async function OpportunitiesPage({ searchParams }: { searchParams
     <PageHeader title="SEO growth opportunities"
       description="Search Console queries you already appear for, grouped by how far they are from winning clicks, with the next step for each. Figures are real Search Console data; intent, relevance, priority and click estimates are worked out by the dashboard and labelled." />
   );
-  const { last, from, to, list, curveSiteShare } = await loadOpportunities(supabase, period);
+  const [{ last, from, to, list, curveSiteShare }, { data: auto }] = await Promise.all([
+    loadOpportunities(supabase, period),
+    supabase.from("seo_settings").select("automation_mode, automation_opportunities").maybeSingle(),
+  ]);
+  const automationOn = !!auto && auto.automation_mode !== "off" && auto.automation_opportunities !== false;
   if (!last) return <>{header}<NoDataYet source="Search Console" task="gsc_sync" /></>;
 
   const params: Record<string, string> = { period, band: f.band, status: f.status, intent: f.intent, relevance: f.relevance, lang: f.lang, sort: f.sort, ...(f.q ? { q: f.q } : {}) };
@@ -65,6 +69,14 @@ export default async function OpportunitiesPage({ searchParams }: { searchParams
         <FilterGroup basePath="/opportunities" param="period" options={PERIOD_OPTIONS} current={period} params={params} label="Period" />
         <FilterGroup basePath="/opportunities" param="band" options={BAND_OPTIONS} current={f.band} params={params} label="Band" />
       </FilterRow>
+
+      <p className={`mb-4 rounded-lg px-4 py-2.5 text-sm ${automationOn ? "bg-green-50 text-ink-800" : "bg-ink-100 text-ink-700"}`}>
+        {automationOn ? (
+          <>Automation is working through these every night ({auto?.automation_mode === "auto" ? "fully automatic" : "drafts for approval"}): band A and B searches get a new title and description, strong B and C searches get internal links. Handled ones move to &ldquo;In progress&rdquo;.</>
+        ) : (
+          <>Automation is not working through these. Turn on the automation and &ldquo;Work through SEO opportunities&rdquo; in <Link href="/settings#automation" className="font-medium text-red-700 hover:underline">Settings → Automation</Link>.</>
+        )}
+      </p>
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {BANDS.map((b) => {
@@ -159,6 +171,9 @@ export default async function OpportunitiesPage({ searchParams }: { searchParams
                     </td>
                     <td className="px-3 py-2">
                       {canEdit ? <StatusForm o={o} /> : <Badge>{STATUSES.find((s) => s.key === o.status)?.label}</Badge>}
+                      {o.status_note && <p className="mt-1 max-w-[180px] text-[11px] text-ink-500">{o.status_note.startsWith("Automation: title change ")
+                        ? <Link href={`/approvals?cr=${o.status_note.slice("Automation: title change ".length)}`} className="hover:text-red-700">Automation: title change →</Link>
+                        : o.status_note}</p>}
                     </td>
                   </tr>
                 ))}
