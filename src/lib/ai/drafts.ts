@@ -33,6 +33,8 @@ export interface DraftInput {
   failedChecks: string[];
   /** Questions customers ask AI assistants that this page should answer but is not cited for. */
   aiQuestions?: string[];
+  /** Cannibalization fix: another page should rank for this query, so this page must stop targeting it. */
+  refocus?: { query: string; primaryPath: string };
 }
 
 export function draftPrompt(d: DraftInput): string {
@@ -49,6 +51,8 @@ export function draftPrompt(d: DraftInput): string {
     ...d.queries.slice(0, 30).map((q) => `${q.query} | ${q.clicks} | ${q.impressions} | ${q.avg_position ?? "-"} | ${q.in_title ? "yes" : "no"} | ${q.in_h1 ? "yes" : "no"} | ${q.in_text ? "yes" : "no"}`),
     ...(d.aiQuestions?.length ? ["", "Questions customers ask AI assistants (ChatGPT, Google AI) that this page should answer, but AI answers do not cite it yet. Make the title, description, intro and FAQs answer them directly and clearly:",
       ...d.aiQuestions.slice(0, 10).map((q) => `- ${q}`)] : []),
+    ...(d.refocus ? ["", `CANNIBALIZATION FIX: this page competes with ${d.refocus.primaryPath} for the search "${d.refocus.query}". That other page is now the one that should rank for it.`,
+      `Refocus this page on its own distinct topic (the other searches above that it serves best). Do NOT use "${d.refocus.query}" or a close variant as the focus of the title, H1 or meta description, and pick a different focus_query. Keep it accurate to what the page actually covers.`] : []),
     "",
     "Headings on the page:",
     ...d.headings.slice(0, 40).map((h) => `${"  ".repeat(h.level - 2)}H${h.level}: ${h.text}`),
