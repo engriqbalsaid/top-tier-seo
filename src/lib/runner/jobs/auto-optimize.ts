@@ -4,6 +4,9 @@
 //     Pages that should answer a tracked AI question but are not cited (AI search visibility) go first, and the
 //     questions are given to Claude so the new text answers them;
 //  2. the best new internal-link suggestions are bundled into one link change.
+// With "Work through SEO opportunities" on (the default), up to half of the night's pages go first to the best open
+// SEO opportunities (band A: page 1 without clicks; band B: page 2), with the search given to Claude, and strong
+// band B/C searches get internal-link suggestions that use their words, which step 2 then bundles.
 // In "draft" mode the changes wait in the Approval center for an admin. In "auto" mode the automation approves them
 // itself (the database allows that only for changes it wrote); the change_requests job then opens the pull request and
 // merges it once every check on it has passed, and verifies the live pages.
@@ -16,6 +19,8 @@ import { linkProblems } from "@/lib/changes/links";
 import { metaProblems } from "@/lib/changes/meta";
 import { COMPANY_ID } from "@/lib/constants";
 import { periodRange } from "@/lib/periods";
+import { findAnchor, hasQueryWords } from "@/lib/seo/cannibalization";
+import { buildCtrCurve, buildOpportunities, type Opportunity, type OpportunityRow } from "@/lib/seo/opportunities";
 import type { TaskContext, TaskHandler } from "../tasks";
 
 /** Checks a new title, description and H1 can fix (the others need body text changes, which stay with people). */
@@ -23,6 +28,39 @@ export const META_FIXABLE = new Set(["focus_not_in_title", "focus_not_in_meta", 
 const RECENT_DAYS = 30;                 // never change the same page twice within a month
 const OPEN = ["draft", "pending_approval", "approved", "pr_opened", "merged"];
 const LINKS_PER_NIGHT = 5;
+
+const OPP_MIN_IMPRESSIONS = 50;         // over 3 months: less is too little evidence to rewrite a title for
+const OPP_LINK_TARGETS = 2;             // opportunities that get link suggestions per night
+const OPP_LINKS_EACH = 2;               // link suggestions per opportunity
+const LINK_SOURCE_TYPES = ["service", "sub_service", "service_area", "area", "blog", "home"];
+
+/**
+ * Opportunities a new title can help tonight: open (status "new"), band A (page 1, no clicks) or band B (page 2) with the
+ * search's words missing from the title or H1, a real service lead, enough impressions, one per page, best first.
+ */
+export function pickOpportunities(list: Opportunity[], exclude: ReadonlySet<string>, n: number): Opportunity[] {
+  const seen = new Set<string>();
+  const out: Opportunity[] = [];
+  for (const o of [...list].sort((a, b) => b.priority - a.priority || b.impressions - a.impressions)) {
+    if (out.length >= n) break;
+    if (o.status !== "new" || !o.page_id || exclude.has(o.page_id) || seen.has(o.page_id)) continue;
+    if (o.relevance === "low" || o.intent === "navigational" || o.impressions < OPP_MIN_IMPRESSIONS) continue;
+    if (!(o.band === "A" || (o.band === "B" && (o.in_title === false || o.in_h1 === false)))) continue;
+    seen.add(o.page_id);
+    out.push(o);
+  }
+  return out;
+}
+
+/** Strong page 2–5 searches whose page already covers the topic: they need authority (internal links), not new words. */
+export function pickLinkOpportunities(list: Opportunity[], n: number): Opportunity[] {
+  const seen = new Set<string>();
+  return [...list].sort((a, b) => b.priority - a.priority)
+    .filter((o) => o.status === "new" && o.page_id && (o.band === "B" || o.band === "C") && o.relevance === "high"
+      && o.impressions >= OPP_MIN_IMPRESSIONS && o.query.trim().split(/\s+/).length >= 2
+      && !seen.has(o.page_id) && !!seen.add(o.page_id))
+    .slice(0, n);
+}
 
 interface Score { page_id: string; path: string; locale: string; score: number; impressions: number; failed: string[] }
 
@@ -56,13 +94,14 @@ const log = (ctx: TaskContext, action: string, id: string | null, details: Recor
   ctx.db.from("activity_logs").insert({ actor_type: "system", actor_label: "Automation", module: "automation", action, entity_type: "change_request", entity_id: id, details });
 
 export const autoOptimize: TaskHandler = async (ctx) => {
-  const { data: s } = await ctx.db.from("seo_settings").select("automation_mode, automation_daily_pages, automation_score_threshold")
+  const { data: s } = await ctx.db.from("seo_settings").select("automation_mode, automation_daily_pages, automation_score_threshold, automation_opportunities")
     .eq("company_id", COMPANY_ID).maybeSingle();
   const mode = (s?.automation_mode as string | undefined) ?? "off";
   if (mode === "off") return { status: "skipped", summary: "Automation is off (Settings → Automation)" };
   const daily = Number(s?.automation_daily_pages ?? 5), threshold = Number(s?.automation_score_threshold ?? 85);
   const errors: { step: string; message: string }[] = [];
-  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, skipped: 0, links: 0, cost_usd: 0 };
+  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, opportunity_titles: 0, opportunity_link_suggestions: 0, skipped: 0, links: 0, cost_usd: 0 };
+  const opportunitiesOn = s?.automation_opportunities !== false;
   let aiPriority = new Map<string, string[]>();
   try { aiPriority = priorityPages(await promptStatuses(ctx.db)); } catch (e) { errors.push({ step: "ai_questions", message: (e as Error).message }); }
 
@@ -84,9 +123,88 @@ export const autoOptimize: TaskHandler = async (ctx) => {
     errors.push({ step: "claude", message: e.message });
   }
 
-  // ---------------------------------------------------------------- 1. titles and descriptions
   const { data: range } = await ctx.db.rpc("google_data_range");
   const last = (range as { gsc_last: string | null } | null)?.gsc_last;
+
+  // ---------------------------------------------------------------- 0. SEO opportunities
+  let opportunities: Opportunity[] = [];
+  if (opportunitiesOn && last) {
+    try {
+      const r = periodRange("3m", last);
+      const [{ data: rows }, { data: ctr }] = await Promise.all([
+        ctx.db.rpc("growth_opportunities", { p_from: r.from, p_to: r.to, p_min_impressions: OPP_MIN_IMPRESSIONS }),
+        ctx.db.rpc("gsc_ctr_by_position", { p_from: r.from, p_to: r.to }),
+      ]);
+      const days = Math.round((Date.parse(r.to) - Date.parse(r.from)) / 86_400_000) + 1;
+      opportunities = buildOpportunities((Array.isArray(rows) ? rows : []) as OpportunityRow[],
+        buildCtrCurve((Array.isArray(ctr) ? ctr : []) as { pos: number; clicks: number; impressions: number }[]), days);
+    } catch (e) { errors.push({ step: "opportunities", message: (e as Error).message }); }
+  }
+  const setOpportunity = (o: Opportunity, note: string) => ctx.db.from("seo_opportunity_status")
+    .upsert({ query_id: o.query_id, status: "in_progress", note: note.slice(0, 500), updated_by: null }, { onConflict: "company_id,query_id" });
+
+  if (client && last && remaining > 0 && opportunities.length) {
+    const r = periodRange("3m", last);
+    let budget = Math.min(remaining, Math.ceil(daily / 2));
+    for (const o of pickOpportunities(opportunities, exclude, budget * 2)) {
+      if (budget <= 0 || ctx.signal.aborted) break;
+      counts.pages_checked++;
+      const { data: page } = await ctx.db.from("seo_pages").select("id, url, path, locale, page_type, title, meta_description, h1, word_count, alternate_page_id")
+        .eq("id", o.page_id!).maybeSingle();
+      if (!page?.alternate_page_id || exclude.has(page.alternate_page_id)) { counts.skipped++; continue; }
+      const [{ data: content }, { data: queries }, { data: alt }] = await Promise.all([
+        ctx.db.from("page_content").select("text, headings").eq("page_id", page.id).maybeSingle(),
+        ctx.db.rpc("content_page_queries", { p_page_id: page.id, p_from: r.from, p_to: r.to }),
+        ctx.db.from("seo_pages").select("path").eq("id", page.alternate_page_id).maybeSingle(),
+      ]);
+      if (!content?.text) { counts.skipped++; continue; }
+      const band = o.band as "A" | "B";
+      const input: DraftInput = { page, alternatePath: alt?.path ?? null, headings: (content.headings ?? []) as DraftInput["headings"], text: content.text,
+        queries: (queries ?? []) as DraftInput["queries"], failedChecks: [],
+        opportunity: { query: o.query, band, position: Number(o.avg_position), impressions: o.impressions, clicks: o.clicks } };
+      budget--; remaining--;
+      try {
+        const { draft, cost, model } = await writeDraft(client, ctx.db, ctx.db, input);
+        counts.cost_usd += cost;
+        const own = page.locale === "ar" ? draft.ar : draft.en;
+        if (!hasQueryWords(own.title, o.query)) {   // the point of the change is the search: never file a title without it
+          counts.skipped++;
+          await log(ctx, "automation.skipped", null, { page: page.path, query: o.query, problems: ["the new title does not use the search's words"] });
+          continue;
+        }
+        const { data: savedDraft } = await ctx.db.from("content_drafts").insert({ page_id: page.id, focus_query: draft.focus_query, rationale: draft.rationale,
+          en: draft.en, ar: draft.ar, model, cost_usd: cost, created_by: null }).select("id").maybeSingle();
+        const withH1 = band === "B" && o.in_h1 === false;
+        const built = await buildMetaChanges(ctx.db, page.id, {
+          en: { title: draft.en.title, description: draft.en.meta_description, ...(withH1 ? { h1: draft.en.h1 } : {}) },
+          ar: { title: draft.ar.title, description: draft.ar.meta_description, ...(withH1 ? { h1: draft.ar.h1 } : {}) } });
+        if ("error" in built) { counts.skipped++; errors.push({ step: page.path, message: built.error }); continue; }
+        const problems = metaProblems(built.changes);
+        if (problems.length) { counts.skipped++; await log(ctx, "automation.skipped", null, { page: page.path, query: o.query, problems }); continue; }
+        const evidence = `Search Console (last 3 months): "${o.query}" — ${o.impressions} impressions, ${o.clicks} clicks, average position ${o.avg_position}` +
+          ` (band ${band}: ${band === "A" ? "page 1 without clicks" : "page 2"}). Estimate, not a measurement: about ${Math.round(o.estClicks28d)} more clicks per 28 days at position ${o.targetPosition}.`;
+        const { data: cr, error } = await ctx.db.from("change_requests").insert({
+          kind: "meta", title: `Auto: title, description${withH1 ? " and H1" : ""} for ${built.enPath}`.replace(", description for", " and description for") + ` (search: "${o.query}")`,
+          source: "ai", created_by: AUTOMATION_USER,
+          reason: `${draft.rationale}\n\nWritten automatically for an SEO opportunity. ${evidence}`.slice(0, 4000),
+          page_id: built.mainPageId, changes: built.changes, content_draft_id: savedDraft?.id ?? null,
+        }).select("id").single();
+        if (error) { counts.skipped++; if (error.code !== "23505") errors.push({ step: page.path, message: error.message }); continue; }
+        await advance(ctx, cr.id, mode, `Written automatically for the search "${o.query}" (band ${band})`);
+        exclude.add(page.id); exclude.add(page.alternate_page_id);
+        await setOpportunity(o, `Automation: title change ${cr.id}`);
+        counts.title_changes++; counts.opportunity_titles++;
+        await log(ctx, "automation.opportunity_title", cr.id, { page: built.enPath, query: o.query, band, mode, cost_usd: Math.round(cost * 10000) / 10000 });
+      } catch (e) {
+        if (e instanceof BudgetExceededError) { errors.push({ step: "budget", message: e.message }); break; }
+        if (ctx.signal.aborted) break;
+        counts.skipped++;
+        errors.push({ step: page.path, message: (e as Error).message });
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- 1. titles and descriptions
   if (client && last && remaining > 0) {
     const r = periodRange("3m", last);
     const { data: scores } = await ctx.db.rpc("content_scores", { p_from: r.from, p_to: r.to });
@@ -141,6 +259,48 @@ export const autoOptimize: TaskHandler = async (ctx) => {
     }
   }
 
+  // ---------------------------------------------------------------- 1b. link suggestions for opportunities
+  const linkTargets = pickLinkOpportunities(opportunities, OPP_LINK_TARGETS);
+  if (linkTargets.length && !ctx.signal.aborted) {
+    try {
+      const { data: livePages } = await ctx.db.from("seo_pages").select("id, path, locale, page_type, alternate_page_id")
+        .eq("in_sitemap", true).is("removed_at", null).in("page_type", LINK_SOURCE_TYPES);
+      const live = (Array.isArray(livePages) ? livePages : []) as { id: string; path: string; locale: string; page_type: string; alternate_page_id: string | null }[];
+      const texts = new Map<string, string>();
+      for (let from = 0; live.length; from += 500) {
+        const { data } = await ctx.db.from("page_content").select("page_id, text").order("page_id").range(from, from + 499);
+        const rows = (Array.isArray(data) ? data : []) as { page_id: string; text: string }[];
+        for (const t of rows) texts.set(t.page_id, t.text);
+        if (rows.length < 500) break;
+      }
+      const targetIds = linkTargets.map((o) => o.page_id!);
+      const [{ data: links }, { data: sugg }] = await Promise.all([
+        ctx.db.from("page_links").select("source_page_id, target_page_id").in("target_page_id", targetIds),
+        ctx.db.from("internal_link_suggestions").select("source_page_id, target_page_id").in("target_page_id", targetIds),
+      ]);
+      const taken = new Set([...(Array.isArray(links) ? links : []), ...(Array.isArray(sugg) ? sugg : [])]
+        .map((l: { source_page_id: string; target_page_id: string }) => `${l.source_page_id}>${l.target_page_id}`));
+      const typeRank = (t: string) => LINK_SOURCE_TYPES.indexOf(t);
+      for (const o of linkTargets) {
+        const target = live.find((p) => p.id === o.page_id);
+        const sources = live.filter((p) => p.locale === o.locale && p.id !== o.page_id && p.id !== target?.alternate_page_id && !taken.has(`${p.id}>${o.page_id}`))
+          .sort((a, b) => typeRank(a.page_type) - typeRank(b.page_type) || a.path.localeCompare(b.path));
+        let added = 0;
+        for (const p of sources) {
+          if (added >= OPP_LINKS_EACH) break;
+          const found = findAnchor(texts.get(p.id) ?? "", o.query);
+          if (!found) continue;
+          const { error } = await ctx.db.from("internal_link_suggestions").insert({ source_page_id: p.id, target_page_id: o.page_id, anchor_text: found.anchor,
+            context: found.context, score: 100, status: "new",
+            reason: `SEO opportunity: "${o.query}" is at position ${o.avg_position} (${o.impressions} impressions in 3 months); a link with these words helps the page climb.` });
+          if (error) { if (error.code !== "23505") errors.push({ step: "opportunity_links", message: error.message }); continue; }
+          added++; counts.opportunity_link_suggestions++;
+        }
+        if (added) await setOpportunity(o, `Automation: ${added} internal link suggestion(s) to this page`);
+      }
+    } catch (e) { errors.push({ step: "opportunity_links", message: (e as Error).message }); }
+  }
+
   // ---------------------------------------------------------------- 2. internal links
   const { data: openLinks } = await ctx.db.from("change_requests").select("id").eq("kind", "internal_link").eq("created_by", AUTOMATION_USER).in("status", OPEN);
   if (!(openLinks ?? []).length && !ctx.signal.aborted) {
@@ -168,7 +328,7 @@ export const autoOptimize: TaskHandler = async (ctx) => {
 
   counts.cost_usd = Math.round(counts.cost_usd * 10000) / 10000;
   const what = mode === "auto" ? "approved automatically; pull requests open and merge once the website's checks pass" : "waiting for approval";
-  const summary = `${counts.title_changes} title/description change(s)${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""} and ${counts.links} link(s) ${what}` +
+  const summary = `${counts.title_changes} title/description change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities)` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""} and ${counts.links} link(s) ${what}` +
     `${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last ? "; no Search Console data yet" : ""}`;
   const did = counts.title_changes + counts.links > 0;
   return { status: errors.length ? (did ? "partial" : "failed") : "succeeded", counts, errors: errors.slice(0, 10), summary, costUsd: counts.cost_usd };
