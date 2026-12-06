@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireRole } from "@/lib/auth";
 import {
-  addKeywordsSchema, competitorSchema, dismissSchema, fieldErrors, growthStatusSchema, opportunitySchema, suggestionStatusSchema, trackQuerySchema, updateKeywordSchema,
+  addKeywordsSchema, competitorSchema, dismissSchema, fieldErrors, growthStatusSchema, keywordIdeaSchema, opportunitySchema, suggestionStatusSchema, trackQuerySchema, updateKeywordSchema,
 } from "@/lib/schemas";
 import { assignTargetPages } from "@/lib/seo/target-pages";
 import type { ActionState } from "./types";
@@ -181,4 +181,32 @@ export async function setGrowthStatus(_: ActionState, formData: FormData): Promi
   await log(ctx, "opportunities", `opportunity.${status}`, "gsc_query", query_id, { note: note ?? null });
   revalidatePath("/opportunities");
   return { ok: true, message: "Saved." };
+}
+
+// ------------------------------------------------------------ keyword ideas
+/** Tracks a Keyword Planner idea (adds it to the keyword library with Google's figures) or dismisses it. */
+export async function setKeywordIdea(_: ActionState, formData: FormData): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const parsed = keywordIdeaSchema.safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return { ok: false, message: "Invalid request." };
+  const { id, action } = parsed.data;
+  const { data: idea } = await ctx.supabase.from("keyword_ideas")
+    .select("id, keyword, normalized, locale, avg_monthly_searches, competition, competition_index, low_bid, high_bid, currency").eq("id", id).maybeSingle();
+  if (!idea) return { ok: false, message: "Idea not found." };
+  if (action === "track") {
+    const { error } = await ctx.supabase.from("seo_keywords").upsert({
+      keyword: idea.keyword, normalized: idea.normalized, locale: idea.locale, tracked: true, source: "google_ads", created_by: ctx.user.id,
+      search_volume: idea.avg_monthly_searches, ads_competition: idea.competition, ads_competition_index: idea.competition_index,
+      ads_low_bid: idea.low_bid, ads_high_bid: idea.high_bid, ads_currency: idea.currency,
+      metrics_source: "google_ads:AE", metrics_updated_at: new Date().toISOString(), ads_updated_at: new Date().toISOString(),
+    }, { onConflict: "company_id,normalized,locale" });
+    if (error) return { ok: false, message: dbError(error) };
+  }
+  const status = action === "track" ? "tracked" : action === "dismiss" ? "dismissed" : "new";
+  const { error: e2 } = await ctx.supabase.from("keyword_ideas").update({ status, updated_by: ctx.user.id }).eq("id", id);
+  if (e2) return { ok: false, message: dbError(e2) };
+  await log(ctx, "keywords", `keyword_idea.${action}`, "keyword_idea", id, { keyword: idea.keyword });
+  revalidatePath("/keywords");
+  return { ok: true, message: action === "track" ? "Tracked." : "Saved." };
 }

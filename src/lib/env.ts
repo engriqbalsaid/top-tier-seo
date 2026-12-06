@@ -12,7 +12,7 @@ export function serviceRoleConfigured(): boolean {
   return supabaseConfigured() && !!process.env.SUPABASE_SERVICE_ROLE_KEY;
 }
 
-export type IntegrationKey = "supabase" | "service_role" | "anthropic" | "google" | "pagespeed" | "moz" | "serper" | "indexnow" | "github" | "email" | "cron";
+export type IntegrationKey = "supabase" | "service_role" | "anthropic" | "google" | "pagespeed" | "moz" | "google_ads" | "serper" | "indexnow" | "github" | "email" | "cron";
 
 export interface IntegrationStatus {
   key: IntegrationKey;
@@ -30,7 +30,7 @@ const has = (...names: string[]) => names.every((n) => !!process.env[n] && proce
  * the web app's environment. For those, a successful job run also counts as "configured". Pass the task keys that succeeded.
  */
 const RUNNER_TASKS: Partial<Record<IntegrationKey, string[]>> = {
-  google: ["gsc_sync", "ga4_sync", "index_inspection"], moz: ["moz_weekly"], serper: ["rank_tracking"],
+  google: ["gsc_sync", "ga4_sync", "index_inspection"], moz: ["moz_weekly"], google_ads: ["google_ads_keywords"], serper: ["rank_tracking"],
 };
 
 export function integrationStatus(succeededTasks: string[] = []): IntegrationStatus[] {
@@ -46,7 +46,9 @@ function integrationList(): IntegrationStatus[] {
     { key: "cron", label: "Scheduled jobs secret", configured: (process.env.CRON_SECRET ?? "").length >= 32, required: true, phase: 1, hint: "CRON_SECRET (at least 32 characters)" },
     { key: "google", label: "Google Search Console & GA4", configured: has("GOOGLE_SERVICE_ACCOUNT_JSON_B64"), required: true, phase: 2, hint: "GOOGLE_SERVICE_ACCOUNT_JSON_B64" },
     { key: "pagespeed", label: "PageSpeed Insights", configured: has("PAGESPEED_API_KEY"), required: false, phase: 4, hint: "PAGESPEED_API_KEY" },
-    { key: "moz", label: "Moz API", configured: has("MOZ_API_TOKEN"), required: true, phase: 3, hint: "MOZ_API_TOKEN" },
+    { key: "moz", label: "Moz API (backlinks and Domain Authority)", configured: has("MOZ_API_TOKEN"), required: true, phase: 3, hint: "MOZ_API_TOKEN" },
+    { key: "google_ads", label: "Google Ads API (Keyword Planner volumes and ideas)", configured: has("GOOGLE_ADS_DEVELOPER_TOKEN", "GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_SECRET", "GOOGLE_ADS_REFRESH_TOKEN", "GOOGLE_ADS_CUSTOMER_ID"), required: false, phase: 3,
+      hint: "GOOGLE_ADS_DEVELOPER_TOKEN, GOOGLE_ADS_CLIENT_ID, GOOGLE_ADS_CLIENT_SECRET, GOOGLE_ADS_REFRESH_TOKEN, GOOGLE_ADS_CUSTOMER_ID (+ GOOGLE_ADS_LOGIN_CUSTOMER_ID for a manager account)" },
     { key: "indexnow", label: "IndexNow (Bing and others; key file on the website)", configured: has("INDEXNOW_KEY"), required: false, phase: 2, hint: "INDEXNOW_KEY" },
     { key: "serper", label: "Serper (daily rank tracking)", configured: has("SERPER_API_KEY"), required: false, phase: 3, hint: "SERPER_API_KEY" },
     { key: "anthropic", label: "Claude API", configured: has("ANTHROPIC_API_KEY"), required: true, phase: 5, hint: "ANTHROPIC_API_KEY" },

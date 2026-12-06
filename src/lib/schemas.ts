@@ -95,3 +95,6 @@ export const growthStatusSchema = z.object({
   status: z.enum(["new", "planned", "in_progress", "done", "dismissed"]),
   note: optionalText(z.string().max(500)).optional(),
 });
+
+// ------------------------------------------------------------- keyword ideas (Google Ads Keyword Planner)
+export const keywordIdeaSchema = z.object({ id: z.uuid(), action: z.enum(["track", "dismiss", "restore"]) });

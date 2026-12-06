@@ -20181,12 +20181,12 @@ var require_sha256 = __commonJS({
       }
       exports3.hmac = hmac;
       function fillBuffer(buffer, hmac2, info, counter) {
-        var num = counter[0];
-        if (num === 0) {
+        var num2 = counter[0];
+        if (num2 === 0) {
           throw new Error("hkdf: cannot expand more");
         }
         hmac2.reset();
-        if (num > 1) {
+        if (num2 > 1) {
           hmac2.update(buffer);
         }
         if (info) {
@@ -23113,9 +23113,9 @@ var init_file_store = __esm({
           }
         }
         resolveUnderRoot(relPath) {
-          const norm2 = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
-          const parts = norm2.split("/").filter((p) => p !== "" && p !== ".");
-          if (path2.posix.isAbsolute(norm2) || parts.includes("..")) {
+          const norm3 = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+          const parts = norm3.split("/").filter((p) => p !== "" && p !== ".");
+          if (path2.posix.isAbsolute(norm3) || parts.includes("..")) {
             throw new FileStoreError(FileStoreError.ESCAPES_ROOT, relPath);
           }
           return parts.length === 0 ? this.rootPath : path2.join(this.rootPath, ...parts);
@@ -75561,8 +75561,8 @@ var require_util5 = __commonJS({
           return false;
         }
       }
-      const num = Number.parseInt(value, 10);
-      return num >= 8 && num <= 15;
+      const num2 = Number.parseInt(value, 10);
+      return num2 >= 8 && num2 <= 15;
     }
     function getURLRecord(url2, baseURL) {
       let urlRecord;
@@ -87316,6 +87316,265 @@ var ga4Sync = async (ctx) => {
   };
 };
 
+// src/lib/google/ads.ts
+var ADS_API_VERSION = "v26";
+var UAE_GEO = "geoTargetConstants/2784";
+var LANGUAGE = { en: "languageConstants/1000", ar: "languageConstants/1019" };
+var HISTORICAL_BATCH = 1e3;
+var ADS_ENV = ["GOOGLE_ADS_DEVELOPER_TOKEN", "GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_SECRET", "GOOGLE_ADS_REFRESH_TOKEN", "GOOGLE_ADS_CUSTOMER_ID"];
+var AdsConfigError = class extends Error {
+};
+var AdsApiError = class extends Error {
+  constructor(message, status, reason) {
+    super(message);
+    this.status = status;
+    this.reason = reason;
+  }
+  status;
+  reason;
+};
+var digits = (v) => (v ?? "").replace(/[^0-9]/g, "");
+function adsConfig(env) {
+  const missing = ADS_ENV.filter((k) => !env[k]?.trim());
+  if (missing.length) throw new AdsConfigError(`Google Ads is not set up: missing ${missing.join(", ")}`);
+  const version4 = env.GOOGLE_ADS_API_VERSION?.trim() || ADS_API_VERSION;
+  if (!/^v\d+$/.test(version4)) throw new AdsConfigError("GOOGLE_ADS_API_VERSION must look like v26");
+  const customerId = digits(env.GOOGLE_ADS_CUSTOMER_ID);
+  if (customerId.length !== 10) throw new AdsConfigError("GOOGLE_ADS_CUSTOMER_ID must be the 10-digit Ads customer ID (dashes are fine)");
+  const login = digits(env.GOOGLE_ADS_LOGIN_CUSTOMER_ID);
+  return {
+    developerToken: env.GOOGLE_ADS_DEVELOPER_TOKEN.trim(),
+    clientId: env.GOOGLE_ADS_CLIENT_ID.trim(),
+    clientSecret: env.GOOGLE_ADS_CLIENT_SECRET.trim(),
+    refreshToken: env.GOOGLE_ADS_REFRESH_TOKEN.trim(),
+    customerId,
+    loginCustomerId: login.length === 10 ? login : null,
+    version: version4
+  };
+}
+function adsConfigured(env) {
+  try {
+    adsConfig(env);
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function adsAccessToken(c, fetchImpl) {
+  const res = await fetchImpl("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", client_id: c.clientId, client_secret: c.clientSecret, refresh_token: c.refreshToken })
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || !body.access_token) {
+    throw new AdsApiError(`Google sign-in failed: ${body.error ?? res.status}${body.error_description ? ` (${body.error_description})` : ""}`, res.status, body.error ?? null);
+  }
+  return body.access_token;
+}
+async function adsClient(env, fetchImpl, sleep4 = (ms) => new Promise((r) => setTimeout(r, ms))) {
+  const config2 = adsConfig(env);
+  const token = await adsAccessToken(config2, fetchImpl);
+  let n = 0;
+  const call = async (method, body) => {
+    for (let attempt = 0; ; attempt++) {
+      n++;
+      const res = await fetchImpl(`https://googleads.googleapis.com/${config2.version}/customers/${config2.customerId}${method}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "developer-token": config2.developerToken,
+          "content-type": "application/json",
+          ...config2.loginCustomerId ? { "login-customer-id": config2.loginCustomerId } : {}
+        },
+        body: JSON.stringify(body)
+      });
+      if (res.ok) return await res.json();
+      const err = await res.json().catch(() => ({}));
+      const detail = err.error?.details?.flatMap((d) => d.errors ?? [])[0];
+      const reason = detail?.errorCode ? Object.values(detail.errorCode)[0] : err.error?.status ?? null;
+      if ((res.status === 429 || res.status >= 500) && attempt < 2) {
+        await sleep4(2e3 * 2 ** attempt);
+        continue;
+      }
+      throw new AdsApiError(`Google Ads API ${res.status}${reason ? ` ${reason}` : ""}: ${detail?.message ?? err.error?.message ?? "request failed"}`, res.status, reason);
+    }
+  };
+  return { config: config2, call, requests: () => n };
+}
+var MONTHS = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
+var num = (v) => v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v);
+var micros = (v) => num(v) == null ? null : Math.round(Number(v) / 1e4) / 100;
+function parseMetrics(keyword, m) {
+  return {
+    keyword,
+    avgMonthlySearches: num(m?.avgMonthlySearches),
+    competition: m?.competition ?? null,
+    competitionIndex: num(m?.competitionIndex),
+    lowBid: micros(m?.lowTopOfPageBidMicros),
+    highBid: micros(m?.highTopOfPageBidMicros),
+    monthly: (m?.monthlySearchVolumes ?? []).flatMap((v) => {
+      const mi = MONTHS.indexOf(String(v.month ?? ""));
+      const y = num(v.year);
+      return mi >= 0 && y ? [{ month: `${y}-${String(mi + 1).padStart(2, "0")}`, searches: num(v.monthlySearches) ?? 0 }] : [];
+    })
+  };
+}
+var norm = (s) => s.trim().toLowerCase().replace(/\s+/g, " ");
+async function historicalMetrics(client, keywords, locale) {
+  const out = /* @__PURE__ */ new Map();
+  const unique = [...new Set(keywords.map(norm).filter(Boolean))];
+  for (let i = 0; i < unique.length; i += HISTORICAL_BATCH) {
+    const batch = unique.slice(i, i + HISTORICAL_BATCH);
+    const res = await client.call(
+      ":generateKeywordHistoricalMetrics",
+      { keywords: batch, language: LANGUAGE[locale], geoTargetConstants: [UAE_GEO], keywordPlanNetwork: "GOOGLE_SEARCH", includeAdultKeywords: false }
+    );
+    for (const r of res.results ?? []) {
+      if (!r.text) continue;
+      for (const k of [r.text, ...r.closeVariants ?? []].map(norm)) {
+        if (batch.includes(k) && !out.has(k)) out.set(k, parseMetrics(k, r.keywordMetrics));
+      }
+    }
+  }
+  return out;
+}
+async function keywordIdeas(client, o) {
+  const seeds = (o.keywords ?? []).map(norm).filter(Boolean).slice(0, 20);
+  const seed = seeds.length && o.url ? { keywordAndUrlSeed: { keywords: seeds, url: o.url } } : seeds.length ? { keywordSeed: { keywords: seeds } } : o.url ? { urlSeed: { url: o.url } } : null;
+  if (!seed) return [];
+  const max = Math.min(o.max ?? 100, 1e3);
+  const out = [];
+  let pageToken;
+  do {
+    const res = await client.call(":generateKeywordIdeas", {
+      ...seed,
+      language: LANGUAGE[o.locale],
+      geoTargetConstants: [UAE_GEO],
+      keywordPlanNetwork: "GOOGLE_SEARCH",
+      includeAdultKeywords: false,
+      pageSize: Math.min(max - out.length, 1e3),
+      ...pageToken ? { pageToken } : {}
+    });
+    for (const r of res.results ?? []) if (r.text) out.push(parseMetrics(norm(r.text), r.keywordIdeaMetrics));
+    pageToken = res.nextPageToken || void 0;
+  } while (pageToken && out.length < max);
+  return out.slice(0, max);
+}
+async function accountCurrency(client) {
+  const res = await client.call("/googleAds:search", { query: "SELECT customer.currency_code FROM customer LIMIT 1" });
+  return res.results?.[0]?.customer?.currencyCode ?? null;
+}
+
+// src/lib/runner/jobs/google-ads-keywords.ts
+var STALE_DAYS = 30;
+var MIN_IDEA_SEARCHES = 10;
+function ideaRows(ideas, known, locale, seed, currency) {
+  const seen = /* @__PURE__ */ new Set();
+  return ideas.filter((i) => (i.avgMonthlySearches ?? 0) >= MIN_IDEA_SEARCHES && !known.has(`${i.keyword}|${locale}`) && !seen.has(i.keyword) && !!seen.add(i.keyword)).map((i) => ({
+    keyword: i.keyword,
+    normalized: i.keyword,
+    locale,
+    avg_monthly_searches: i.avgMonthlySearches,
+    competition: i.competition,
+    competition_index: i.competitionIndex,
+    low_bid: i.lowBid,
+    high_bid: i.highBid,
+    currency,
+    seed: seed.slice(0, 300),
+    fetched_at: (/* @__PURE__ */ new Date()).toISOString()
+  }));
+}
+var googleAdsKeywords = async (ctx) => {
+  let client;
+  try {
+    client = await adsClient(ctx.env, ctx.fetch);
+  } catch (e) {
+    if (e instanceof AdsConfigError) return { status: "skipped", summary: e.message };
+    throw e;
+  }
+  const errors2 = [];
+  const counts = { keywords_checked: 0, keywords_measured: 0, keywords_without_data: 0, ideas_saved: 0 };
+  let currency = null;
+  try {
+    currency = await accountCurrency(client);
+  } catch (e) {
+    errors2.push({ step: "currency", message: e.message });
+  }
+  const maxKw = numParam(ctx.params, "max_keywords", 2e3, 0, 2e4);
+  const staleBefore = new Date(ctx.now().getTime() - STALE_DAYS * 864e5).toISOString();
+  const { data: kws, error: error62 } = await ctx.db.from("seo_keywords").select("id, normalized, locale").or(`ads_updated_at.is.null,ads_updated_at.lt.${staleBefore}`).order("tracked", { ascending: false }).limit(maxKw);
+  if (error62) throw new Error(error62.message);
+  const list = kws ?? [];
+  for (const locale of ["en", "ar"]) {
+    const mine = list.filter((k) => k.locale === locale);
+    if (!mine.length || ctx.signal.aborted) continue;
+    try {
+      const metrics = await historicalMetrics(client, mine.map((k) => k.normalized), locale);
+      counts.keywords_checked += mine.length;
+      const rows = mine.flatMap((k) => {
+        const m = metrics.get(k.normalized);
+        return m && m.avgMonthlySearches != null ? [{
+          keyword_id: k.id,
+          search_volume: m.avgMonthlySearches,
+          competition: m.competition,
+          competition_index: m.competitionIndex,
+          low_bid: m.lowBid,
+          high_bid: m.highBid,
+          currency,
+          monthly: m.monthly
+        }] : [];
+      });
+      const without2 = mine.filter((k) => !rows.some((r) => r.keyword_id === k.id)).map((k) => k.id);
+      if (!ctx.dryRun && rows.length) {
+        const { error: e1 } = await ctx.db.rpc("ingest_ads_keyword_metrics", { p_rows: rows });
+        if (e1) throw new Error(e1.message);
+      }
+      for (let i = 0; !ctx.dryRun && i < without2.length; i += 200) {
+        const { error: e2 } = await ctx.db.from("seo_keywords").update({ ads_updated_at: (/* @__PURE__ */ new Date()).toISOString() }).in("id", without2.slice(i, i + 200));
+        if (e2) throw new Error(e2.message);
+      }
+      counts.keywords_measured += rows.length;
+      counts.keywords_without_data += without2.length;
+    } catch (e) {
+      errors2.push({ step: `metrics_${locale}`, message: e.message });
+      if (e instanceof AdsApiError && (e.status === 401 || e.status === 403)) break;
+    }
+  }
+  const maxIdeas = numParam(ctx.params, "max_ideas", 200, 0, 1e3);
+  if (maxIdeas > 0 && !ctx.signal.aborted && !errors2.some((e) => /401|403/.test(e.message))) {
+    const settings = await loadSettings(ctx.db);
+    const site = settings.site_url.replace(/\/+$/, "");
+    const { data: lib } = await ctx.db.from("seo_keywords").select("normalized, locale, tracked");
+    const library = lib ?? [];
+    const known = new Set(library.map((k) => `${k.normalized}|${k.locale}`));
+    for (const locale of ["en", "ar"]) {
+      if (ctx.signal.aborted) break;
+      const seeds = library.filter((k) => k.locale === locale && k.tracked).map((k) => k.normalized).slice(0, 20);
+      const url2 = locale === "en" ? `${site}/` : `${site}/ar`;
+      try {
+        const ideas = await keywordIdeas(client, { keywords: seeds, url: url2, locale, max: maxIdeas });
+        const rows = ideaRows(ideas, known, locale, seeds.length ? `${seeds.slice(0, 5).join(", ")}${seeds.length > 5 ? "\u2026" : ""} + ${url2}` : url2, currency);
+        if (!ctx.dryRun && rows.length) {
+          const { error: e3 } = await ctx.db.from("keyword_ideas").upsert(rows, { onConflict: "company_id,normalized,locale" });
+          if (e3) throw new Error(e3.message);
+        }
+        counts.ideas_saved += rows.length;
+      } catch (e) {
+        errors2.push({ step: `ideas_${locale}`, message: e.message });
+      }
+    }
+  }
+  await ctx.db.rpc("record_api_usage", { p_provider: "google_ads", p_operation: "keyword_planner", p_requests: client.requests(), p_units: counts.keywords_checked, p_cost_usd: 0 });
+  const did = counts.keywords_measured + counts.ideas_saved > 0;
+  return {
+    status: errors2.length ? did ? "partial" : "failed" : "succeeded",
+    counts: { ...counts, currency: currency ?? "unknown" },
+    errors: errors2,
+    summary: `Google Keyword Planner (UAE): volumes for ${counts.keywords_measured} keyword(s)${counts.keywords_without_data ? `, no data for ${counts.keywords_without_data}` : ""}; ${counts.ideas_saved} keyword idea(s) saved`
+  };
+};
+
 // src/lib/google/gsc.ts
 var API = "https://searchconsole.googleapis.com";
 var PAGE_SIZE2 = 25e3;
@@ -89092,9 +89351,9 @@ function toNumber(str, options = {}) {
   } else if (options.octal && octRegex.test(trimmedStr)) {
     return parse_int(trimmedStr, 8);
   } else if (!isFinite(trimmedStr)) {
-    const num = Number(trimmedStr);
-    if (Number.isNaN(num)) return str;
-    return handleInfinity(str, num, options);
+    const num2 = Number(trimmedStr);
+    if (Number.isNaN(num2)) return str;
+    return handleInfinity(str, num2, options);
   } else if (trimmedStr.includes("e") || trimmedStr.includes("E")) {
     return resolveEnotation(str, trimmedStr, options);
   } else {
@@ -89110,23 +89369,23 @@ function toNumber(str, options = {}) {
       if (!options.leadingZeros && (leadingZeros.length > 1 || leadingZeros.length === 1 && !decimalAdjacentToLeadingZeros)) {
         return str;
       } else {
-        const num = Number(trimmedStr);
-        const parsedStr = String(num);
-        if (num === 0) return num;
+        const num2 = Number(trimmedStr);
+        const parsedStr = String(num2);
+        if (num2 === 0) return num2;
         if (parsedStr.search(/[eE]/) !== -1) {
-          if (options.eNotation) return num;
+          if (options.eNotation) return num2;
           else return str;
         } else if (trimmedStr.indexOf(".") !== -1) {
-          if (parsedStr === "0") return num;
-          else if (parsedStr === numTrimmedByZeros) return num;
-          else if (parsedStr === `${sign}${numTrimmedByZeros}`) return num;
+          if (parsedStr === "0") return num2;
+          else if (parsedStr === numTrimmedByZeros) return num2;
+          else if (parsedStr === `${sign}${numTrimmedByZeros}`) return num2;
           else return str;
         }
         let n = leadingZeros ? numTrimmedByZeros : trimmedStr;
         if (leadingZeros) {
-          return n === parsedStr || sign + n === parsedStr ? num : str;
+          return n === parsedStr || sign + n === parsedStr ? num2 : str;
         } else {
-          return n === parsedStr || n === sign + parsedStr ? num : str;
+          return n === parsedStr || n === sign + parsedStr ? num2 : str;
         }
       }
     } else {
@@ -89180,13 +89439,13 @@ function parse_int(numStr, base) {
   else if (window && window.parseInt) return window.parseInt(numStr, base);
   else throw new Error("parseInt, Number.parseInt, window.parseInt are not supported");
 }
-function handleInfinity(str, num, options) {
-  const isPositive = num === Infinity;
+function handleInfinity(str, num2, options) {
+  const isPositive = num2 === Infinity;
   switch (options.infinity.toLowerCase()) {
     case "null":
       return null;
     case "infinity":
-      return num;
+      return num2;
     // Return Infinity or -Infinity
     case "string":
       return isPositive ? "Infinity" : "-Infinity";
@@ -91994,7 +92253,8 @@ var mozWeekly = async (ctx) => {
   }
   const maxKw = numParam(ctx.params, "max_keywords", 100, 0, 5e3);
   const locale = typeof ctx.params.moz_locale === "string" ? ctx.params.moz_locale : "en-US";
-  if (maxKw > 0) {
+  if (maxKw > 0 && adsConfigured(ctx.env)) counts.keyword_metrics = "from Google Ads Keyword Planner (google_ads_keywords job)";
+  else if (maxKw > 0) {
     await step("keyword_metrics", 1, async () => {
       const staleBefore = new Date(ctx.now().getTime() - 30 * 864e5).toISOString();
       const { data: kws, error: error62 } = await ctx.db.from("seo_keywords").select("id, keyword, locale").or(`metrics_updated_at.is.null,metrics_updated_at.lt.${staleBefore}`).order("tracked", { ascending: false }).limit(Math.min(maxKw, Math.max(budget, 0)));
@@ -95660,12 +95920,12 @@ var $ZodE164 = /* @__PURE__ */ $constructor("$ZodE164", (inst, def) => {
   $ZodStringFormat.init(inst, def);
 });
 var CC_SANITIZE = /[- ]/g;
-function isLuhnAlgo(digits) {
-  let length = digits.length;
+function isLuhnAlgo(digits2) {
+  let length = digits2.length;
   let bit = 1;
   let sum = 0;
   while (length) {
-    const value = digits.charCodeAt(--length) - 48;
+    const value = digits2.charCodeAt(--length) - 48;
     bit ^= 1;
     sum += bit ? [0, 2, 4, 6, 8, 1, 3, 5, 7, 9][value] : value;
   }
@@ -108057,13 +108317,13 @@ function _promise(Class2, innerType) {
 }
 // @__NO_SIDE_EFFECTS__
 function _custom(Class2, fn, _params) {
-  const norm2 = normalizeParams(_params);
-  norm2.abort ?? (norm2.abort = true);
+  const norm3 = normalizeParams(_params);
+  norm3.abort ?? (norm3.abort = true);
   const schema = new Class2({
     type: "custom",
     check: "custom",
     fn,
-    ...norm2
+    ...norm3
   });
   return schema;
 }
@@ -116263,9 +116523,9 @@ function parseDataValue(value) {
     return true;
   if (value === "false")
     return false;
-  const num = Number(value);
-  if (value === String(num))
-    return num;
+  const num2 = Number(value);
+  if (value === String(num2))
+    return num2;
   if (rbrace.test(value)) {
     try {
       return JSON.parse(value);
@@ -117457,17 +117717,17 @@ function isFilter(s) {
   return false;
 }
 function getLimit(filter4, data2, partLimit) {
-  const num = data2 != null ? parseInt(data2, 10) : NaN;
+  const num2 = data2 != null ? parseInt(data2, 10) : NaN;
   switch (filter4) {
     case "first":
       return 1;
     case "nth":
     case "eq":
-      return isFinite(num) ? num >= 0 ? num + 1 : Infinity : 0;
+      return isFinite(num2) ? num2 >= 0 ? num2 + 1 : Infinity : 0;
     case "lt":
-      return isFinite(num) ? num >= 0 ? Math.min(num, partLimit) : Infinity : 0;
+      return isFinite(num2) ? num2 >= 0 ? Math.min(num2, partLimit) : Infinity : 0;
     case "gt":
-      return isFinite(num) ? Infinity : 0;
+      return isFinite(num2) ? Infinity : 0;
     case "odd":
       return 2 * partLimit;
     case "even":
@@ -117517,7 +117777,7 @@ function some(elements, selector, options = {}) {
   return plain.length > 0 && elements.some(_compileToken(plain, options)) || filtered.some((sel) => filterBySelector(sel, elements, options).length > 0);
 }
 function filterByPosition(filter4, elems, data2, options) {
-  const num = typeof data2 === "string" ? parseInt(data2, 10) : NaN;
+  const num2 = typeof data2 === "string" ? parseInt(data2, 10) : NaN;
   switch (filter4) {
     case "first":
     case "lt":
@@ -117526,9 +117786,9 @@ function filterByPosition(filter4, elems, data2, options) {
       return elems.length > 0 ? [elems[elems.length - 1]] : elems;
     case "nth":
     case "eq":
-      return isFinite(num) && Math.abs(num) < elems.length ? [num < 0 ? elems[elems.length + num] : elems[num]] : [];
+      return isFinite(num2) && Math.abs(num2) < elems.length ? [num2 < 0 ? elems[elems.length + num2] : elems[num2]] : [];
     case "gt":
-      return isFinite(num) ? elems.slice(num + 1) : [];
+      return isFinite(num2) ? elems.slice(num2 + 1) : [];
     case "even":
       return elems.filter((_, i) => i % 2 === 0);
     case "odd":
@@ -126964,7 +127224,7 @@ function hashText(text3) {
 }
 var LINK = /\[\[(.+?)\|(.+?)\]\]/g;
 var stripMarkup = (s) => s.replace(LINK, (_m, label) => label);
-var norm = (s) => s.replace(/\s+/g, " ").trim();
+var norm2 = (s) => s.replace(/\s+/g, " ").trim();
 var fold = (s) => s.toLowerCase().replace(/[ىأإآ]/g, (c) => c === "\u0649" ? "\u064A" : "\u0627");
 function markupRanges(raw) {
   const out = [];
@@ -126983,7 +127243,7 @@ function anchorPosition(raw, anchor2) {
   return -1;
 }
 function contextScore(visible, anchor2, context2) {
-  const ctx = fold(norm(context2.replace(/^…|…$/g, ""))), text3 = fold(norm(visible)), a = fold(norm(anchor2));
+  const ctx = fold(norm2(context2.replace(/^…|…$/g, ""))), text3 = fold(norm2(visible)), a = fold(norm2(anchor2));
   const ci = ctx.indexOf(a), ti = text3.indexOf(a);
   if (ci < 0 || ti < 0) return -1;
   let left = 0;
@@ -127173,11 +127433,11 @@ var decodePath = (p) => {
 function visibleMarkup(html3) {
   const $2 = load(html3);
   $2("script, style, noscript, template").remove();
-  return [...norm($2("body").text()).matchAll(/\[\[[^\]]{1,120}\|[^\]]{1,200}\]\]/g)].map((m) => m[0]);
+  return [...norm2($2("body").text()).matchAll(/\[\[[^\]]{1,120}\|[^\]]{1,200}\]\]/g)].map((m) => m[0]);
 }
 function checkLiveLink(html3, c) {
   const $2 = load(html3);
-  const target = decodePath(c.target_path), anchor2 = fold(norm(c.anchor));
+  const target = decodePath(c.target_path), anchor2 = fold(norm2(c.anchor));
   const found = [];
   $2("a[href]").each((_, el) => {
     const href = $2(el).attr("href") ?? "";
@@ -127187,7 +127447,7 @@ function checkLiveLink(html3, c) {
     } catch {
       return;
     }
-    if (path5 === target) found.push(norm($2(el).text()));
+    if (path5 === target) found.push(norm2($2(el).text()));
   });
   return { ok: found.some((t) => fold(t).includes(anchor2)), found };
 }
@@ -129350,6 +129610,7 @@ var TASK_HANDLERS = {
   index_inspection: indexInspection,
   index_submit: indexSubmit,
   moz_weekly: mozWeekly,
+  google_ads_keywords: googleAdsKeywords,
   rank_tracking: rankTracking,
   technical_audit: technicalAudit,
   pagespeed,

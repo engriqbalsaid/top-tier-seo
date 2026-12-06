@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { LogFn } from "./log";
 import { ga4Sync } from "./jobs/ga4-sync";
+import { googleAdsKeywords } from "./jobs/google-ads-keywords";
 import { gscSync } from "./jobs/gsc-sync";
 import { indexInspection } from "./jobs/index-inspection";
 import { mozWeekly } from "./jobs/moz-weekly";
@@ -47,6 +48,7 @@ export const TASK_HANDLERS: Record<string, TaskHandler> = {
   index_inspection: indexInspection,
   index_submit: indexSubmit,
   moz_weekly: mozWeekly,
+  google_ads_keywords: googleAdsKeywords,
   rank_tracking: rankTracking,
   technical_audit: technicalAudit,
   pagespeed,
