@@ -50,6 +50,7 @@ function AdsCell({ r }: { r: Row }) {
 }
 
 const VIEWS = [{ key: "tracked", label: "Tracked" }, { key: "all", label: "All keywords" }] as const;
+type TargetFilter = "any" | "missing";
 
 function RankCell({ rank, prev, checked }: { rank: number | null; prev: number | null; checked: string | null }) {
   if (!checked) return <span className="text-ink-400">–</span>;
@@ -81,9 +82,14 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
   ]);
   const ideas = (ideaRows ?? []) as Idea[];
   const all = (rows ?? []) as Row[];
-  const list = view === "tracked" ? all.filter((r) => r.tracked) : all;
+  const inView = view === "tracked" ? all.filter((r) => r.tracked) : all;
   const noTarget = all.filter((r) => !r.target_path).length;
+  const missingInView = inView.filter((r) => !r.target_path).length;
+  const target: TargetFilter = sp.target === "missing" ? "missing" : "any";
+  const list = target === "missing" ? inView.filter((r) => !r.target_path) : inView;
   const pg = pageSlice(list, parsePage(sp));
+  const base = { view, period: f.period, ...(target === "missing" ? { target } : {}) };
+  const TARGETS = [{ key: "any", label: `All (${inView.length})` }, { key: "missing", label: `No target page (${missingInView})` }] as const;
   const known = new Set(all.map((r) => `${r.keyword.toLowerCase()}|${r.locale}`));
   const suggestions = ((topQueries ?? []) as { query: string; locale: string; impressions: number; clicks: number; avg_position: number }[])
     .filter((q) => !known.has(`${q.query.toLowerCase()}|${q.locale}`)).slice(0, 12);
@@ -93,8 +99,8 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
       <PageHeader title="Keywords & rankings"
         description="Your keyword library: Search Console clicks and position for each keyword, daily Google rankings in Dubai, Google Ads Keyword Planner search volume and paid competition for the UAE, and Moz difficulty where measured earlier." />
       <FilterRow note={`Search Console figures for ${from} – ${to}`}>
-        <FilterGroup basePath="/keywords" param="view" options={VIEWS} current={view} params={{ view, period: f.period }} label="Keywords to show" />
-        <FilterGroup basePath="/keywords" param="period" options={PERIODS} current={f.period} params={{ view, period: f.period }} label="Period" />
+        <FilterGroup basePath="/keywords" param="view" options={VIEWS} current={view} params={base} label="Keywords to show" />
+        <FilterGroup basePath="/keywords" param="period" options={PERIODS} current={f.period} params={base} label="Period" />
       </FilterRow>
 
       <div className="grid gap-6 xl:grid-cols-3">
@@ -108,8 +114,18 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
                 </SubmitButton>
               </ActionForm>
             ) : undefined} />
+          {inView.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 border-b border-ink-100 px-5 py-3">
+              <FilterGroup basePath="/keywords" param="target" options={TARGETS} current={target} params={{ view, period: f.period }} label="Target page" />
+              {target === "missing" && missingInView > 0 && (
+                <span className="text-xs text-ink-500">Open a keyword to choose its page by hand, or plan a new page for it.</span>
+              )}
+            </div>
+          )}
           <CardBody className="overflow-x-auto p-0">
-            {!list.length ? <div className="p-5"><EmptyState title="No keywords yet">Add keywords on the right, or track queries people already find you with.</EmptyState></div> : (
+            {!list.length ? <div className="p-5">{target === "missing"
+              ? <EmptyState title="Every keyword has a target page">Nothing to fix here.</EmptyState>
+              : <EmptyState title="No keywords yet">Add keywords on the right, or track queries people already find you with.</EmptyState>}</div> : (
               <table className="w-full min-w-[720px] text-sm">
                 <thead className="border-b border-ink-100 text-xs uppercase tracking-wide text-ink-500">
                   <tr>
@@ -124,14 +140,14 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
                 </thead>
                 <tbody className="divide-y divide-ink-100">
                   {pg.rows.map((r) => (
-                    <tr key={r.id} className="hover:bg-ink-50">
+                    <tr key={r.id} className={r.target_path ? "hover:bg-ink-50" : "bg-amber-50 shadow-[inset_3px_0_0_var(--color-warning)] hover:bg-amber-100/70"}>
                       <td className="px-3 py-2">
                         <Link href={`/keywords/${r.id}`} className="font-medium text-ink-900 hover:text-red-700"><bdi>{r.keyword}</bdi></Link>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-ink-500">
                           <Badge>{r.locale.toUpperCase()}</Badge>
                           {!r.tracked && <Badge>not tracked</Badge>}
                           {r.cluster && <span>{r.cluster}</span>}
-                          {r.target_path ? <span className="truncate" title={r.target_path}>→ <bdi>{r.target_path}</bdi></span> : <span className="text-warning">no target page</span>}
+                          {r.target_path ? <span className="truncate" title={r.target_path}>→ <bdi>{r.target_path}</bdi></span> : <span className="font-medium text-warning">no target page</span>}
                         </div>
                       </td>
                       <td className="px-3 py-2 text-end"><RankCell rank={r.rank} prev={r.rank_prev} checked={r.rank_checked_on} /></td>
@@ -145,7 +161,7 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
                 </tbody>
               </table>
             )}
-            <Pager basePath="/keywords" params={{ view, period: f.period }} page={pg.page} total={list.length} label="keywords" />
+            <Pager basePath="/keywords" params={base} page={pg.page} total={list.length} label="keywords" />
           </CardBody>
         </Card>
 
