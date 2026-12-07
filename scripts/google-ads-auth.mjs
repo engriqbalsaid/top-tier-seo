@@ -49,5 +49,5 @@ server.listen(0, "127.0.0.1", () => {
   const auth = new URL("https://accounts.google.com/o/oauth2/v2/auth");
   for (const [k, v] of Object.entries({ client_id: clientId, redirect_uri: redirectUri, response_type: "code", scope: "https://www.googleapis.com/auth/adwords",
     access_type: "offline", prompt: "consent", state, code_challenge: challenge, code_challenge_method: "S256" })) auth.searchParams.set(k, v);
-  console.log("Open this link, sign in with the Google user that can access your Google Ads account, and allow access:\n\n" + auth + "\n");
+  console.log("Open this link, sign in with a Google user of the manager account (GOOGLE_ADS_LOGIN_CUSTOMER_ID) or, without a manager, of the advertising account, and allow access:\n\n" + auth + "\n");
 });

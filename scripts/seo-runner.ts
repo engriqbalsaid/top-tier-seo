@@ -3,6 +3,7 @@
 //   node --env-file=/ABS/PATH/seo-runner.env scripts/seo-runner.mjs --task gsc_sync
 //   node --env-file=/ABS/PATH/seo-runner.env scripts/seo-runner.mjs --db-test
 //   node scripts/seo-runner.mjs --print-deploy-info
+//   node --env-file=/ABS/PATH/seo-runner.env scripts/seo-runner.mjs --ads-test   (Google Ads connection test, no database)
 //
 // Exit codes: 0 ok / nothing to do, 1 failed, 2 configuration error, 3 partial / locked.
 // Bundled into scripts/seo-runner.mjs by `npm run build:runner` so the cron job needs no build step.
@@ -11,6 +12,7 @@ import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import { ConfigError, loadConfig, parseArgs } from "../src/lib/runner/config";
 import { dbTest } from "../src/lib/runner/db-test";
+import { adsConnectionTest } from "../src/lib/google/ads";
 import { jsonLog } from "../src/lib/runner/log";
 import { runTask } from "../src/lib/runner/run";
 
@@ -40,6 +42,12 @@ async function main(): Promise<number> {
   if (args.mode === "info") {
     process.stdout.write(JSON.stringify(deployInfo(), null, 2) + "\n");
     return 0;
+  }
+
+  if (args.mode === "ads-test") {
+    const r = await adsConnectionTest(process.env, fetch, jsonLog);
+    for (const c of r.checks) process.stdout.write(`${c.ok ? "✔" : "✘"} ${c.name}: ${c.detail}\n`);
+    return r.ok ? 0 : 1;
   }
 
   let cfg;

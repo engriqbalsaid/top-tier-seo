@@ -86897,9 +86897,10 @@ function parseArgs(argv) {
     else if (a === "--force") args.force = true;
     else if (a === "--print-deploy-info" || a === "--info") args.mode = "info";
     else if (a === "--db-test") args.mode = "db-test";
+    else if (a === "--ads-test") args.mode = "ads-test";
     else if (a === "--mode") {
       const v = argv[++i];
-      if (v !== "task" && v !== "db-test" && v !== "info") throw new ConfigError(`Unknown --mode "${v ?? ""}" (use task, db-test or info)`);
+      if (v !== "task" && v !== "db-test" && v !== "info" && v !== "ads-test") throw new ConfigError(`Unknown --mode "${v ?? ""}" (use task, db-test, ads-test or info)`);
       args.mode = v;
     } else if (a === "--task") {
       const v = argv[++i];
@@ -86907,7 +86908,7 @@ function parseArgs(argv) {
       args.task = v;
     } else throw new ConfigError(`Unknown argument "${a}"`);
   }
-  if (args.mode === "task" && !args.task) throw new ConfigError("Missing --task <task_key> (or use --db-test / --print-deploy-info)");
+  if (args.mode === "task" && !args.task) throw new ConfigError("Missing --task <task_key> (or use --db-test / --ads-test / --print-deploy-info)");
   return args;
 }
 function loadConfig(env = process.env) {
@@ -86949,6 +86950,320 @@ async function dbTest(db) {
   const { error: ovErr } = await db.rpc("dashboard_overview");
   checks.push({ name: "function dashboard_overview", ok: !ovErr, detail: ovErr?.message });
   return checks;
+}
+
+// src/lib/google/ads.ts
+var ADS_API_VERSION = "v26";
+var UAE_GEO = "geoTargetConstants/2784";
+var LANGUAGE = { en: "languageConstants/1000", ar: "languageConstants/1019" };
+var HISTORICAL_BATCH = 1e3;
+var ADS_ENV = ["GOOGLE_ADS_DEVELOPER_TOKEN", "GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_SECRET", "GOOGLE_ADS_REFRESH_TOKEN", "GOOGLE_ADS_CUSTOMER_ID"];
+var API_HOST = "https://googleads.googleapis.com";
+var ADWORDS_SCOPE = "https://www.googleapis.com/auth/adwords";
+var AdsConfigError = class extends Error {
+};
+var AdsApiError = class extends Error {
+  constructor(message, status, reason, requestId = null) {
+    super(message);
+    this.status = status;
+    this.reason = reason;
+    this.requestId = requestId;
+  }
+  status;
+  reason;
+  requestId;
+};
+var clean = (v) => (v ?? "").trim().replace(/^(["'])(.*)\1$/, "$2").trim();
+function normalizeCustomerId(value, name) {
+  const id = clean(value).replace(/[\s-]/g, "");
+  if (!/^\d{10}$/.test(id)) throw new AdsConfigError(`${name} must be a 10-digit Google Ads customer ID such as 123-456-7890 (hyphens are fine)`);
+  return id;
+}
+var formatCustomerId = (id) => id.replace(/^(\d{3})(\d{3})(\d{4})$/, "$1-$2-$3");
+function adsConfig(env) {
+  const missing = ADS_ENV.filter((k) => !clean(env[k]));
+  if (missing.length) throw new AdsConfigError(`Google Ads is not set up: missing ${missing.join(", ")}`);
+  const version4 = clean(env.GOOGLE_ADS_API_VERSION) || ADS_API_VERSION;
+  if (!/^v\d+$/.test(version4)) throw new AdsConfigError("GOOGLE_ADS_API_VERSION must look like v26");
+  const developerToken = clean(env.GOOGLE_ADS_DEVELOPER_TOKEN);
+  if (/\s/.test(developerToken)) throw new AdsConfigError("GOOGLE_ADS_DEVELOPER_TOKEN contains spaces: paste the token from API Center exactly");
+  const customerId = normalizeCustomerId(env.GOOGLE_ADS_CUSTOMER_ID, "GOOGLE_ADS_CUSTOMER_ID");
+  const login = clean(env.GOOGLE_ADS_LOGIN_CUSTOMER_ID) ? normalizeCustomerId(env.GOOGLE_ADS_LOGIN_CUSTOMER_ID, "GOOGLE_ADS_LOGIN_CUSTOMER_ID") : null;
+  return {
+    developerToken,
+    clientId: clean(env.GOOGLE_ADS_CLIENT_ID),
+    clientSecret: clean(env.GOOGLE_ADS_CLIENT_SECRET),
+    refreshToken: clean(env.GOOGLE_ADS_REFRESH_TOKEN),
+    customerId,
+    loginCustomerId: login === customerId ? null : login,
+    version: version4
+  };
+}
+function adsConfigured(env) {
+  try {
+    adsConfig(env);
+    return true;
+  } catch {
+    return false;
+  }
+}
+var HINTS = {
+  USER_PERMISSION_DENIED: "The signed-in Google user cannot reach this account with this login-customer-id. Set GOOGLE_ADS_LOGIN_CUSTOMER_ID to the manager account the advertising account is linked under, and create the refresh token with a Google user who has access to that manager account.",
+  DEVELOPER_TOKEN_NOT_APPROVED: "The developer token's access level does not allow this call on a live account. Check the access level in Google Ads \u2192 Admin \u2192 API Center of the manager account that owns the token.",
+  DEVELOPER_TOKEN_PROHIBITED: "This developer token may not be used with this Google Cloud project. Use an OAuth client from the Cloud project the token is linked to.",
+  DEVELOPER_TOKEN_INVALID: "GOOGLE_ADS_DEVELOPER_TOKEN is not a valid token. Copy it again from API Center.",
+  CUSTOMER_NOT_ENABLED: "The advertising account is not active (cancelled, or set-up such as billing not finished).",
+  CUSTOMER_NOT_FOUND: "No account with GOOGLE_ADS_CUSTOMER_ID exists. Check the 10-digit ID shown top right in Google Ads.",
+  NOT_ADS_USER: "The Google user behind the refresh token has no Google Ads access. Run npm run google-ads:auth with a user of the manager account.",
+  OAUTH_TOKEN_INVALID: "The access token was rejected. Create a new refresh token with npm run google-ads:auth.",
+  RESOURCE_EXHAUSTED: "The developer token's daily operation limit or rate limit was reached. Try again later.",
+  invalid_grant: "The refresh token is expired or revoked (consent screen left in Testing, password change or access removed). Run npm run google-ads:auth again.",
+  invalid_client: "GOOGLE_ADS_CLIENT_ID or GOOGLE_ADS_CLIENT_SECRET is wrong, or the OAuth client was deleted.",
+  unauthorized_client: "The refresh token was created with a different OAuth client. Run npm run google-ads:auth with this client ID and secret."
+};
+var adsHint = (reason) => reason && HINTS[reason] || null;
+async function adsAccessToken(c, fetchImpl) {
+  const res = await fetchImpl("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", client_id: c.clientId, client_secret: c.clientSecret, refresh_token: c.refreshToken })
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || !body.access_token) {
+    const reason = body.error ?? null;
+    const hint = adsHint(reason);
+    throw new AdsApiError(`Google sign-in failed: ${reason ?? res.status}${body.error_description ? ` (${body.error_description})` : ""}${hint ? `. ${hint}` : ""}`, res.status, reason);
+  }
+  if (body.scope && !body.scope.split(" ").includes(ADWORDS_SCOPE)) {
+    throw new AdsApiError("Google sign-in worked, but the refresh token was created without the Google Ads (adwords) scope. Run npm run google-ads:auth again.", 403, "missing_scope");
+  }
+  return body.access_token;
+}
+function adsHeaders(c, accessToken, o = {}) {
+  return {
+    authorization: `Bearer ${accessToken}`,
+    "developer-token": c.developerToken,
+    "content-type": "application/json",
+    ...o.login !== false && c.loginCustomerId ? { "login-customer-id": c.loginCustomerId } : {}
+  };
+}
+async function adsClient(env, fetchImpl, sleep4 = (ms) => new Promise((r) => setTimeout(r, ms)), log2 = () => {
+}) {
+  const config2 = adsConfig(env);
+  let token = await adsAccessToken(config2, fetchImpl);
+  let n = 0;
+  const send = async (httpMethod, path5, body, customerId) => {
+    const login = customerId != null;
+    let refreshed = false;
+    for (let attempt = 0; ; attempt++) {
+      n++;
+      const res = await fetchImpl(`${API_HOST}/${config2.version}/${path5}`, {
+        method: httpMethod,
+        headers: adsHeaders(config2, token, { login }),
+        ...httpMethod === "POST" ? { body: JSON.stringify(body) } : {}
+      });
+      const headerId = res.headers?.get?.("request-id") ?? null;
+      log2("google_ads_request", {
+        endpoint: path5.replace(/^customers\/\d+/, "customers/{id}"),
+        customer_id: customerId,
+        login_customer_id: login ? config2.loginCustomerId : null,
+        status: res.status,
+        request_id: headerId
+      });
+      if (res.ok) return await res.json();
+      const err = await res.json().catch(() => ({}));
+      const detail = err.error?.details?.flatMap((d) => d.errors ?? [])[0];
+      const reason = detail?.errorCode ? Object.values(detail.errorCode)[0] : err.error?.status ?? null;
+      const requestId = headerId ?? err.error?.details?.find((d) => d.requestId)?.requestId ?? null;
+      if (res.status === 401 && !refreshed) {
+        refreshed = true;
+        token = await adsAccessToken(config2, fetchImpl);
+        continue;
+      }
+      if ((res.status === 429 || res.status >= 500) && attempt < 2) {
+        await sleep4(2e3 * 2 ** attempt);
+        continue;
+      }
+      const hint = adsHint(reason);
+      const ids = customerId ? ` (customer ${formatCustomerId(customerId)}, login-customer-id ${config2.loginCustomerId ? formatCustomerId(config2.loginCustomerId) : "not set"})` : "";
+      throw new AdsApiError(
+        `Google Ads API ${res.status}${reason ? ` ${reason}` : ""}: ${detail?.message ?? err.error?.message ?? "request failed"}${ids}${requestId ? ` [request-id ${requestId}]` : ""}${hint ? `. ${hint}` : ""}`,
+        res.status,
+        reason,
+        requestId
+      );
+    }
+  };
+  return {
+    config: config2,
+    call: (method, body, o = {}) => {
+      const id = o.customerId ?? config2.customerId;
+      return send("POST", `customers/${id}${method}`, body, id);
+    },
+    get: (path5) => send("GET", path5, void 0, null),
+    requests: () => n
+  };
+}
+var MONTHS = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
+var num = (v) => v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v);
+var micros = (v) => num(v) == null ? null : Math.round(Number(v) / 1e4) / 100;
+function parseMetrics(keyword, m) {
+  return {
+    keyword,
+    avgMonthlySearches: num(m?.avgMonthlySearches),
+    competition: m?.competition ?? null,
+    competitionIndex: num(m?.competitionIndex),
+    lowBid: micros(m?.lowTopOfPageBidMicros),
+    highBid: micros(m?.highTopOfPageBidMicros),
+    monthly: (m?.monthlySearchVolumes ?? []).flatMap((v) => {
+      const mi = MONTHS.indexOf(String(v.month ?? ""));
+      const y = num(v.year);
+      return mi >= 0 && y ? [{ month: `${y}-${String(mi + 1).padStart(2, "0")}`, searches: num(v.monthlySearches) ?? 0 }] : [];
+    })
+  };
+}
+var norm = (s) => s.trim().toLowerCase().replace(/\s+/g, " ");
+async function historicalMetrics(client, keywords, locale) {
+  const out = /* @__PURE__ */ new Map();
+  const unique = [...new Set(keywords.map(norm).filter(Boolean))];
+  for (let i = 0; i < unique.length; i += HISTORICAL_BATCH) {
+    const batch = unique.slice(i, i + HISTORICAL_BATCH);
+    const res = await client.call(
+      ":generateKeywordHistoricalMetrics",
+      { keywords: batch, language: LANGUAGE[locale], geoTargetConstants: [UAE_GEO], keywordPlanNetwork: "GOOGLE_SEARCH", includeAdultKeywords: false }
+    );
+    for (const r of res.results ?? []) {
+      if (!r.text) continue;
+      for (const k of [r.text, ...r.closeVariants ?? []].map(norm)) {
+        if (batch.includes(k) && !out.has(k)) out.set(k, parseMetrics(k, r.keywordMetrics));
+      }
+    }
+  }
+  return out;
+}
+async function keywordIdeas(client, o) {
+  const seeds = (o.keywords ?? []).map(norm).filter(Boolean).slice(0, 20);
+  const seed = seeds.length && o.url ? { keywordAndUrlSeed: { keywords: seeds, url: o.url } } : seeds.length ? { keywordSeed: { keywords: seeds } } : o.url ? { urlSeed: { url: o.url } } : null;
+  if (!seed) return [];
+  const max = Math.min(o.max ?? 100, 1e3);
+  const out = [];
+  let pageToken;
+  do {
+    const res = await client.call(":generateKeywordIdeas", {
+      ...seed,
+      language: LANGUAGE[o.locale],
+      geoTargetConstants: [UAE_GEO],
+      keywordPlanNetwork: "GOOGLE_SEARCH",
+      includeAdultKeywords: false,
+      pageSize: Math.min(max - out.length, 1e3),
+      ...pageToken ? { pageToken } : {}
+    });
+    for (const r of res.results ?? []) if (r.text) out.push(parseMetrics(norm(r.text), r.keywordIdeaMetrics));
+    pageToken = res.nextPageToken || void 0;
+  } while (pageToken && out.length < max);
+  return out.slice(0, max);
+}
+async function accountInfo(client) {
+  const res = await client.call(
+    "/googleAds:search",
+    { query: "SELECT customer.id, customer.descriptive_name, customer.currency_code, customer.manager, customer.test_account, customer.status FROM customer LIMIT 1" }
+  );
+  const c = res.results?.[0]?.customer ?? {};
+  return {
+    id: String(c.id ?? client.config.customerId),
+    name: c.descriptiveName ?? null,
+    currency: c.currencyCode ?? null,
+    manager: c.manager === true,
+    testAccount: c.testAccount === true,
+    status: c.status ?? null
+  };
+}
+function accountProblem(a) {
+  if (a.manager) return `${formatCustomerId(a.id)} is a manager account. Keyword Planner runs on an advertising account: set GOOGLE_ADS_CUSTOMER_ID to the advertising account and GOOGLE_ADS_LOGIN_CUSTOMER_ID to the manager.`;
+  if (a.status && a.status !== "ENABLED") return `Account ${formatCustomerId(a.id)} is ${a.status.toLowerCase()}, not enabled.`;
+  return null;
+}
+async function adsConnectionTest(env, fetchImpl, log2 = () => {
+}) {
+  const checks = [];
+  const done = (account2 = null) => ({ ok: checks.every((c) => c.ok), checks, account: account2 });
+  const fail = (name, e) => {
+    checks.push({ name, ok: false, detail: e.message });
+    return done();
+  };
+  let config2;
+  try {
+    config2 = adsConfig(env);
+  } catch (e) {
+    return fail("Settings", e);
+  }
+  const login = config2.loginCustomerId;
+  checks.push({ name: "Settings", ok: true, detail: `operating customer ${formatCustomerId(config2.customerId)}, login-customer-id ${login ? formatCustomerId(login) : "not set (direct access)"}, API ${config2.version}` });
+  let client;
+  try {
+    client = await adsClient(env, fetchImpl, void 0, log2);
+  } catch (e) {
+    return fail("Google sign-in", e);
+  }
+  checks.push({ name: "Google sign-in", ok: true, detail: "refresh token accepted, adwords scope granted" });
+  try {
+    const r = await client.get("customers:listAccessibleCustomers");
+    const ids = (r.resourceNames ?? []).map((n) => n.replace("customers/", ""));
+    const entry = login ?? config2.customerId;
+    if (!ids.includes(entry)) {
+      checks.push({
+        name: "Accounts the signed-in user can open",
+        ok: false,
+        detail: `${formatCustomerId(entry)} is not among them (${ids.length ? ids.map(formatCustomerId).join(", ") : "none"}). Create the refresh token with a Google user who is a user of ${login ? "manager account" : "account"} ${formatCustomerId(entry)}.`
+      });
+      return done();
+    }
+    checks.push({ name: "Accounts the signed-in user can open", ok: true, detail: `${ids.length} account(s), including ${formatCustomerId(entry)}` });
+  } catch (e) {
+    return fail("Accounts the signed-in user can open", e);
+  }
+  if (login) {
+    try {
+      const r = await client.call(
+        "/googleAds:search",
+        { query: `SELECT customer_client.id, customer_client.status, customer_client.manager FROM customer_client WHERE customer_client.id = ${config2.customerId}` },
+        { customerId: login }
+      );
+      const link = r.results?.[0]?.customerClient;
+      if (!link) {
+        checks.push({
+          name: "Advertising account under the manager",
+          ok: false,
+          detail: `${formatCustomerId(config2.customerId)} is not linked under manager ${formatCustomerId(login)}. Accept the link in Google Ads, or set GOOGLE_ADS_LOGIN_CUSTOMER_ID to the manager it is linked under.`
+        });
+        return done();
+      }
+      checks.push({ name: "Advertising account under the manager", ok: true, detail: `${formatCustomerId(config2.customerId)} is linked under ${formatCustomerId(login)} (${String(link.status ?? "status unknown").toLowerCase()})` });
+    } catch (e) {
+      return fail("Advertising account under the manager", e);
+    }
+  }
+  let account;
+  try {
+    account = await accountInfo(client);
+  } catch (e) {
+    return fail("Advertising account access", e);
+  }
+  const problem = accountProblem(account);
+  checks.push({
+    name: "Advertising account access",
+    ok: !problem,
+    detail: problem ?? `${account.name ?? "unnamed"} (${formatCustomerId(account.id)}), currency ${account.currency ?? "unknown"}${account.testAccount ? ", TEST account" : ""}`
+  });
+  if (problem) return done(account);
+  try {
+    const m = await historicalMetrics(client, ["ac repair dubai"], "en");
+    const v = m.get("ac repair dubai")?.avgMonthlySearches;
+    checks.push({ name: "Keyword Planner (UAE)", ok: true, detail: v == null ? "request accepted; Google has no volume for the sample keyword" : `request accepted; "ac repair dubai" has ${v} searches/month` });
+  } catch (e) {
+    return fail("Keyword Planner (UAE)", e);
+  }
+  return done(account);
 }
 
 // src/lib/runner/log.ts
@@ -87316,156 +87631,6 @@ var ga4Sync = async (ctx) => {
   };
 };
 
-// src/lib/google/ads.ts
-var ADS_API_VERSION = "v26";
-var UAE_GEO = "geoTargetConstants/2784";
-var LANGUAGE = { en: "languageConstants/1000", ar: "languageConstants/1019" };
-var HISTORICAL_BATCH = 1e3;
-var ADS_ENV = ["GOOGLE_ADS_DEVELOPER_TOKEN", "GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_SECRET", "GOOGLE_ADS_REFRESH_TOKEN", "GOOGLE_ADS_CUSTOMER_ID"];
-var AdsConfigError = class extends Error {
-};
-var AdsApiError = class extends Error {
-  constructor(message, status, reason) {
-    super(message);
-    this.status = status;
-    this.reason = reason;
-  }
-  status;
-  reason;
-};
-var digits = (v) => (v ?? "").replace(/[^0-9]/g, "");
-function adsConfig(env) {
-  const missing = ADS_ENV.filter((k) => !env[k]?.trim());
-  if (missing.length) throw new AdsConfigError(`Google Ads is not set up: missing ${missing.join(", ")}`);
-  const version4 = env.GOOGLE_ADS_API_VERSION?.trim() || ADS_API_VERSION;
-  if (!/^v\d+$/.test(version4)) throw new AdsConfigError("GOOGLE_ADS_API_VERSION must look like v26");
-  const customerId = digits(env.GOOGLE_ADS_CUSTOMER_ID);
-  if (customerId.length !== 10) throw new AdsConfigError("GOOGLE_ADS_CUSTOMER_ID must be the 10-digit Ads customer ID (dashes are fine)");
-  const login = digits(env.GOOGLE_ADS_LOGIN_CUSTOMER_ID);
-  return {
-    developerToken: env.GOOGLE_ADS_DEVELOPER_TOKEN.trim(),
-    clientId: env.GOOGLE_ADS_CLIENT_ID.trim(),
-    clientSecret: env.GOOGLE_ADS_CLIENT_SECRET.trim(),
-    refreshToken: env.GOOGLE_ADS_REFRESH_TOKEN.trim(),
-    customerId,
-    loginCustomerId: login.length === 10 ? login : null,
-    version: version4
-  };
-}
-function adsConfigured(env) {
-  try {
-    adsConfig(env);
-    return true;
-  } catch {
-    return false;
-  }
-}
-async function adsAccessToken(c, fetchImpl) {
-  const res = await fetchImpl("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ grant_type: "refresh_token", client_id: c.clientId, client_secret: c.clientSecret, refresh_token: c.refreshToken })
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok || !body.access_token) {
-    throw new AdsApiError(`Google sign-in failed: ${body.error ?? res.status}${body.error_description ? ` (${body.error_description})` : ""}`, res.status, body.error ?? null);
-  }
-  return body.access_token;
-}
-async function adsClient(env, fetchImpl, sleep4 = (ms) => new Promise((r) => setTimeout(r, ms))) {
-  const config2 = adsConfig(env);
-  const token = await adsAccessToken(config2, fetchImpl);
-  let n = 0;
-  const call = async (method, body) => {
-    for (let attempt = 0; ; attempt++) {
-      n++;
-      const res = await fetchImpl(`https://googleads.googleapis.com/${config2.version}/customers/${config2.customerId}${method}`, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${token}`,
-          "developer-token": config2.developerToken,
-          "content-type": "application/json",
-          ...config2.loginCustomerId ? { "login-customer-id": config2.loginCustomerId } : {}
-        },
-        body: JSON.stringify(body)
-      });
-      if (res.ok) return await res.json();
-      const err = await res.json().catch(() => ({}));
-      const detail = err.error?.details?.flatMap((d) => d.errors ?? [])[0];
-      const reason = detail?.errorCode ? Object.values(detail.errorCode)[0] : err.error?.status ?? null;
-      if ((res.status === 429 || res.status >= 500) && attempt < 2) {
-        await sleep4(2e3 * 2 ** attempt);
-        continue;
-      }
-      throw new AdsApiError(`Google Ads API ${res.status}${reason ? ` ${reason}` : ""}: ${detail?.message ?? err.error?.message ?? "request failed"}`, res.status, reason);
-    }
-  };
-  return { config: config2, call, requests: () => n };
-}
-var MONTHS = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
-var num = (v) => v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v);
-var micros = (v) => num(v) == null ? null : Math.round(Number(v) / 1e4) / 100;
-function parseMetrics(keyword, m) {
-  return {
-    keyword,
-    avgMonthlySearches: num(m?.avgMonthlySearches),
-    competition: m?.competition ?? null,
-    competitionIndex: num(m?.competitionIndex),
-    lowBid: micros(m?.lowTopOfPageBidMicros),
-    highBid: micros(m?.highTopOfPageBidMicros),
-    monthly: (m?.monthlySearchVolumes ?? []).flatMap((v) => {
-      const mi = MONTHS.indexOf(String(v.month ?? ""));
-      const y = num(v.year);
-      return mi >= 0 && y ? [{ month: `${y}-${String(mi + 1).padStart(2, "0")}`, searches: num(v.monthlySearches) ?? 0 }] : [];
-    })
-  };
-}
-var norm = (s) => s.trim().toLowerCase().replace(/\s+/g, " ");
-async function historicalMetrics(client, keywords, locale) {
-  const out = /* @__PURE__ */ new Map();
-  const unique = [...new Set(keywords.map(norm).filter(Boolean))];
-  for (let i = 0; i < unique.length; i += HISTORICAL_BATCH) {
-    const batch = unique.slice(i, i + HISTORICAL_BATCH);
-    const res = await client.call(
-      ":generateKeywordHistoricalMetrics",
-      { keywords: batch, language: LANGUAGE[locale], geoTargetConstants: [UAE_GEO], keywordPlanNetwork: "GOOGLE_SEARCH", includeAdultKeywords: false }
-    );
-    for (const r of res.results ?? []) {
-      if (!r.text) continue;
-      for (const k of [r.text, ...r.closeVariants ?? []].map(norm)) {
-        if (batch.includes(k) && !out.has(k)) out.set(k, parseMetrics(k, r.keywordMetrics));
-      }
-    }
-  }
-  return out;
-}
-async function keywordIdeas(client, o) {
-  const seeds = (o.keywords ?? []).map(norm).filter(Boolean).slice(0, 20);
-  const seed = seeds.length && o.url ? { keywordAndUrlSeed: { keywords: seeds, url: o.url } } : seeds.length ? { keywordSeed: { keywords: seeds } } : o.url ? { urlSeed: { url: o.url } } : null;
-  if (!seed) return [];
-  const max = Math.min(o.max ?? 100, 1e3);
-  const out = [];
-  let pageToken;
-  do {
-    const res = await client.call(":generateKeywordIdeas", {
-      ...seed,
-      language: LANGUAGE[o.locale],
-      geoTargetConstants: [UAE_GEO],
-      keywordPlanNetwork: "GOOGLE_SEARCH",
-      includeAdultKeywords: false,
-      pageSize: Math.min(max - out.length, 1e3),
-      ...pageToken ? { pageToken } : {}
-    });
-    for (const r of res.results ?? []) if (r.text) out.push(parseMetrics(norm(r.text), r.keywordIdeaMetrics));
-    pageToken = res.nextPageToken || void 0;
-  } while (pageToken && out.length < max);
-  return out.slice(0, max);
-}
-async function accountCurrency(client) {
-  const res = await client.call("/googleAds:search", { query: "SELECT customer.currency_code FROM customer LIMIT 1" });
-  return res.results?.[0]?.customer?.currencyCode ?? null;
-}
-
 // src/lib/runner/jobs/google-ads-keywords.ts
 var STALE_DAYS = 30;
 var MIN_IDEA_SEARCHES = 10;
@@ -87488,18 +87653,24 @@ function ideaRows(ideas, known, locale, seed, currency) {
 var googleAdsKeywords = async (ctx) => {
   let client;
   try {
-    client = await adsClient(ctx.env, ctx.fetch);
+    client = await adsClient(ctx.env, ctx.fetch, void 0, (event, data2) => ctx.log(event, data2));
   } catch (e) {
     if (e instanceof AdsConfigError) return { status: "skipped", summary: e.message };
+    if (e instanceof AdsApiError) return { status: "failed", errors: [{ step: "sign_in", message: e.message }], summary: e.message };
     throw e;
   }
   const errors2 = [];
   const counts = { keywords_checked: 0, keywords_measured: 0, keywords_without_data: 0, ideas_saved: 0 };
   let currency = null;
   try {
-    currency = await accountCurrency(client);
+    const account = await accountInfo(client);
+    const problem = accountProblem(account);
+    if (problem) return { status: "failed", errors: [{ step: "account_access", message: problem }], summary: problem };
+    currency = account.currency;
   } catch (e) {
-    errors2.push({ step: "currency", message: e.message });
+    const message = e.message;
+    const summary = `No access to the Google Ads account: ${message} Run the connection test (Settings \u2192 Integrations) for details.`;
+    return { status: "failed", errors: [{ step: "account_access", message }], summary };
   }
   const maxKw = numParam(ctx.params, "max_keywords", 2e3, 0, 2e4);
   const staleBefore = new Date(ctx.now().getTime() - STALE_DAYS * 864e5).toISOString();
@@ -95920,12 +96091,12 @@ var $ZodE164 = /* @__PURE__ */ $constructor("$ZodE164", (inst, def) => {
   $ZodStringFormat.init(inst, def);
 });
 var CC_SANITIZE = /[- ]/g;
-function isLuhnAlgo(digits2) {
-  let length = digits2.length;
+function isLuhnAlgo(digits) {
+  let length = digits.length;
   let bit = 1;
   let sum = 0;
   while (length) {
-    const value = digits2.charCodeAt(--length) - 48;
+    const value = digits.charCodeAt(--length) - 48;
     bit ^= 1;
     sum += bit ? [0, 2, 4, 6, 8, 1, 3, 5, 7, 9][value] : value;
   }
@@ -129710,6 +129881,12 @@ async function main() {
   if (args.mode === "info") {
     process.stdout.write(JSON.stringify(deployInfo(), null, 2) + "\n");
     return 0;
+  }
+  if (args.mode === "ads-test") {
+    const r = await adsConnectionTest(process.env, fetch, jsonLog);
+    for (const c of r.checks) process.stdout.write(`${c.ok ? "\u2714" : "\u2718"} ${c.name}: ${c.detail}
+`);
+    return r.ok ? 0 : 1;
   }
   let cfg;
   try {
