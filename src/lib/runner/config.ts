@@ -1,7 +1,7 @@
 // Runner configuration from environment variables. Used by the Hostinger cron runner, which runs
 // outside Next.js, so nothing here may import "server-only" modules.
 
-export type RunnerMode = "task" | "db-test" | "info";
+export type RunnerMode = "task" | "db-test" | "info" | "ads-test";
 
 export interface RunnerArgs {
   mode: RunnerMode;
@@ -20,9 +20,10 @@ export function parseArgs(argv: string[]): RunnerArgs {
     else if (a === "--force") args.force = true;
     else if (a === "--print-deploy-info" || a === "--info") args.mode = "info";
     else if (a === "--db-test") args.mode = "db-test";
+    else if (a === "--ads-test") args.mode = "ads-test";
     else if (a === "--mode") {
       const v = argv[++i];
-      if (v !== "task" && v !== "db-test" && v !== "info") throw new ConfigError(`Unknown --mode "${v ?? ""}" (use task, db-test or info)`);
+      if (v !== "task" && v !== "db-test" && v !== "info" && v !== "ads-test") throw new ConfigError(`Unknown --mode "${v ?? ""}" (use task, db-test, ads-test or info)`);
       args.mode = v;
     } else if (a === "--task") {
       const v = argv[++i];
@@ -30,7 +31,7 @@ export function parseArgs(argv: string[]): RunnerArgs {
       args.task = v;
     } else throw new ConfigError(`Unknown argument "${a}"`);
   }
-  if (args.mode === "task" && !args.task) throw new ConfigError("Missing --task <task_key> (or use --db-test / --print-deploy-info)");
+  if (args.mode === "task" && !args.task) throw new ConfigError("Missing --task <task_key> (or use --db-test / --ads-test / --print-deploy-info)");
   return args;
 }
 

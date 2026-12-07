@@ -4,7 +4,7 @@
 // Keyword data no longer comes from Moz once this is set up (Moz keeps backlinks and Domain Authority).
 // Nothing is invented: keywords Google has no data for keep no volume and are retried after 30 days.
 import {
-  AdsApiError, AdsConfigError, accountCurrency, adsClient, historicalMetrics, keywordIdeas, type PlannerMetrics,
+  AdsApiError, AdsConfigError, accountInfo, accountProblem, adsClient, historicalMetrics, keywordIdeas, type PlannerMetrics,
 } from "@/lib/google/ads";
 import type { TaskHandler } from "../tasks";
 import { loadSettings, numParam } from "./common";
@@ -29,14 +29,27 @@ export function ideaRows(ideas: PlannerMetrics[], known: Set<string>, locale: Lo
 
 export const googleAdsKeywords: TaskHandler = async (ctx) => {
   let client;
-  try { client = await adsClient(ctx.env, ctx.fetch); } catch (e) {
+  // diagnostics: customer IDs, endpoint, HTTP status and Google's request-id only (never tokens or secrets)
+  try { client = await adsClient(ctx.env, ctx.fetch, undefined, (event, data) => ctx.log(event, data)); } catch (e) {
     if (e instanceof AdsConfigError) return { status: "skipped", summary: e.message };
+    if (e instanceof AdsApiError) return { status: "failed", errors: [{ step: "sign_in", message: e.message }], summary: e.message };
     throw e;
   }
   const errors: { step: string; message: string }[] = [];
   const counts: Record<string, number> = { keywords_checked: 0, keywords_measured: 0, keywords_without_data: 0, ideas_saved: 0 };
+
+  // ---------------------------------------------------------------- 0. account access, before any keyword research
   let currency: string | null = null;
-  try { currency = await accountCurrency(client); } catch (e) { errors.push({ step: "currency", message: (e as Error).message }); }
+  try {
+    const account = await accountInfo(client);
+    const problem = accountProblem(account);
+    if (problem) return { status: "failed", errors: [{ step: "account_access", message: problem }], summary: problem };
+    currency = account.currency;
+  } catch (e) {
+    const message = (e as Error).message;
+    const summary = `No access to the Google Ads account: ${message} Run the connection test (Settings → Integrations) for details.`;
+    return { status: "failed", errors: [{ step: "account_access", message }], summary };
+  }
 
   // ---------------------------------------------------------------- 1. metrics for the keyword library
   const maxKw = numParam(ctx.params, "max_keywords", 2000, 0, 20000);

@@ -20,9 +20,11 @@ Free to use: Keyword Planner calls cost nothing. You need a Google Ads account, 
 1. Sign in to a **Google Ads manager account** (create one free at ads.google.com/home/tools/manager-accounts if you have none)
    and link your normal Ads account to it.
 2. In the manager account: **Admin → API Center**. Fill in the form and accept the terms. You get a developer token.
-3. Apply for **Basic access** from the same page (a short form: "internal tool for keyword research for our own website").
-   A token with only *Test account* access cannot read real accounts; Keyword Planner calls fail with
-   `DEVELOPER_TOKEN_NOT_APPROVED` until Basic access is granted (usually a few working days).
+3. API Center shows the token's **access level** (Test account, Explorer, Basic or Standard). A token with only
+   *Test account* access cannot read real accounts. Explorer access works with live accounts within a small daily
+   operation limit; this dashboard needs only a few hundred operations a week. If Keyword Planner calls fail with
+   `DEVELOPER_TOKEN_NOT_APPROVED`, apply for **Basic access** from the same page (a short form: "internal tool for
+   keyword research for our own website"; usually a few working days).
 
 ## 2. OAuth client
 
@@ -53,11 +55,35 @@ hPanel → your Node.js app → Environment variables (and `seo-runner.env` if y
 | `GOOGLE_ADS_CLIENT_ID` | from step 2 |
 | `GOOGLE_ADS_CLIENT_SECRET` | from step 2 |
 | `GOOGLE_ADS_REFRESH_TOKEN` | from step 3 |
-| `GOOGLE_ADS_CUSTOMER_ID` | the 10-digit ID of the Ads account (top right in Google Ads; dashes are fine) |
-| `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | only if you reach that account through a manager account: the manager's 10-digit ID |
+| `GOOGLE_ADS_CUSTOMER_ID` | the **advertising** account Keyword Planner runs on: `231-871-2095` (hyphens are fine) |
+| `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | the **manager** account it is linked under: `579-534-4791`. Sent as the `login-customer-id` header on every account request. Required when the signed-in Google user reaches the advertising account through the manager; without it Google answers `USER_PERMISSION_DENIED` |
 | `GOOGLE_ADS_API_VERSION` | optional; defaults to `v26`. Google retires versions about a year after release; set a newer one here when needed |
 
+Set the same values in both places if you use both: the web app (Run now, connection test) and `seo-runner.env`
+(cron with the standalone runner) do not share variables.
+
 Restart the app. **Settings → Integrations** shows "Google Ads API" as configured (yes/no only; values are never shown).
+
+### Connection test
+
+**Settings → Integrations → Test Google Ads connection** (admins), or on the server:
+
+```
+<node_binary> --env-file=<home>/seo-runner.env <script_absolute_path> --ads-test
+```
+
+It checks, in order, and stops at the first problem with what to fix:
+
+1. settings: the operating customer ID and login-customer-id it will use (hyphens removed);
+2. Google sign-in: the refresh token works and has the Google Ads scope;
+3. the signed-in Google user can open the manager account (or the advertising account when there is no manager);
+4. the advertising account is linked under the manager;
+5. the advertising account is reachable, enabled and not itself a manager account (shows its name and currency);
+6. one Keyword Planner request for the UAE.
+
+It uses at most five API operations. The weekly job runs the account check (step 5) before any keyword research and
+stops with the same explanation if it fails. Each Google Ads response is logged with the customer ID, login-customer-id,
+HTTP status and Google's `request-id` (quote it to Google Ads API support); tokens and secrets are never logged.
 
 ## 5. Database and schedule
 
@@ -81,7 +107,7 @@ Parameters (Settings → Scheduled jobs): `max_keywords` (default 2000 per run) 
 | Message | Meaning |
 |---|---|
 | `Google sign-in failed: invalid_grant` | The refresh token was revoked or expired (consent screen left in *Testing*). Repeat step 3. |
-| `DEVELOPER_TOKEN_NOT_APPROVED` | Basic access is not granted yet (step 1.3). |
-| `USER_PERMISSION_DENIED` | The signed-in Google account can't open the customer ID, or `GOOGLE_ADS_LOGIN_CUSTOMER_ID` is missing for a manager-linked account. |
+| `DEVELOPER_TOKEN_NOT_APPROVED` | The token's access level does not cover this call on a live account. Check the access level in API Center (step 1.3). |
+| `USER_PERMISSION_DENIED` | `GOOGLE_ADS_LOGIN_CUSTOMER_ID` is missing or not the manager the account is linked under, or the refresh token belongs to a Google user without access to that manager. The connection test says which. |
 | `CUSTOMER_NOT_ENABLED` | The Ads account isn't fully set up (billing details) or was cancelled. |
 | `RESOURCE_EXHAUSTED` / 429 | Rate limit; the job retries twice, then the rest waits for next week. |
