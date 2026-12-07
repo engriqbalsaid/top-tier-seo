@@ -161,8 +161,8 @@ export async function autoAssignTargetPages(): Promise<ActionState> {
     const how = [r.by.search_console && `${r.by.search_console} from Search Console`, r.by.rank_tracking && `${r.by.rank_tracking} from rank tracking`,
       r.by.text_match && `${r.by.text_match} by page text`].filter(Boolean).join(", ");
     return { ok: true, message: r.assigned
-      ? `Set ${r.assigned} of ${r.checked} target page(s)${how ? ` (${how})` : ""}.${r.unmatched.length ? ` ${r.unmatched.length} have no clear page: set them by hand or create a page for them.` : ""}`
-      : `No clear page found for the ${r.checked} keyword(s) without one. Set them by hand, or they may need a new page.` };
+      ? `Set ${r.assigned} of ${r.checked} target page(s)${how ? ` (${how})` : ""}.${r.unmatched.length ? ` ${r.unmatched.length} have no clear page: they are highlighted in the table (filter "No target page"); set them by hand or create a page for them.` : ""}`
+      : `No clear page found for the ${r.checked} keyword(s) without one. They are highlighted in the table (filter "No target page"): set them by hand, or they may need a new page.` };
   } catch (e) {
     return { ok: false, message: (e as Error).message };
   }
