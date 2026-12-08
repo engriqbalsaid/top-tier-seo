@@ -127725,7 +127725,15 @@ function fieldOf(src, start) {
 }
 var MIN_LINKS_FOR_RICH_FIELD = 2;
 var fileGroup = (path5) => path5.startsWith("src/lib/sub-services/") ? "src/lib/sub-services/*" : path5;
+var richCache = /* @__PURE__ */ new WeakMap();
 function richFields(files) {
+  const cached2 = richCache.get(files);
+  if (cached2) return cached2;
+  const result = computeRichFields(files);
+  richCache.set(files, result);
+  return result;
+}
+function computeRichFields(files) {
   const n = /* @__PURE__ */ new Map();
   for (const [path5, src] of Object.entries(files)) {
     for (const l of stringLiterals(src)) {
@@ -127740,7 +127748,16 @@ function richFields(files) {
   return new Set([...n].filter(([, c]) => c >= MIN_LINKS_FOR_RICH_FIELD).map(([k]) => k));
 }
 var isRich = (rich, file2, field) => !!field && rich.has(`${fileGroup(file2)}#${field}`);
+var literalCache = /* @__PURE__ */ new Map();
 function stringLiterals(source) {
+  const cached2 = literalCache.get(source);
+  if (cached2) return cached2;
+  const out = parseLiterals(source);
+  if (literalCache.size > 500) literalCache.clear();
+  literalCache.set(source, out);
+  return out;
+}
+function parseLiterals(source) {
   const out = [];
   const re2 = /"((?:[^"\\\n]|\\.)*)"/g;
   for (const m of source.matchAll(re2)) {
@@ -127764,7 +127781,10 @@ function findEnglishLiteral(files, anchor2, context2, rich) {
       if (score >= MIN_CONTEXT_MATCH) hits.push({ file: file2, ...l, score, field: fieldOf(src, l.start) });
     }
   }
-  if (!hits.length) return { problem: "the paragraph was not found in the website's data files (it may be in a page template)" };
+  if (!hits.length) {
+    const linked = Object.values(files).some((src) => stringLiterals(src).some((l) => l.raw.includes("[[") && stripMarkup(l.value).toLowerCase().includes(anchor2.toLowerCase()) && contextScore(stripMarkup(l.value), anchor2, context2) >= MIN_CONTEXT_MATCH));
+    return { problem: linked ? "the phrase is already a link in that paragraph" : "the paragraph was not found in the website's data files (it may be in a page template)" };
+  }
   hits.sort((a, b) => b.score - a.score);
   const best = hits.filter((h) => h.score === hits[0].score);
   if (new Set(best.map((h) => h.value)).size > 1) return { problem: "the anchor appears in several similar paragraphs" };
@@ -128977,20 +128997,35 @@ function analyzePage(html3, page, fetch3, siteOrigin) {
 
 // src/lib/runner/jobs/link-changes.ts
 var DATA_FOLDERS = ["src/lib", "src/lib/sub-services"];
+var arCache = null;
+function arIndex(text3) {
+  if (arCache?.text !== text3) arCache = { text: text3, map: arEntries(text3) };
+  return arCache.map;
+}
+var usesCache = /* @__PURE__ */ new WeakMap();
+function textUses(files) {
+  let byKey = usesCache.get(files);
+  if (!byKey) {
+    byKey = /* @__PURE__ */ new Map();
+    for (const [file2, src] of Object.entries(files)) {
+      for (const l of stringLiterals(src)) {
+        const k = hashText(l.value);
+        byKey.set(k, [...byKey.get(k) ?? [], { file: file2, start: l.start }]);
+      }
+    }
+    usesCache.set(files, byKey);
+  }
+  const index2 = byKey;
+  return { get: (key) => index2.get(key)?.map((u) => ({ file: u.file, field: fieldOf(files[u.file], u.start) })) };
+}
 function planLinkEdits(changes, files, arText, alternatives = /* @__PURE__ */ new Map()) {
-  const ar = arEntries(arText);
+  const ar = arIndex(arText);
   const arSet = {};
   const arValue = (key) => arSet[key] ?? ar.get(key)?.value;
   const literals = /* @__PURE__ */ new Map();
   const applied = [], skipped = [];
   const rich = richFields(files);
-  const usesByKey = /* @__PURE__ */ new Map();
-  for (const [file2, src] of Object.entries(files)) {
-    for (const l of stringLiterals(src)) {
-      const k = hashText(l.value);
-      usesByKey.set(k, [...usesByKey.get(k) ?? [], { file: file2, field: fieldOf(src, l.start) }]);
-    }
-  }
+  const usesByKey = textUses(files);
   for (const c of changes) {
     if (c.locale === "en") {
       let found = { problem: "the paragraph was not found" };
@@ -129089,12 +129124,29 @@ async function liveAlternatives(ctx, changes) {
   }
   return out;
 }
-async function linkEdits(ctx, cr, repo, ref = BASE_BRANCH) {
+async function websiteTexts(repo, ref = BASE_BRANCH) {
   const files = {};
   const paths = (await repo.listFiles(ref, DATA_FOLDERS)).filter((p) => p.endsWith(".ts"));
   for (const p of paths) files[p] = (await repo.readFile(p, ref))?.text ?? "";
   const ar = await repo.readFile(AR_FILE, ref);
-  if (!ar) return { error: `The website has no ${AR_FILE}.` };
+  return ar ? { files, ar: ar.text } : null;
+}
+function placeable(changes, texts, pageText) {
+  const alternatives = /* @__PURE__ */ new Map();
+  for (const c of changes) {
+    const t = pageText(c.source_url);
+    if (t) alternatives.set(c.suggestion_id, contextsAround(t, c.anchor));
+  }
+  return planLinkEdits(changes, texts.files, texts.ar, alternatives);
+}
+async function releaseSuggestions(ctx, ids) {
+  if (!ids.length || ctx.dryRun) return;
+  await ctx.db.from("internal_link_suggestions").update({ status: "new" }).in("id", ids).eq("status", "planned");
+}
+async function linkEdits(ctx, cr, repo, ref = BASE_BRANCH) {
+  const texts = await websiteTexts(repo, ref);
+  if (!texts) return { error: `The website has no ${AR_FILE}.` };
+  const { files } = texts, ar = { text: texts.ar };
   const plan = planLinkEdits(cr.changes, files, ar.text, await liveAlternatives(ctx, cr.changes));
   if (!plan.applied.length) {
     return { error: `None of the links could be placed: ${plan.skipped.map((s) => `"${s.change.anchor}" on ${s.change.source_path}: ${s.problem}`).join("; ")}` };
@@ -129123,8 +129175,12 @@ async function openLinkPullRequest(ctx, cr, getRepo, update2, fail, counts) {
   const mainSha = await repo.branchSha(BASE_BRANCH);
   if (!mainSha) throw new Error("The website repository has no main branch");
   const edits = await linkEdits(ctx, cr, repo);
-  if ("error" in edits) return fail(cr, edits.error);
+  if ("error" in edits) {
+    await releaseSuggestions(ctx, cr.changes.map((c) => c.suggestion_id));
+    return fail(cr, edits.error);
+  }
   const { plan, writes } = edits;
+  await releaseSuggestions(ctx, plan.skipped.map((s) => s.change.suggestion_id));
   const text3 = linkPullRequestText(cr, plan.applied, plan.skipped, ctx.env.APP_URL);
   if (!await repo.branchSha(text3.branch)) await repo.createBranch(text3.branch, mainSha);
   await writeFiles(repo, text3.branch, writes, text3.commitMessage);
@@ -130049,7 +130105,7 @@ var technicalAudit = async (ctx) => {
   let suggestions = null;
   if (!ctx.signal.aborted && !ctx.dryRun) {
     try {
-      suggestions = await refreshSuggestions(ctx);
+      suggestions = await refreshSuggestions(ctx, loadWebsiteTexts);
     } catch (e) {
       errors2.push({ page: "(link suggestions)", message: e.message });
     }
@@ -130096,10 +130152,48 @@ async function auditOne(ctx, p, site) {
   const r = data2;
   return { failed, opened: r.opened, resolved: r.resolved };
 }
-async function refreshSuggestions(ctx) {
+async function loadWebsiteTexts(ctx) {
+  try {
+    return await websiteTexts(await websiteRepo(ctx.env, ctx.fetch, ctx.signal));
+  } catch (e) {
+    ctx.log("link_suggestions_unchecked", { reason: e.message });
+    return null;
+  }
+}
+function keepPlaceable(rows, pages, texts, max) {
+  const changes = [];
+  const byId = /* @__PURE__ */ new Map();
+  rows.forEach((r, i) => {
+    const s = pages.get(r.source_page_id), t = pages.get(r.target_page_id);
+    if (!s || !t) return;
+    const href = t.locale === "en" ? t.path : pages.get(t.alternate_page_id ?? "")?.path ?? t.path;
+    const id = String(i);
+    byId.set(id, r);
+    changes.push({
+      suggestion_id: id,
+      source_page_id: s.id,
+      source_path: s.path,
+      source_url: s.url,
+      locale: s.locale === "ar" ? "ar" : "en",
+      target_page_id: t.id,
+      target_path: t.path,
+      link_href: href,
+      anchor: r.anchor_text,
+      context: r.context
+    });
+  });
+  const textByUrl = new Map([...pages.values()].map((p) => [p.url, p.text]));
+  const ok = [];
+  for (const c of changes) {
+    if (ok.length >= max) break;
+    if (placeable([c], texts, (u) => textByUrl.get(u)).applied.length) ok.push(byId.get(c.suggestion_id));
+  }
+  return ok;
+}
+async function refreshSuggestions(ctx, loadTexts) {
   const to = addDays(isoDate(ctx.now()), -2), from = addDays(to, -89);
   const [pagesRes, contentRes, linksRes, scoresRes, kwRes] = await Promise.all([
-    ctx.db.from("seo_pages").select("id, locale").eq("in_sitemap", true).is("removed_at", null).limit(5e3),
+    ctx.db.from("seo_pages").select("id, locale, path, url, alternate_page_id").eq("in_sitemap", true).is("removed_at", null).limit(5e3),
     ctx.db.from("page_content").select("page_id, text").limit(5e3),
     ctx.db.from("page_links").select("source_page_id, target_page_id").not("target_page_id", "is", null).limit(1e5),
     ctx.db.rpc("content_scores", { p_from: from, p_to: to }),
@@ -130125,7 +130219,11 @@ async function refreshSuggestions(ctx) {
       weight: 1 + Math.log10(1 + Number(s.impressions))
     }))
   ];
-  const rows = buildSuggestions(pages, targets, existing);
+  const candidates = buildSuggestions(pages, targets, existing, { perTarget: 6, max: 800 });
+  const texts = await loadTexts(ctx);
+  const info = new Map((pagesRes.data ?? []).map((p) => [p.id, { ...p, text: text3.get(p.id) ?? "" }]));
+  const rows = texts ? keepPlaceable(candidates, info, texts, 300) : candidates.slice(0, 300);
+  if (texts) ctx.log("link_suggestions_checked", { candidates: candidates.length, placeable: rows.length });
   const { data: data2, error: error62 } = await ctx.db.rpc("replace_link_suggestions", { p_rows: rows });
   if (error62) throw new Error(`replace_link_suggestions: ${error62.message}`);
   return Number(data2 ?? 0);

@@ -128,7 +128,15 @@ export const fileGroup = (path: string) => (path.startsWith("src/lib/sub-service
  * components (a blog FAQ "answer" is plain text while a service FAQ "answer" supports links). A link is only ever
  * added in such a field, so the markup cannot show up as plain text on a page.
  */
+const richCache = new WeakMap<Record<string, string>, Set<string>>();
 export function richFields(files: Record<string, string>): Set<string> {
+  const cached = richCache.get(files);
+  if (cached) return cached;
+  const result = computeRichFields(files);
+  richCache.set(files, result);
+  return result;
+}
+function computeRichFields(files: Record<string, string>): Set<string> {
   const n = new Map<string, number>();
   for (const [path, src] of Object.entries(files)) {
     for (const l of stringLiterals(src)) {
@@ -142,7 +150,18 @@ export function richFields(files: Record<string, string>): Set<string> {
 export const isRich = (rich: Set<string>, file: string, field: string | null) => !!field && rich.has(`${fileGroup(file)}#${field}`);
 
 /** Double-quoted string literals in a TypeScript file, with their decoded value. */
-export function stringLiterals(source: string): { start: number; end: number; raw: string; value: string }[] {
+type Literal = { start: number; end: number; raw: string; value: string };
+// Parsing a large data file is slow, and the same files are checked for every link: keep the last results.
+const literalCache = new Map<string, Literal[]>();
+export function stringLiterals(source: string): Literal[] {
+  const cached = literalCache.get(source);
+  if (cached) return cached;
+  const out = parseLiterals(source);
+  if (literalCache.size > 500) literalCache.clear();
+  literalCache.set(source, out);
+  return out;
+}
+function parseLiterals(source: string): Literal[] {
   const out = [];
   const re = /"((?:[^"\\\n]|\\.)*)"/g;
   for (const m of source.matchAll(re)) {
@@ -165,7 +184,12 @@ export function findEnglishLiteral(files: Record<string, string>, anchor: string
       if (score >= MIN_CONTEXT_MATCH) hits.push({ file, ...l, score, field: fieldOf(src, l.start) });
     }
   }
-  if (!hits.length) return { problem: "the paragraph was not found in the website's data files (it may be in a page template)" };
+  if (!hits.length) {
+    // The phrase may be in the paragraph already, but inside an existing link (so it cannot get another one).
+    const linked = Object.values(files).some((src) => stringLiterals(src).some((l) => l.raw.includes("[[")
+      && stripMarkup(l.value).toLowerCase().includes(anchor.toLowerCase()) && contextScore(stripMarkup(l.value), anchor, context) >= MIN_CONTEXT_MATCH));
+    return { problem: linked ? "the phrase is already a link in that paragraph" : "the paragraph was not found in the website's data files (it may be in a page template)" };
+  }
   hits.sort((a, b) => b.score - a.score);
   // The same paragraph used twice (identical text) is fine: both get the link. Different paragraphs that match
   // equally well are not: we cannot tell which one the suggestion meant.

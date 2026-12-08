@@ -1,10 +1,13 @@
 import { analyzePage, type Issue } from "@/lib/audit/analyze";
 import { fetchOwnPage } from "@/lib/audit/fetch-page";
-import { buildSuggestions, type SuggestTarget } from "@/lib/audit/suggest";
+import { buildSuggestions, type Suggestion, type SuggestTarget } from "@/lib/audit/suggest";
+import type { LinkChange } from "@/lib/changes/links";
+import { websiteRepo } from "@/lib/github/app";
 import { addDays, isoDate } from "@/lib/seo/dates";
 import type { Locale } from "@/lib/seo/urls";
 import type { TaskContext, TaskHandler } from "../tasks";
 import { firstThenRest, idsParam, loadSettings, numParam } from "./common";
+import { placeable, websiteTexts } from "./link-changes";
 
 interface PageRow { id: string; url: string; locale: Locale; page_type: string }
 
@@ -50,7 +53,7 @@ export const technicalAudit: TaskHandler = async (ctx) => {
 
   let suggestions: number | null = null;
   if (!ctx.signal.aborted && !ctx.dryRun) {
-    try { suggestions = await refreshSuggestions(ctx); } catch (e) { errors.push({ page: "(link suggestions)", message: (e as Error).message }); }
+    try { suggestions = await refreshSuggestions(ctx, loadWebsiteTexts); } catch (e) { errors.push({ page: "(link suggestions)", message: (e as Error).message }); }
   }
   return {
     status: ctx.signal.aborted ? "partial" : errors.length && !audited ? "failed" : errors.length ? "partial" : "succeeded",
@@ -91,10 +94,46 @@ async function auditOne(ctx: TaskContext, p: PageRow, site: URL) {
   return { failed, opened: r.opened, resolved: r.resolved };
 }
 
-async function refreshSuggestions(ctx: TaskContext): Promise<number> {
+type Texts = { files: Record<string, string>; ar: string };
+/** The website's text files from GitHub, or null when the GitHub App is not set up (suggestions are then not checked). */
+async function loadWebsiteTexts(ctx: TaskContext): Promise<Texts | null> {
+  try { return await websiteTexts(await websiteRepo(ctx.env, ctx.fetch, ctx.signal)); }
+  catch (e) { ctx.log("link_suggestions_unchecked", { reason: (e as Error).message }); return null; }
+}
+
+interface SuggestPageInfo { id: string; locale: string; path: string; url: string; alternate_page_id: string | null; text: string }
+
+/**
+ * Keeps the suggestions a pull request could really add: the phrase sits in text the website shows with links
+ * (not in a card, menu or button, and not already a link). Without this, approved changes fail with
+ * "None of the links could be placed". `max` limits the result after filtering.
+ */
+export function keepPlaceable(rows: Suggestion[], pages: Map<string, SuggestPageInfo>, texts: Texts, max: number): Suggestion[] {
+  const changes: LinkChange[] = [];
+  const byId = new Map<string, Suggestion>();
+  rows.forEach((r, i) => {
+    const s = pages.get(r.source_page_id), t = pages.get(r.target_page_id);
+    if (!s || !t) return;
+    const href = t.locale === "en" ? t.path : pages.get(t.alternate_page_id ?? "")?.path ?? t.path;
+    const id = String(i);
+    byId.set(id, r);
+    changes.push({ suggestion_id: id, source_page_id: s.id, source_path: s.path, source_url: s.url, locale: s.locale === "ar" ? "ar" : "en",
+      target_page_id: t.id, target_path: t.path, link_href: href, anchor: r.anchor_text, context: r.context });
+  });
+  const textByUrl = new Map([...pages.values()].map((p) => [p.url, p.text]));
+  // Checked one by one: in a batch, two suggestions for the same paragraph would block each other.
+  const ok: Suggestion[] = [];
+  for (const c of changes) {
+    if (ok.length >= max) break;
+    if (placeable([c], texts, (u) => textByUrl.get(u)).applied.length) ok.push(byId.get(c.suggestion_id)!);
+  }
+  return ok;
+}
+
+async function refreshSuggestions(ctx: TaskContext, loadTexts: (ctx: TaskContext) => Promise<Texts | null>): Promise<number> {
   const to = addDays(isoDate(ctx.now()), -2), from = addDays(to, -89);
   const [pagesRes, contentRes, linksRes, scoresRes, kwRes] = await Promise.all([
-    ctx.db.from("seo_pages").select("id, locale").eq("in_sitemap", true).is("removed_at", null).limit(5000),
+    ctx.db.from("seo_pages").select("id, locale, path, url, alternate_page_id").eq("in_sitemap", true).is("removed_at", null).limit(5000),
     ctx.db.from("page_content").select("page_id, text").limit(5000),
     ctx.db.from("page_links").select("source_page_id, target_page_id").not("target_page_id", "is", null).limit(100000),
     ctx.db.rpc("content_scores", { p_from: from, p_to: to }),
@@ -113,7 +152,11 @@ async function refreshSuggestions(ctx: TaskContext): Promise<number> {
     ...scores.filter((s) => s.top_query).map((s) => ({
       page_id: s.page_id, phrase: s.top_query!, reason: "top Search Console query of this page", weight: 1 + Math.log10(1 + Number(s.impressions)) })),
   ];
-  const rows = buildSuggestions(pages, targets, existing);
+  const candidates = buildSuggestions(pages, targets, existing, { perTarget: 6, max: 800 });
+  const texts = await loadTexts(ctx);
+  const info = new Map((pagesRes.data ?? []).map((p: Omit<SuggestPageInfo, "text">) => [p.id, { ...p, text: text.get(p.id) ?? "" }]));
+  const rows = texts ? keepPlaceable(candidates, info, texts, 300) : candidates.slice(0, 300);
+  if (texts) ctx.log("link_suggestions_checked", { candidates: candidates.length, placeable: rows.length });
   const { data, error } = await ctx.db.rpc("replace_link_suggestions", { p_rows: rows });
   if (error) throw new Error(`replace_link_suggestions: ${error.message}`);
   return Number(data ?? 0);
