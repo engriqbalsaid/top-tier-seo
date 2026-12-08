@@ -55,7 +55,10 @@ Quota use per weekly run, roughly: 1 row per measured domain, 1 row per linking 
 `max_linking_domains`, default 1,000, for your site and `max_competitor_linking_domains`, default 300, per
 competitor), 1 row per keyword measured (up to `max_keywords`, default 100), and for keyword ideas 1 row per suggestion
 (`max_idea_seeds` tracked keywords, default 3, × `suggestions_per_seed`, default 10) plus 1 row per idea measured
-(up to `max_ideas`, default 30; set it to 0 to turn ideas off). The Backlinks page shows
+(up to `max_ideas`, default 30; set it to 0 to turn ideas off). When few rows are left, lists are cut short rather than
+skipped (your own linking domains first, then the rest shared between competitors), and only keywords in the
+market's language are measured (Moz has no Arabic data for `en-US`). A step is skipped only when no rows are left;
+its message shows the monthly quota from Settings and the rows used this month. The Backlinks page shows
 the rows used this month.
 
 ## 2. Daily rankings (Serper, optional)

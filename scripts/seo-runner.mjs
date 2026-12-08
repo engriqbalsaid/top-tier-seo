@@ -92220,7 +92220,9 @@ var mozWeekly = async (ctx) => {
   const { data: quota } = await ctx.db.rpc("moz_quota_status");
   const q = quota ?? {};
   const perRun = numParam(ctx.params, "max_rows_per_run", 5e3, 10, 1e6);
-  let budget = Math.min(perRun, q.limit ? Math.max(Number(q.limit) - Number(q.used ?? 0), 0) : perRun);
+  const monthLeft = q.limit ? Math.max(Number(q.limit) - Number(q.used ?? 0), 0) : null;
+  let budget = Math.min(perRun, monthLeft ?? perRun);
+  const why = () => monthLeft !== null && monthLeft <= perRun ? `monthly Moz quota in Settings is ${q.limit} rows and ${Number(q.used ?? 0) + rowsUsed} are used this month` : `max_rows_per_run is ${perRun}`;
   let rowsUsed = 0, requests = 0;
   const moz = {
     token,
@@ -92237,7 +92239,7 @@ var mozWeekly = async (ctx) => {
   const step = async (name, needs, fn) => {
     if (ctx.signal.aborted) return;
     if (budget < needs) {
-      errors2.push({ step: name, message: `skipped: needs about ${needs} Moz rows, ${Math.max(budget, 0)} left this run/month` });
+      errors2.push({ step: name, message: `skipped: no Moz rows left (${why()})` });
       return;
     }
     try {
@@ -92263,7 +92265,7 @@ var mozWeekly = async (ctx) => {
     counts.domain_authority = rows[0]?.domain_authority ?? null;
   });
   const maxOwn = numParam(ctx.params, "max_linking_domains", 1e3, 10, 5e4);
-  await step("linking_domains", Math.min(maxOwn, 50), async () => {
+  await step("linking_domains", 1, async () => {
     const { items, complete } = await linkingDomains(moz, ownDomain, Math.min(maxOwn, Math.max(budget, 0)));
     counts.linking_domains = items.length;
     counts.linking_domains_complete = complete;
@@ -92274,9 +92276,10 @@ var mozWeekly = async (ctx) => {
     }
   });
   const maxComp = numParam(ctx.params, "max_competitor_linking_domains", 300, 10, 1e4);
-  for (const c of comps) {
-    await step(`competitor_links:${c.domain}`, Math.min(maxComp, 50), async () => {
-      const { items } = await linkingDomains(moz, c.domain, Math.min(maxComp, Math.max(budget, 0)));
+  for (const [i, c] of comps.entries()) {
+    await step(`competitor_links:${c.domain}`, 1, async () => {
+      const share = Math.max(Math.floor(Math.max(budget, 0) / (comps.length - i)), 1);
+      const { items } = await linkingDomains(moz, c.domain, Math.min(maxComp, share));
       if (!ctx.dryRun) {
         const { error: error62 } = await ctx.db.rpc("ingest_competitor_linking_domains", { p_competitor_id: c.id, p_rows: items, p_snapshot: snapshot });
         if (error62) throw new Error(error62.message);
@@ -92286,10 +92289,11 @@ var mozWeekly = async (ctx) => {
   }
   const maxKw = numParam(ctx.params, "max_keywords", 100, 0, 5e3);
   const locale = typeof ctx.params.moz_locale === "string" ? ctx.params.moz_locale : "en-US";
+  const marketLang = locale.toLowerCase().startsWith("ar") ? "ar" : "en";
   if (maxKw > 0) {
     await step("keyword_metrics", 1, async () => {
       const staleBefore = new Date(ctx.now().getTime() - 30 * 864e5).toISOString();
-      const { data: kws, error: error62 } = await ctx.db.from("seo_keywords").select("id, keyword, locale").or(`metrics_updated_at.is.null,metrics_updated_at.lt.${staleBefore}`).order("tracked", { ascending: false }).limit(Math.min(maxKw, Math.max(budget, 0)));
+      const { data: kws, error: error62 } = await ctx.db.from("seo_keywords").select("id, keyword, locale").eq("locale", marketLang).or(`metrics_updated_at.is.null,metrics_updated_at.lt.${staleBefore}`).order("tracked", { ascending: false }).limit(Math.min(maxKw, Math.max(budget, 0)));
       if (error62) throw new Error(error62.message);
       const rows = [];
       const noData = [];

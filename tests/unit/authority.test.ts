@@ -261,25 +261,47 @@ describe("moz_weekly job", () => {
     const { db, calls } = fakeDb({ seo_settings: settings, competitors: [] }, { moz_quota_status: { used: 9999, limit: 10000 } });
     const r = await mozWeekly(ctx(db, moz().fetchImpl));
     expect(calls.some((c) => c.fn === "ingest_referring_domains")).toBe(false);
-    expect(r.errors?.some((e) => /skipped: needs/.test((e as { message: string }).message))).toBe(true);
+    expect(r.errors).toContainEqual({ step: "linking_domains",
+      message: "skipped: no Moz rows left (monthly Moz quota in Settings is 10000 rows and 10000 are used this month)" });
     expect(r.status).toBe("partial");
+  });
+
+  it("with a small quota, cuts lists short instead of skipping them, and shares what is left between competitors", async () => {
+    const many = (n: number, p: string) => Array.from({ length: n }, (_, i) => ({ root_domain: `${p}${i}.ae` }));
+    const asked: number[] = [];
+    const m = fakeMoz({
+      "data.site.metrics.fetch": () => ({ site_metrics: { domain_authority: 4 } }),
+      "data.site.linking-domain.list": (d) => { asked.push(Number(d.limit)); return { linking_domains: many(Number(d.limit), "x") }; },
+    });
+    const comps = [{ id: "c1", domain: "a.ae" }, { id: "c2", domain: "b.ae" }];
+    const { db, calls } = fakeDb({ seo_settings: settings, competitors: comps, seo_keywords: [] },
+      { moz_quota_status: { used: 0, limit: 30 }, ingest_referring_domains: { new: 0, lost: 0 } });
+    const r = await mozWeekly(ctx(db, m.fetchImpl, { params: { max_linking_domains: 10, max_ideas: 0, max_keywords: 0 } }));
+    // 3 rows for DA, 10 for our links, the remaining 17 split 8 / 9 between the two competitors
+    expect(asked).toEqual([10, 8, 9]);
+    expect(calls.filter((c) => c.fn === "ingest_competitor_linking_domains")).toHaveLength(2);
+    expect(r.errors).toEqual([]);
+    expect(r.counts?.moz_rows_used).toBe(30);
   });
 
   it("skips keywords Moz has no data for, keeps the others and marks them checked", async () => {
     const m = fakeMoz({
       "data.site.metrics.fetch": () => ({ site_metrics: { domain_authority: 20 } }),
       "data.site.linking-domain.list": () => ({ linking_domains: [] }),
-      "data.keyword.metrics.fetch": (d) => (d as { serp_query: { keyword: string } }).serp_query.keyword.startsWith("صيانة")
+      "data.keyword.metrics.fetch": (d) => (d as { serp_query: { keyword: string } }).serp_query.keyword.endsWith("zz")
         ? { __error: { code: -32655, message: "No keyword metrics found for the provided query." } } : { keyword_metrics: { volume: 500, difficulty: 35 } },
     });
     const { db, calls } = fakeDb({ seo_settings: settings, competitors: [], seo_keywords: [
-      { id: "k1", keyword: "صيانة مكيفات دبي", locale: "ar" }, { id: "k2", keyword: "ac repair dubai", locale: "en" }] },
+      { id: "k1", keyword: "ac repair zz", locale: "en" }, { id: "k2", keyword: "ac repair dubai", locale: "en" }, { id: "k3", keyword: "صيانة مكيفات دبي", locale: "ar" }] },
       { moz_quota_status: { used: 0, limit: null }, ingest_referring_domains: { new: 0, lost: 0 } });
     const r = await mozWeekly(ctx(db, m.fetchImpl));
     expect(r.status).toBe("succeeded");
     expect(calls.find((c) => c.fn === "ingest_keyword_metrics")?.args.p_rows).toEqual([{ keyword_id: "k2", search_volume: 500, difficulty: 35, locale: "en-US" }]);
     expect(calls.find((c) => c.fn === "update:seo_keywords")?.args).toMatchObject({ ids: ["k1"], metrics_source: "moz:en-US:no-data" });
     expect(r.summary).toMatch(/1 keywords \(1 without Moz data\)/);
+    // Arabic keywords are not sent to an English market at all
+    expect(m.requests.filter((q) => q.body.method === "data.keyword.metrics.fetch").map((q) => (q.body.params.data as { serp_query: { keyword: string } }).serp_query.keyword))
+      .toEqual(["ac repair zz", "ac repair dubai"]);
   });
 
   it("keeps going when one step fails, and reports the shape problem", async () => {

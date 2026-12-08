@@ -31,7 +31,11 @@ export const mozWeekly: TaskHandler = async (ctx) => {
   const { data: quota } = await ctx.db.rpc("moz_quota_status");
   const q = (quota ?? {}) as { used?: number; limit?: number | null };
   const perRun = numParam(ctx.params, "max_rows_per_run", 5000, 10, 1_000_000);
-  let budget = Math.min(perRun, q.limit ? Math.max(Number(q.limit) - Number(q.used ?? 0), 0) : perRun);
+  const monthLeft = q.limit ? Math.max(Number(q.limit) - Number(q.used ?? 0), 0) : null;
+  let budget = Math.min(perRun, monthLeft ?? perRun);
+  const why = () => monthLeft !== null && monthLeft <= perRun
+    ? `monthly Moz quota in Settings is ${q.limit} rows and ${Number(q.used ?? 0) + rowsUsed} are used this month`
+    : `max_rows_per_run is ${perRun}`;
   let rowsUsed = 0, requests = 0;
   const moz: MozOptions = {
     token, fetchImpl: ctx.fetch, signal: ctx.signal,
@@ -41,7 +45,7 @@ export const mozWeekly: TaskHandler = async (ctx) => {
   const errors: { step: string; message: string }[] = [];
   const step = async (name: string, needs: number, fn: () => Promise<void>) => {
     if (ctx.signal.aborted) return;
-    if (budget < needs) { errors.push({ step: name, message: `skipped: needs about ${needs} Moz rows, ${Math.max(budget, 0)} left this run/month` }); return; }
+    if (budget < needs) { errors.push({ step: name, message: `skipped: no Moz rows left (${why()})` }); return; }
     try { await fn(); } catch (e) {
       errors.push({ step: name, message: (e as Error).message });
       if (e instanceof MozShapeError) ctx.log("moz_shape_error", { step: name, message: (e as Error).message });
@@ -66,7 +70,9 @@ export const mozWeekly: TaskHandler = async (ctx) => {
   });
 
   const maxOwn = numParam(ctx.params, "max_linking_domains", 1000, 10, 50_000);
-  await step("linking_domains", Math.min(maxOwn, 50), async () => {
+  // With a small quota a list is cut short rather than skipped: a partial list still finds new linking domains
+  // (lost ones are only judged from a complete list).
+  await step("linking_domains", 1, async () => {
     const { items, complete } = await linkingDomains(moz, ownDomain, Math.min(maxOwn, Math.max(budget, 0)));
     counts.linking_domains = items.length;
     counts.linking_domains_complete = complete;
@@ -78,9 +84,11 @@ export const mozWeekly: TaskHandler = async (ctx) => {
   });
 
   const maxComp = numParam(ctx.params, "max_competitor_linking_domains", 300, 10, 10_000);
-  for (const c of comps) {
-    await step(`competitor_links:${c.domain}`, Math.min(maxComp, 50), async () => {
-      const { items } = await linkingDomains(moz, c.domain, Math.min(maxComp, Math.max(budget, 0)));
+  for (const [i, c] of comps.entries()) {
+    await step(`competitor_links:${c.domain}`, 1, async () => {
+      // what is left is shared fairly between the competitors still to do
+      const share = Math.max(Math.floor(Math.max(budget, 0) / (comps.length - i)), 1);
+      const { items } = await linkingDomains(moz, c.domain, Math.min(maxComp, share));
       if (!ctx.dryRun) {
         const { error } = await ctx.db.rpc("ingest_competitor_linking_domains", { p_competitor_id: c.id, p_rows: items, p_snapshot: snapshot });
         if (error) throw new Error(error.message);
@@ -91,10 +99,13 @@ export const mozWeekly: TaskHandler = async (ctx) => {
 
   const maxKw = numParam(ctx.params, "max_keywords", 100, 0, 5000);
   const locale = typeof ctx.params.moz_locale === "string" ? ctx.params.moz_locale : "en-US";
+  // Moz figures are per market: only keywords in the market's language are measured (Arabic keywords against
+  // en-US only came back as "no data" and wasted quota)
+  const marketLang = locale.toLowerCase().startsWith("ar") ? "ar" : "en";
   if (maxKw > 0) {
     await step("keyword_metrics", 1, async () => {
       const staleBefore = new Date(ctx.now().getTime() - 30 * 86_400_000).toISOString();
-      const { data: kws, error } = await ctx.db.from("seo_keywords").select("id, keyword, locale")
+      const { data: kws, error } = await ctx.db.from("seo_keywords").select("id, keyword, locale").eq("locale", marketLang)
         .or(`metrics_updated_at.is.null,metrics_updated_at.lt.${staleBefore}`)
         .order("tracked", { ascending: false }).limit(Math.min(maxKw, Math.max(budget, 0)));
       if (error) throw new Error(error.message);
