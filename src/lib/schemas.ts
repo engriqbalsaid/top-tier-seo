@@ -96,5 +96,5 @@ export const growthStatusSchema = z.object({
   note: optionalText(z.string().max(500)).optional(),
 });
 
-// ------------------------------------------------------------- keyword ideas (Google Ads Keyword Planner)
+// ------------------------------------------------------------- keyword ideas (Moz suggestions; older ones from Google Ads)
 export const keywordIdeaSchema = z.object({ id: z.uuid(), action: z.enum(["track", "dismiss", "restore"]) });

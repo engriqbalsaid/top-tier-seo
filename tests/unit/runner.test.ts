@@ -13,7 +13,6 @@ describe("runner arguments and config", () => {
     expect(parseArgs(["--task", "gsc_sync"])).toEqual({ mode: "task", task: "gsc_sync", dryRun: false, force: false });
     expect(parseArgs(["--task", "gsc_sync", "--dry-run", "--force"])).toMatchObject({ dryRun: true, force: true });
     expect(parseArgs(["--db-test"]).mode).toBe("db-test");
-    expect(parseArgs(["--ads-test"]).mode).toBe("ads-test");
     expect(parseArgs(["--print-deploy-info"]).mode).toBe("info");
   });
 

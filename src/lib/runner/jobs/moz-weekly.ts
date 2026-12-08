@@ -1,21 +1,23 @@
-import { adsConfigured } from "@/lib/google/ads";
-import { bareDomain, keywordMetrics, linkingDomains, MozApiError, MozShapeError, siteMetrics, type MozOptions } from "@/lib/moz/client";
-
-/** Moz error code for "No keyword metrics found for the provided query". */
-const NO_KEYWORD_DATA = "-32655";
+import {
+  bareDomain, keywordMetrics, keywordSuggestions, linkingDomains, MozApiError, MozShapeError, siteMetrics, type MozOptions,
+} from "@/lib/moz/client";
 import { isoDate } from "@/lib/seo/dates";
 import type { TaskContext, TaskHandler } from "../tasks";
 import { loadSettings, numParam } from "./common";
+
+/** Moz error code for "No keyword metrics found for the provided query". */
+const NO_KEYWORD_DATA = "-32655";
+/** Ideas with fewer monthly searches than this are noise for a local business. */
+export const MIN_IDEA_SEARCHES = 10;
 
 /**
  * Weekly Moz update, in order of value, each step only if the monthly row quota allows it:
  *   1. Domain Authority, spam score and linking root domains for our site and each active competitor
  *   2. our linking domains (new / lost referring domains)
  *   3. each competitor's linking domains (for the link gap)
- *   4. search volume and difficulty for keywords without fresh metrics, until Google Ads Keyword Planner actually
- *      delivers volumes (saved in the last 45 days). Being configured is not enough: with Explorer access, for
- *      example, Keyword Planner is refused and Moz must keep supplying volumes. Once Google does, Moz rows are kept
- *      for backlinks; if Google stops delivering for 45 days, Moz takes over again by itself.
+ *   4. search volume and difficulty for keywords without fresh metrics (older than 30 days)
+ *   5. keyword ideas: Moz suggestions for a few tracked keywords, saved with Moz volume and difficulty for people
+ *      to track or dismiss (only ideas Moz has a volume for; nothing is invented)
  * A failing step is recorded and the remaining steps still run.
  */
 export const mozWeekly: TaskHandler = async (ctx) => {
@@ -89,8 +91,7 @@ export const mozWeekly: TaskHandler = async (ctx) => {
 
   const maxKw = numParam(ctx.params, "max_keywords", 100, 0, 5000);
   const locale = typeof ctx.params.moz_locale === "string" ? ctx.params.moz_locale : "en-US";
-  if (maxKw > 0 && await adsVolumesDelivered(ctx)) counts.keyword_metrics = "from Google Ads Keyword Planner (google_ads_keywords job)";
-  else if (maxKw > 0) {
+  if (maxKw > 0) {
     await step("keyword_metrics", 1, async () => {
       const staleBefore = new Date(ctx.now().getTime() - 30 * 86_400_000).toISOString();
       const { data: kws, error } = await ctx.db.from("seo_keywords").select("id, keyword, locale")
@@ -126,23 +127,84 @@ export const mozWeekly: TaskHandler = async (ctx) => {
     });
   }
 
+  const maxIdeas = numParam(ctx.params, "max_ideas", 30, 0, 500);
+  const maxSeeds = numParam(ctx.params, "max_idea_seeds", 3, 1, 50);
+  const perSeed = numParam(ctx.params, "suggestions_per_seed", 10, 1, 100);
+  if (maxIdeas > 0) {
+    await step("keyword_ideas", maxSeeds * perSeed, async () => {
+      const r = await mozKeywordIdeas(ctx, moz, { locale, maxIdeas, maxSeeds, perSeed, budget: () => budget });
+      Object.assign(counts, { ideas_saved: r.saved, ideas_without_moz_data: r.noData });
+    });
+  }
+
   if (requests) await ctx.db.rpc("record_api_usage", { p_provider: "moz", p_operation: "weekly", p_requests: requests, p_units: rowsUsed, p_cost_usd: 0 });
   counts.moz_rows_used = rowsUsed;
-  const anyDone = counts.domains_measured !== undefined || counts.linking_domains !== undefined || counts.keywords_measured !== undefined;
+  const anyDone = counts.domains_measured !== undefined || counts.linking_domains !== undefined || counts.keywords_measured !== undefined || counts.ideas_saved !== undefined;
   return {
     status: ctx.signal.aborted ? "partial" : errors.length === 0 ? "succeeded" : anyDone ? "partial" : "failed",
     counts, errors,
-    summary: `DA ${counts.domain_authority ?? "–"}; ${counts.linking_domains ?? 0} linking domains (+${counts.referring_new ?? 0} / -${counts.referring_lost ?? 0}); ${counts.keywords_measured ?? 0} keywords${counts.keywords_without_moz_data ? ` (${counts.keywords_without_moz_data} without Moz data)` : ""}; ${rowsUsed} Moz rows`,
+    summary: `DA ${counts.domain_authority ?? "–"}; ${counts.linking_domains ?? 0} linking domains (+${counts.referring_new ?? 0} / -${counts.referring_lost ?? 0}); ${counts.keywords_measured ?? 0} keywords${counts.keywords_without_moz_data ? ` (${counts.keywords_without_moz_data} without Moz data)` : ""}${counts.ideas_saved ? `; ${counts.ideas_saved} keyword idea(s)` : ""}; ${rowsUsed} Moz rows`,
   };
 };
 
-/** Days Google Ads volumes count as "delivered" for the Moz hand-over. */
-export const ADS_HANDOVER_DAYS = 45;
+type Locale = "en" | "ar";
 
-/** True when Google Ads is set up AND Keyword Planner saved volumes recently; only then does Moz stop fetching them. */
-export async function adsVolumesDelivered(ctx: Pick<TaskContext, "db" | "env" | "now">): Promise<boolean> {
-  if (!adsConfigured(ctx.env)) return false;
-  const since = new Date(ctx.now().getTime() - ADS_HANDOVER_DAYS * 86_400_000).toISOString();
-  const { data, error } = await ctx.db.from("seo_keywords").select("id").eq("metrics_source", "google_ads:AE").gte("metrics_updated_at", since).limit(1);
-  return !error && (data ?? []).length > 0;
+/** Idea rows worth saving: enough searches, not already known, one per keyword. */
+export function mozIdeaRows(
+  ideas: { keyword: string; volume: number | null; difficulty: number | null }[], known: Set<string>, locale: Locale, market: string, seed: string,
+) {
+  const seen = new Set<string>();
+  const now = new Date().toISOString();
+  return ideas
+    .map((i) => ({ ...i, normalized: i.keyword.trim().toLowerCase().replace(/\s+/g, " ") }))
+    .filter((i) => i.normalized && i.normalized.length <= 200 && (i.volume ?? 0) >= MIN_IDEA_SEARCHES
+      && !known.has(`${i.normalized}|${locale}`) && !seen.has(i.normalized) && !!seen.add(i.normalized))
+    .map((i) => ({
+      keyword: i.normalized, normalized: i.normalized, locale, source: "moz", market: /^[a-z]{2}-[A-Z]{2}$/.test(market) ? market : null, avg_monthly_searches: i.volume,
+      difficulty: i.difficulty == null ? null : Math.min(Math.max(i.difficulty, 0), 100), seed: seed.slice(0, 300), fetched_at: now,
+    }));
+}
+
+/** Moz suggestions for the top tracked keywords of the Moz market's language, measured and saved as keyword ideas. */
+async function mozKeywordIdeas(ctx: TaskContext, moz: MozOptions,
+  o: { locale: string; maxIdeas: number; maxSeeds: number; perSeed: number; budget: () => number }) {
+  const lang: Locale = o.locale.toLowerCase().startsWith("ar") ? "ar" : "en";
+  const [{ data: lib, error }, { data: had, error: e1 }] = await Promise.all([
+    ctx.db.from("seo_keywords").select("normalized, locale, tracked"),
+    ctx.db.from("keyword_ideas").select("normalized, locale"),
+  ]);
+  if (error || e1) throw new Error((error ?? e1)!.message);
+  const library = (lib ?? []) as { normalized: string; locale: Locale; tracked: boolean }[];
+  // anything already in the library or already suggested (whatever its status) is not measured again
+  const known = new Set([...library, ...((had ?? []) as { normalized: string; locale: Locale }[])].map((k) => `${k.normalized}|${k.locale}`));
+  const seeds = library.filter((k) => k.locale === lang && k.tracked).map((k) => k.normalized).slice(0, o.maxSeeds);
+  if (!seeds.length) return { saved: 0, noData: 0 };
+
+  const candidates: string[] = [];
+  for (const seed of seeds) {
+    if (ctx.signal.aborted || o.budget() < o.perSeed) break;
+    for (const s of await keywordSuggestions(moz, seed, o.locale, o.perSeed)) {
+      const n = s.keyword.trim().toLowerCase().replace(/\s+/g, " ");
+      if (n && !known.has(`${n}|${lang}`) && !candidates.includes(n)) candidates.push(n);
+    }
+  }
+  const measured: { keyword: string; volume: number | null; difficulty: number | null }[] = [];
+  let noData = 0;
+  for (const k of candidates.slice(0, o.maxIdeas)) {
+    if (ctx.signal.aborted || o.budget() < 1) break;
+    try {
+      const m = await keywordMetrics(moz, k, o.locale);
+      measured.push({ keyword: k, volume: m.volume, difficulty: m.difficulty });
+    } catch (e) {
+      if (e instanceof MozApiError && String(e.code) === NO_KEYWORD_DATA) { noData++; continue; }
+      throw e;
+    }
+  }
+  const rows = mozIdeaRows(measured, known, lang, o.locale, `Moz suggestions for ${seeds.join(", ")}`);
+  if (!ctx.dryRun && rows.length) {
+    // status is left out so an idea someone dismissed or tracked keeps that status; only the figures refresh
+    const { error: e2 } = await ctx.db.from("keyword_ideas").upsert(rows, { onConflict: "company_id,normalized,locale" });
+    if (e2) throw new Error(e2.message);
+  }
+  return { saved: rows.length, noData };
 }

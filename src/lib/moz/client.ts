@@ -16,6 +16,7 @@ export const MOZ_METHODS = {
   siteMetrics: "data.site.metrics.fetch",
   linkingDomains: "data.site.linking-domain.list",
   keywordMetrics: "data.keyword.metrics.fetch",
+  keywordSuggestions: "data.keyword.suggestions.list",
 } as const;
 
 export class MozApiError extends Error {
@@ -186,6 +187,44 @@ export async function keywordMetrics(o: MozOptions, keyword: string, locale: str
     organic_ctr: pick(m, ["organic_ctr"]),
     priority: pick(m, ["priority"]),
   };
+}
+
+export interface KeywordSuggestion { keyword: string; relevance: number | null }
+
+const SUGGESTION_LISTS = ["suggestions", "keyword_suggestions", "keywords", "results", "items"];
+const SUGGESTION_TEXT = ["keyword", "query", "text", "suggestion"];
+
+/** Text of one suggestion row: a plain string, a text field, or a nested serp_query / keyword object. */
+function suggestionText(raw: unknown): string | null {
+  if (typeof raw === "string") return raw.trim() || null;
+  if (!isObj(raw)) return null;
+  for (const k of SUGGESTION_TEXT) {
+    const v = raw[k];
+    if (typeof v === "string" && v.trim()) return v.trim();
+    if (isObj(v)) { const inner = suggestionText(v); if (inner) return inner; }
+  }
+  if (isObj(raw.serp_query)) return suggestionText(raw.serp_query);
+  return null;
+}
+
+/**
+ * Keywords Moz suggests for a seed keyword, most relevant first, up to `max`. Moz returns no volume here;
+ * volumes come from keywordMetrics. One quota row per returned suggestion.
+ */
+export async function keywordSuggestions(o: MozOptions, keyword: string, locale: string, max: number): Promise<KeywordSuggestion[]> {
+  const result = await mozCall(o, MOZ_METHODS.keywordSuggestions, {
+    serp_query: { keyword, locale, device: "desktop", engine: "google" }, page: { n: 0, limit: max },
+  });
+  const list = SUGGESTION_LISTS.map((k) => result[k]).find(Array.isArray) as unknown[] | undefined;
+  if (!list) throw new MozShapeError(`Moz keyword suggestions: no list in ${describe(result)}`);
+  o.onRows?.(Math.max(list.length, 1));
+  const out: KeywordSuggestion[] = [];
+  for (const raw of list) {
+    const text = suggestionText(raw);
+    if (text) out.push({ keyword: text, relevance: pick(raw, ["relevance", "score"]) });
+  }
+  if (list.length > 0 && out.length === 0) throw new MozShapeError(`Moz keyword suggestions: ${list.length} rows but no keyword field; a row looks like ${describe(list[0])}`);
+  return out.slice(0, max);
 }
 
 /** Bare registrable host for comparisons: lower case, no scheme, no www, no path. */

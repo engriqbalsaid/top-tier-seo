@@ -10,8 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "runner": "tsx scripts/seo-runner.ts",
-    "build:runner": "node scripts/build-runner.mjs",
-    "google-ads:auth": "node scripts/google-ads-auth.mjs"
+    "build:runner": "node scripts/build-runner.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",

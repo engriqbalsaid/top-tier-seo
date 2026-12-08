@@ -20181,12 +20181,12 @@ var require_sha256 = __commonJS({
       }
       exports3.hmac = hmac;
       function fillBuffer(buffer, hmac2, info, counter) {
-        var num2 = counter[0];
-        if (num2 === 0) {
+        var num = counter[0];
+        if (num === 0) {
           throw new Error("hkdf: cannot expand more");
         }
         hmac2.reset();
-        if (num2 > 1) {
+        if (num > 1) {
           hmac2.update(buffer);
         }
         if (info) {
@@ -23113,9 +23113,9 @@ var init_file_store = __esm({
           }
         }
         resolveUnderRoot(relPath) {
-          const norm3 = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
-          const parts = norm3.split("/").filter((p) => p !== "" && p !== ".");
-          if (path2.posix.isAbsolute(norm3) || parts.includes("..")) {
+          const norm2 = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+          const parts = norm2.split("/").filter((p) => p !== "" && p !== ".");
+          if (path2.posix.isAbsolute(norm2) || parts.includes("..")) {
             throw new FileStoreError(FileStoreError.ESCAPES_ROOT, relPath);
           }
           return parts.length === 0 ? this.rootPath : path2.join(this.rootPath, ...parts);
@@ -75797,8 +75797,8 @@ var require_util5 = __commonJS({
           return false;
         }
       }
-      const num2 = Number.parseInt(value, 10);
-      return num2 >= 8 && num2 <= 15;
+      const num = Number.parseInt(value, 10);
+      return num >= 8 && num <= 15;
     }
     function getURLRecord(url2, baseURL) {
       let urlRecord;
@@ -87139,10 +87139,9 @@ function parseArgs(argv) {
     else if (a === "--force") args.force = true;
     else if (a === "--print-deploy-info" || a === "--info") args.mode = "info";
     else if (a === "--db-test") args.mode = "db-test";
-    else if (a === "--ads-test") args.mode = "ads-test";
     else if (a === "--mode") {
       const v = argv[++i];
-      if (v !== "task" && v !== "db-test" && v !== "info" && v !== "ads-test") throw new ConfigError(`Unknown --mode "${v ?? ""}" (use task, db-test, ads-test or info)`);
+      if (v !== "task" && v !== "db-test" && v !== "info") throw new ConfigError(`Unknown --mode "${v ?? ""}" (use task, db-test or info)`);
       args.mode = v;
     } else if (a === "--task") {
       const v = argv[++i];
@@ -87150,7 +87149,7 @@ function parseArgs(argv) {
       args.task = v;
     } else throw new ConfigError(`Unknown argument "${a}"`);
   }
-  if (args.mode === "task" && !args.task) throw new ConfigError("Missing --task <task_key> (or use --db-test / --ads-test / --print-deploy-info)");
+  if (args.mode === "task" && !args.task) throw new ConfigError("Missing --task <task_key> (or use --db-test / --print-deploy-info)");
   return args;
 }
 function loadConfig(env = process.env) {
@@ -87192,320 +87191,6 @@ async function dbTest(db) {
   const { error: ovErr } = await db.rpc("dashboard_overview");
   checks.push({ name: "function dashboard_overview", ok: !ovErr, detail: ovErr?.message });
   return checks;
-}
-
-// src/lib/google/ads.ts
-var ADS_API_VERSION = "v26";
-var UAE_GEO = "geoTargetConstants/2784";
-var LANGUAGE = { en: "languageConstants/1000", ar: "languageConstants/1019" };
-var HISTORICAL_BATCH = 1e3;
-var ADS_ENV = ["GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_SECRET", "GOOGLE_ADS_REFRESH_TOKEN", "GOOGLE_ADS_CUSTOMER_ID"];
-var API_HOST = "https://googleads.googleapis.com";
-var ADWORDS_SCOPE = "https://www.googleapis.com/auth/adwords";
-var AdsConfigError = class extends Error {
-};
-var AdsApiError = class extends Error {
-  constructor(message, status, reason, requestId = null) {
-    super(message);
-    this.status = status;
-    this.reason = reason;
-    this.requestId = requestId;
-  }
-  status;
-  reason;
-  requestId;
-};
-var clean = (v) => (v ?? "").trim().replace(/^(["'])(.*)\1$/, "$2").trim();
-function normalizeCustomerId(value, name) {
-  const id = clean(value).replace(/[\s-]/g, "");
-  if (!/^\d{10}$/.test(id)) throw new AdsConfigError(`${name} must be a 10-digit Google Ads customer ID such as 123-456-7890 (hyphens are fine)`);
-  return id;
-}
-var formatCustomerId = (id) => id.replace(/^(\d{3})(\d{3})(\d{4})$/, "$1-$2-$3");
-function adsConfig(env) {
-  const missing = ADS_ENV.filter((k) => !clean(env[k]));
-  if (missing.length) throw new AdsConfigError(`Google Ads is not set up: missing ${missing.join(", ")}`);
-  const version4 = clean(env.GOOGLE_ADS_API_VERSION) || ADS_API_VERSION;
-  if (!/^v\d+$/.test(version4)) throw new AdsConfigError("GOOGLE_ADS_API_VERSION must look like v26");
-  const developerToken = clean(env.GOOGLE_ADS_DEVELOPER_TOKEN);
-  if (/\s/.test(developerToken)) throw new AdsConfigError("GOOGLE_ADS_DEVELOPER_TOKEN contains spaces. Developer tokens are no longer needed: remove it from the server environment");
-  const customerId = normalizeCustomerId(env.GOOGLE_ADS_CUSTOMER_ID, "GOOGLE_ADS_CUSTOMER_ID");
-  const login = clean(env.GOOGLE_ADS_LOGIN_CUSTOMER_ID) ? normalizeCustomerId(env.GOOGLE_ADS_LOGIN_CUSTOMER_ID, "GOOGLE_ADS_LOGIN_CUSTOMER_ID") : null;
-  return {
-    developerToken,
-    clientId: clean(env.GOOGLE_ADS_CLIENT_ID),
-    clientSecret: clean(env.GOOGLE_ADS_CLIENT_SECRET),
-    refreshToken: clean(env.GOOGLE_ADS_REFRESH_TOKEN),
-    customerId,
-    loginCustomerId: login === customerId ? null : login,
-    version: version4
-  };
-}
-function adsConfigured(env) {
-  try {
-    adsConfig(env);
-    return true;
-  } catch {
-    return false;
-  }
-}
-var HINTS = {
-  USER_PERMISSION_DENIED: "The signed-in Google user cannot reach this account with this login-customer-id. Set GOOGLE_ADS_LOGIN_CUSTOMER_ID to the manager account the advertising account is linked under, and create the refresh token with a Google user who has access to that manager account.",
-  DEVELOPER_TOKEN_NOT_APPROVED: "The Google Cloud project's Google Ads API access level does not allow this call. Explorer access cannot use Keyword Planner: complete Brand verification, then apply for Basic access on the Google Ads API Overview page of the Cloud project (console.cloud.google.com/google/ads-apis/overview).",
-  DEVELOPER_TOKEN_PROHIBITED: "This developer token may not be used with this Google Cloud project. Developer tokens are no longer needed: remove GOOGLE_ADS_DEVELOPER_TOKEN from the server environment.",
-  DEVELOPER_TOKEN_INVALID: "GOOGLE_ADS_DEVELOPER_TOKEN is not valid. Developer tokens are no longer needed: remove it from the server environment.",
-  CUSTOMER_NOT_ENABLED: "The advertising account is not active (cancelled, or set-up such as billing not finished).",
-  CUSTOMER_NOT_FOUND: "No account with GOOGLE_ADS_CUSTOMER_ID exists. Check the 10-digit ID shown top right in Google Ads.",
-  NOT_ADS_USER: "The Google user behind the refresh token has no Google Ads access. Run npm run google-ads:auth with a user of the manager account.",
-  OAUTH_TOKEN_INVALID: "The access token was rejected. Create a new refresh token with npm run google-ads:auth.",
-  RESOURCE_EXHAUSTED: "The Google Cloud project's daily operation limit or rate limit was reached. Try again later.",
-  invalid_grant: "The refresh token is expired or revoked (consent screen left in Testing, password change or access removed). Run npm run google-ads:auth again.",
-  invalid_client: "GOOGLE_ADS_CLIENT_ID or GOOGLE_ADS_CLIENT_SECRET is wrong, or the OAuth client was deleted.",
-  unauthorized_client: "The refresh token was created with a different OAuth client. Run npm run google-ads:auth with this client ID and secret."
-};
-var adsHint = (reason) => reason && HINTS[reason] || null;
-async function adsAccessToken(c, fetchImpl) {
-  const res = await fetchImpl("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ grant_type: "refresh_token", client_id: c.clientId, client_secret: c.clientSecret, refresh_token: c.refreshToken })
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok || !body.access_token) {
-    const reason = body.error ?? null;
-    const hint = adsHint(reason);
-    throw new AdsApiError(`Google sign-in failed: ${reason ?? res.status}${body.error_description ? ` (${body.error_description})` : ""}${hint ? `. ${hint}` : ""}`, res.status, reason);
-  }
-  if (body.scope && !body.scope.split(" ").includes(ADWORDS_SCOPE)) {
-    throw new AdsApiError("Google sign-in worked, but the refresh token was created without the Google Ads (adwords) scope. Run npm run google-ads:auth again.", 403, "missing_scope");
-  }
-  return body.access_token;
-}
-function adsHeaders(c, accessToken, o = {}) {
-  return {
-    authorization: `Bearer ${accessToken}`,
-    "content-type": "application/json",
-    ...c.developerToken ? { "developer-token": c.developerToken } : {},
-    ...o.login !== false && c.loginCustomerId ? { "login-customer-id": c.loginCustomerId } : {}
-  };
-}
-async function adsClient(env, fetchImpl, sleep4 = (ms) => new Promise((r) => setTimeout(r, ms)), log2 = () => {
-}) {
-  const config2 = adsConfig(env);
-  let token = await adsAccessToken(config2, fetchImpl);
-  let n = 0;
-  const send = async (httpMethod, path5, body, customerId) => {
-    const login = customerId != null;
-    let refreshed = false;
-    for (let attempt = 0; ; attempt++) {
-      n++;
-      const res = await fetchImpl(`${API_HOST}/${config2.version}/${path5}`, {
-        method: httpMethod,
-        headers: adsHeaders(config2, token, { login }),
-        ...httpMethod === "POST" ? { body: JSON.stringify(body) } : {}
-      });
-      const headerId = res.headers?.get?.("request-id") ?? null;
-      log2("google_ads_request", {
-        endpoint: path5.replace(/^customers\/\d+/, "customers/{id}"),
-        customer_id: customerId,
-        login_customer_id: login ? config2.loginCustomerId : null,
-        status: res.status,
-        request_id: headerId
-      });
-      if (res.ok) return await res.json();
-      const err = await res.json().catch(() => ({}));
-      const detail = err.error?.details?.flatMap((d) => d.errors ?? [])[0];
-      const reason = detail?.errorCode ? Object.values(detail.errorCode)[0] : err.error?.status ?? null;
-      const requestId = headerId ?? err.error?.details?.find((d) => d.requestId)?.requestId ?? null;
-      if (res.status === 401 && !refreshed) {
-        refreshed = true;
-        token = await adsAccessToken(config2, fetchImpl);
-        continue;
-      }
-      if ((res.status === 429 || res.status >= 500) && attempt < 2) {
-        await sleep4(2e3 * 2 ** attempt);
-        continue;
-      }
-      const hint = adsHint(reason);
-      const ids = customerId ? ` (customer ${formatCustomerId(customerId)}, login-customer-id ${config2.loginCustomerId ? formatCustomerId(config2.loginCustomerId) : "not set"})` : "";
-      throw new AdsApiError(
-        `Google Ads API ${res.status}${reason ? ` ${reason}` : ""}: ${detail?.message ?? err.error?.message ?? "request failed"}${ids}${requestId ? ` [request-id ${requestId}]` : ""}${hint ? `. ${hint}` : ""}`,
-        res.status,
-        reason,
-        requestId
-      );
-    }
-  };
-  return {
-    config: config2,
-    call: (method, body, o = {}) => {
-      const id = o.customerId ?? config2.customerId;
-      return send("POST", `customers/${id}${method}`, body, id);
-    },
-    get: (path5) => send("GET", path5, void 0, null),
-    requests: () => n
-  };
-}
-var MONTHS = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
-var num = (v) => v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v);
-var micros = (v) => num(v) == null ? null : Math.round(Number(v) / 1e4) / 100;
-function parseMetrics(keyword, m) {
-  return {
-    keyword,
-    avgMonthlySearches: num(m?.avgMonthlySearches),
-    competition: m?.competition ?? null,
-    competitionIndex: num(m?.competitionIndex),
-    lowBid: micros(m?.lowTopOfPageBidMicros),
-    highBid: micros(m?.highTopOfPageBidMicros),
-    monthly: (m?.monthlySearchVolumes ?? []).flatMap((v) => {
-      const mi = MONTHS.indexOf(String(v.month ?? ""));
-      const y = num(v.year);
-      return mi >= 0 && y ? [{ month: `${y}-${String(mi + 1).padStart(2, "0")}`, searches: num(v.monthlySearches) ?? 0 }] : [];
-    })
-  };
-}
-var norm = (s) => s.trim().toLowerCase().replace(/\s+/g, " ");
-async function historicalMetrics(client, keywords, locale) {
-  const out = /* @__PURE__ */ new Map();
-  const unique = [...new Set(keywords.map(norm).filter(Boolean))];
-  for (let i = 0; i < unique.length; i += HISTORICAL_BATCH) {
-    const batch = unique.slice(i, i + HISTORICAL_BATCH);
-    const res = await client.call(
-      ":generateKeywordHistoricalMetrics",
-      { keywords: batch, language: LANGUAGE[locale], geoTargetConstants: [UAE_GEO], keywordPlanNetwork: "GOOGLE_SEARCH", includeAdultKeywords: false }
-    );
-    for (const r of res.results ?? []) {
-      if (!r.text) continue;
-      for (const k of [r.text, ...r.closeVariants ?? []].map(norm)) {
-        if (batch.includes(k) && !out.has(k)) out.set(k, parseMetrics(k, r.keywordMetrics));
-      }
-    }
-  }
-  return out;
-}
-async function keywordIdeas(client, o) {
-  const seeds = (o.keywords ?? []).map(norm).filter(Boolean).slice(0, 20);
-  const seed = seeds.length && o.url ? { keywordAndUrlSeed: { keywords: seeds, url: o.url } } : seeds.length ? { keywordSeed: { keywords: seeds } } : o.url ? { urlSeed: { url: o.url } } : null;
-  if (!seed) return [];
-  const max = Math.min(o.max ?? 100, 1e3);
-  const out = [];
-  let pageToken;
-  do {
-    const res = await client.call(":generateKeywordIdeas", {
-      ...seed,
-      language: LANGUAGE[o.locale],
-      geoTargetConstants: [UAE_GEO],
-      keywordPlanNetwork: "GOOGLE_SEARCH",
-      includeAdultKeywords: false,
-      pageSize: Math.min(max - out.length, 1e3),
-      ...pageToken ? { pageToken } : {}
-    });
-    for (const r of res.results ?? []) if (r.text) out.push(parseMetrics(norm(r.text), r.keywordIdeaMetrics));
-    pageToken = res.nextPageToken || void 0;
-  } while (pageToken && out.length < max);
-  return out.slice(0, max);
-}
-async function accountInfo(client) {
-  const res = await client.call(
-    "/googleAds:search",
-    { query: "SELECT customer.id, customer.descriptive_name, customer.currency_code, customer.manager, customer.test_account, customer.status FROM customer LIMIT 1" }
-  );
-  const c = res.results?.[0]?.customer ?? {};
-  return {
-    id: String(c.id ?? client.config.customerId),
-    name: c.descriptiveName ?? null,
-    currency: c.currencyCode ?? null,
-    manager: c.manager === true,
-    testAccount: c.testAccount === true,
-    status: c.status ?? null
-  };
-}
-function accountProblem(a) {
-  if (a.manager) return `${formatCustomerId(a.id)} is a manager account. Keyword Planner runs on an advertising account: set GOOGLE_ADS_CUSTOMER_ID to the advertising account and GOOGLE_ADS_LOGIN_CUSTOMER_ID to the manager.`;
-  if (a.status && a.status !== "ENABLED") return `Account ${formatCustomerId(a.id)} is ${a.status.toLowerCase()}, not enabled.`;
-  return null;
-}
-async function adsConnectionTest(env, fetchImpl, log2 = () => {
-}) {
-  const checks = [];
-  const done = (account2 = null) => ({ ok: checks.every((c) => c.ok), checks, account: account2 });
-  const fail = (name, e) => {
-    checks.push({ name, ok: false, detail: e.message });
-    return done();
-  };
-  let config2;
-  try {
-    config2 = adsConfig(env);
-  } catch (e) {
-    return fail("Settings", e);
-  }
-  const login = config2.loginCustomerId;
-  checks.push({ name: "Settings", ok: true, detail: `operating customer ${formatCustomerId(config2.customerId)}, login-customer-id ${login ? formatCustomerId(login) : "not set (direct access)"}, API ${config2.version}` });
-  let client;
-  try {
-    client = await adsClient(env, fetchImpl, void 0, log2);
-  } catch (e) {
-    return fail("Google sign-in", e);
-  }
-  checks.push({ name: "Google sign-in", ok: true, detail: "refresh token accepted, adwords scope granted" });
-  try {
-    const r = await client.get("customers:listAccessibleCustomers");
-    const ids = (r.resourceNames ?? []).map((n) => n.replace("customers/", ""));
-    const entry = login ?? config2.customerId;
-    if (!ids.includes(entry)) {
-      checks.push({
-        name: "Accounts the signed-in user can open",
-        ok: false,
-        detail: `${formatCustomerId(entry)} is not among them (${ids.length ? ids.map(formatCustomerId).join(", ") : "none"}). Create the refresh token with a Google user who is a user of ${login ? "manager account" : "account"} ${formatCustomerId(entry)}.`
-      });
-      return done();
-    }
-    checks.push({ name: "Accounts the signed-in user can open", ok: true, detail: `${ids.length} account(s), including ${formatCustomerId(entry)}` });
-  } catch (e) {
-    return fail("Accounts the signed-in user can open", e);
-  }
-  if (login) {
-    try {
-      const r = await client.call(
-        "/googleAds:search",
-        { query: `SELECT customer_client.id, customer_client.status, customer_client.manager FROM customer_client WHERE customer_client.id = ${config2.customerId}` },
-        { customerId: login }
-      );
-      const link = r.results?.[0]?.customerClient;
-      if (!link) {
-        checks.push({
-          name: "Advertising account under the manager",
-          ok: false,
-          detail: `${formatCustomerId(config2.customerId)} is not linked under manager ${formatCustomerId(login)}. Accept the link in Google Ads, or set GOOGLE_ADS_LOGIN_CUSTOMER_ID to the manager it is linked under.`
-        });
-        return done();
-      }
-      checks.push({ name: "Advertising account under the manager", ok: true, detail: `${formatCustomerId(config2.customerId)} is linked under ${formatCustomerId(login)} (${String(link.status ?? "status unknown").toLowerCase()})` });
-    } catch (e) {
-      return fail("Advertising account under the manager", e);
-    }
-  }
-  let account;
-  try {
-    account = await accountInfo(client);
-  } catch (e) {
-    return fail("Advertising account access", e);
-  }
-  const problem = accountProblem(account);
-  checks.push({
-    name: "Advertising account access",
-    ok: !problem,
-    detail: problem ?? `${account.name ?? "unnamed"} (${formatCustomerId(account.id)}), currency ${account.currency ?? "unknown"}${account.testAccount ? ", TEST account" : ""}`
-  });
-  if (problem) return done(account);
-  try {
-    const m = await historicalMetrics(client, ["ac repair dubai"], "en");
-    const v = m.get("ac repair dubai")?.avgMonthlySearches;
-    checks.push({ name: "Keyword Planner (UAE)", ok: true, detail: v == null ? "request accepted; Google has no volume for the sample keyword" : `request accepted; "ac repair dubai" has ${v} searches/month` });
-  } catch (e) {
-    return fail("Keyword Planner (UAE)", e);
-  }
-  return done(account);
 }
 
 // src/lib/runner/log.ts
@@ -87879,121 +87564,6 @@ var ga4Sync = async (ctx) => {
     status: stopped ? "partial" : "succeeded",
     counts: { rows: rowsWritten, ranges_done: done, ranges_remaining: remaining, requests, through: end2 },
     summary: `Imported ${done} date range(s) through ${end2}` + (remaining ? `; ${remaining} older range(s) continue next run` : "; history complete")
-  };
-};
-
-// src/lib/runner/jobs/google-ads-keywords.ts
-var STALE_DAYS = 30;
-var MIN_IDEA_SEARCHES = 10;
-function ideaRows(ideas, known, locale, seed, currency) {
-  const seen = /* @__PURE__ */ new Set();
-  return ideas.filter((i) => (i.avgMonthlySearches ?? 0) >= MIN_IDEA_SEARCHES && !known.has(`${i.keyword}|${locale}`) && !seen.has(i.keyword) && !!seen.add(i.keyword)).map((i) => ({
-    keyword: i.keyword,
-    normalized: i.keyword,
-    locale,
-    avg_monthly_searches: i.avgMonthlySearches,
-    competition: i.competition,
-    competition_index: i.competitionIndex,
-    low_bid: i.lowBid,
-    high_bid: i.highBid,
-    currency,
-    seed: seed.slice(0, 300),
-    fetched_at: (/* @__PURE__ */ new Date()).toISOString()
-  }));
-}
-var googleAdsKeywords = async (ctx) => {
-  let client;
-  try {
-    client = await adsClient(ctx.env, ctx.fetch, void 0, (event, data2) => ctx.log(event, data2));
-  } catch (e) {
-    if (e instanceof AdsConfigError) return { status: "skipped", summary: e.message };
-    if (e instanceof AdsApiError) return { status: "failed", errors: [{ step: "sign_in", message: e.message }], summary: e.message };
-    throw e;
-  }
-  const errors2 = [];
-  const counts = { keywords_checked: 0, keywords_measured: 0, keywords_without_data: 0, ideas_saved: 0 };
-  let currency = null;
-  try {
-    const account = await accountInfo(client);
-    const problem = accountProblem(account);
-    if (problem) return { status: "failed", errors: [{ step: "account_access", message: problem }], summary: problem };
-    currency = account.currency;
-  } catch (e) {
-    const message = e.message;
-    const summary = `No access to the Google Ads account: ${message} Run the connection test (Settings \u2192 Integrations) for details.`;
-    return { status: "failed", errors: [{ step: "account_access", message }], summary };
-  }
-  const maxKw = numParam(ctx.params, "max_keywords", 2e3, 0, 2e4);
-  const staleBefore = new Date(ctx.now().getTime() - STALE_DAYS * 864e5).toISOString();
-  const { data: kws, error: error62 } = await ctx.db.from("seo_keywords").select("id, normalized, locale").or(`ads_updated_at.is.null,ads_updated_at.lt.${staleBefore}`).order("tracked", { ascending: false }).limit(maxKw);
-  if (error62) throw new Error(error62.message);
-  const list = kws ?? [];
-  for (const locale of ["en", "ar"]) {
-    const mine = list.filter((k) => k.locale === locale);
-    if (!mine.length || ctx.signal.aborted) continue;
-    try {
-      const metrics = await historicalMetrics(client, mine.map((k) => k.normalized), locale);
-      counts.keywords_checked += mine.length;
-      const rows = mine.flatMap((k) => {
-        const m = metrics.get(k.normalized);
-        return m && m.avgMonthlySearches != null ? [{
-          keyword_id: k.id,
-          search_volume: m.avgMonthlySearches,
-          competition: m.competition,
-          competition_index: m.competitionIndex,
-          low_bid: m.lowBid,
-          high_bid: m.highBid,
-          currency,
-          monthly: m.monthly
-        }] : [];
-      });
-      const without2 = mine.filter((k) => !rows.some((r) => r.keyword_id === k.id)).map((k) => k.id);
-      if (!ctx.dryRun && rows.length) {
-        const { error: e1 } = await ctx.db.rpc("ingest_ads_keyword_metrics", { p_rows: rows });
-        if (e1) throw new Error(e1.message);
-      }
-      for (let i = 0; !ctx.dryRun && i < without2.length; i += 200) {
-        const { error: e2 } = await ctx.db.from("seo_keywords").update({ ads_updated_at: (/* @__PURE__ */ new Date()).toISOString() }).in("id", without2.slice(i, i + 200));
-        if (e2) throw new Error(e2.message);
-      }
-      counts.keywords_measured += rows.length;
-      counts.keywords_without_data += without2.length;
-    } catch (e) {
-      errors2.push({ step: `metrics_${locale}`, message: e.message });
-      if (e instanceof AdsApiError && (e.status === 401 || e.status === 403)) break;
-    }
-  }
-  const maxIdeas = numParam(ctx.params, "max_ideas", 200, 0, 1e3);
-  if (maxIdeas > 0 && !ctx.signal.aborted && !errors2.some((e) => /401|403/.test(e.message))) {
-    const settings = await loadSettings(ctx.db);
-    const site = settings.site_url.replace(/\/+$/, "");
-    const { data: lib } = await ctx.db.from("seo_keywords").select("normalized, locale, tracked");
-    const library = lib ?? [];
-    const known = new Set(library.map((k) => `${k.normalized}|${k.locale}`));
-    for (const locale of ["en", "ar"]) {
-      if (ctx.signal.aborted) break;
-      const seeds = library.filter((k) => k.locale === locale && k.tracked).map((k) => k.normalized).slice(0, 20);
-      const url2 = locale === "en" ? `${site}/` : `${site}/ar`;
-      try {
-        const ideas = await keywordIdeas(client, { keywords: seeds, url: url2, locale, max: maxIdeas });
-        const rows = ideaRows(ideas, known, locale, seeds.length ? `${seeds.slice(0, 5).join(", ")}${seeds.length > 5 ? "\u2026" : ""} + ${url2}` : url2, currency);
-        if (!ctx.dryRun && rows.length) {
-          const { error: e3 } = await ctx.db.from("keyword_ideas").upsert(rows, { onConflict: "company_id,normalized,locale" });
-          if (e3) throw new Error(e3.message);
-        }
-        counts.ideas_saved += rows.length;
-      } catch (e) {
-        errors2.push({ step: `ideas_${locale}`, message: e.message });
-      }
-    }
-  }
-  await ctx.db.rpc("record_api_usage", { p_provider: "google_ads", p_operation: "keyword_planner", p_requests: client.requests(), p_units: counts.keywords_checked, p_cost_usd: 0 });
-  const did = counts.keywords_measured + counts.ideas_saved > 0;
-  return {
-    status: errors2.length ? did ? "partial" : "failed" : "succeeded",
-    counts: { ...counts, currency: currency ?? "unknown" },
-    errors: errors2,
-    summary: `Google Keyword Planner (UAE): volumes for ${counts.keywords_measured} keyword(s)${counts.keywords_without_data ? `, no data for ${counts.keywords_without_data}` : ""}; ${counts.ideas_saved} keyword idea(s) saved`
   };
 };
 
@@ -89773,9 +89343,9 @@ function toNumber(str, options = {}) {
   } else if (options.octal && octRegex.test(trimmedStr)) {
     return parse_int(trimmedStr, 8);
   } else if (!isFinite(trimmedStr)) {
-    const num2 = Number(trimmedStr);
-    if (Number.isNaN(num2)) return str;
-    return handleInfinity(str, num2, options);
+    const num = Number(trimmedStr);
+    if (Number.isNaN(num)) return str;
+    return handleInfinity(str, num, options);
   } else if (trimmedStr.includes("e") || trimmedStr.includes("E")) {
     return resolveEnotation(str, trimmedStr, options);
   } else {
@@ -89791,23 +89361,23 @@ function toNumber(str, options = {}) {
       if (!options.leadingZeros && (leadingZeros.length > 1 || leadingZeros.length === 1 && !decimalAdjacentToLeadingZeros)) {
         return str;
       } else {
-        const num2 = Number(trimmedStr);
-        const parsedStr = String(num2);
-        if (num2 === 0) return num2;
+        const num = Number(trimmedStr);
+        const parsedStr = String(num);
+        if (num === 0) return num;
         if (parsedStr.search(/[eE]/) !== -1) {
-          if (options.eNotation) return num2;
+          if (options.eNotation) return num;
           else return str;
         } else if (trimmedStr.indexOf(".") !== -1) {
-          if (parsedStr === "0") return num2;
-          else if (parsedStr === numTrimmedByZeros) return num2;
-          else if (parsedStr === `${sign}${numTrimmedByZeros}`) return num2;
+          if (parsedStr === "0") return num;
+          else if (parsedStr === numTrimmedByZeros) return num;
+          else if (parsedStr === `${sign}${numTrimmedByZeros}`) return num;
           else return str;
         }
         let n = leadingZeros ? numTrimmedByZeros : trimmedStr;
         if (leadingZeros) {
-          return n === parsedStr || sign + n === parsedStr ? num2 : str;
+          return n === parsedStr || sign + n === parsedStr ? num : str;
         } else {
-          return n === parsedStr || n === sign + parsedStr ? num2 : str;
+          return n === parsedStr || n === sign + parsedStr ? num : str;
         }
       }
     } else {
@@ -89861,13 +89431,13 @@ function parse_int(numStr, base) {
   else if (window && window.parseInt) return window.parseInt(numStr, base);
   else throw new Error("parseInt, Number.parseInt, window.parseInt are not supported");
 }
-function handleInfinity(str, num2, options) {
-  const isPositive = num2 === Infinity;
+function handleInfinity(str, num, options) {
+  const isPositive = num === Infinity;
   switch (options.infinity.toLowerCase()) {
     case "null":
       return null;
     case "infinity":
-      return num2;
+      return num;
     // Return Infinity or -Infinity
     case "string":
       return isPositive ? "Infinity" : "-Infinity";
@@ -92469,7 +92039,8 @@ var MOZ_ENDPOINT = "https://api.moz.com/jsonrpc";
 var MOZ_METHODS = {
   siteMetrics: "data.site.metrics.fetch",
   linkingDomains: "data.site.linking-domain.list",
-  keywordMetrics: "data.keyword.metrics.fetch"
+  keywordMetrics: "data.keyword.metrics.fetch",
+  keywordSuggestions: "data.keyword.suggestions.list"
 };
 var MozApiError = class extends Error {
   constructor(code, message) {
@@ -92601,12 +92172,45 @@ async function keywordMetrics(o, keyword, locale) {
     priority: pick(m, ["priority"])
   };
 }
+var SUGGESTION_LISTS = ["suggestions", "keyword_suggestions", "keywords", "results", "items"];
+var SUGGESTION_TEXT = ["keyword", "query", "text", "suggestion"];
+function suggestionText(raw) {
+  if (typeof raw === "string") return raw.trim() || null;
+  if (!isObj(raw)) return null;
+  for (const k of SUGGESTION_TEXT) {
+    const v = raw[k];
+    if (typeof v === "string" && v.trim()) return v.trim();
+    if (isObj(v)) {
+      const inner = suggestionText(v);
+      if (inner) return inner;
+    }
+  }
+  if (isObj(raw.serp_query)) return suggestionText(raw.serp_query);
+  return null;
+}
+async function keywordSuggestions(o, keyword, locale, max) {
+  const result = await mozCall(o, MOZ_METHODS.keywordSuggestions, {
+    serp_query: { keyword, locale, device: "desktop", engine: "google" },
+    page: { n: 0, limit: max }
+  });
+  const list = SUGGESTION_LISTS.map((k) => result[k]).find(Array.isArray);
+  if (!list) throw new MozShapeError(`Moz keyword suggestions: no list in ${describe(result)}`);
+  o.onRows?.(Math.max(list.length, 1));
+  const out = [];
+  for (const raw of list) {
+    const text3 = suggestionText(raw);
+    if (text3) out.push({ keyword: text3, relevance: pick(raw, ["relevance", "score"]) });
+  }
+  if (list.length > 0 && out.length === 0) throw new MozShapeError(`Moz keyword suggestions: ${list.length} rows but no keyword field; a row looks like ${describe(list[0])}`);
+  return out.slice(0, max);
+}
 function bareDomain(input2) {
   return input2.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[/?#].*$/, "");
 }
 
 // src/lib/runner/jobs/moz-weekly.ts
 var NO_KEYWORD_DATA = "-32655";
+var MIN_IDEA_SEARCHES = 10;
 var mozWeekly = async (ctx) => {
   const token = ctx.env.MOZ_API_TOKEN?.trim();
   if (!token) return { status: "skipped", summary: "MOZ_API_TOKEN is not set (add it to the web app environment variables)" };
@@ -92682,8 +92286,7 @@ var mozWeekly = async (ctx) => {
   }
   const maxKw = numParam(ctx.params, "max_keywords", 100, 0, 5e3);
   const locale = typeof ctx.params.moz_locale === "string" ? ctx.params.moz_locale : "en-US";
-  if (maxKw > 0 && await adsVolumesDelivered(ctx)) counts.keyword_metrics = "from Google Ads Keyword Planner (google_ads_keywords job)";
-  else if (maxKw > 0) {
+  if (maxKw > 0) {
     await step("keyword_metrics", 1, async () => {
       const staleBefore = new Date(ctx.now().getTime() - 30 * 864e5).toISOString();
       const { data: kws, error: error62 } = await ctx.db.from("seo_keywords").select("id, keyword, locale").or(`metrics_updated_at.is.null,metrics_updated_at.lt.${staleBefore}`).order("tracked", { ascending: false }).limit(Math.min(maxKw, Math.max(budget, 0)));
@@ -92716,22 +92319,80 @@ var mozWeekly = async (ctx) => {
       counts.keyword_locale = locale;
     });
   }
+  const maxIdeas = numParam(ctx.params, "max_ideas", 30, 0, 500);
+  const maxSeeds = numParam(ctx.params, "max_idea_seeds", 3, 1, 50);
+  const perSeed = numParam(ctx.params, "suggestions_per_seed", 10, 1, 100);
+  if (maxIdeas > 0) {
+    await step("keyword_ideas", maxSeeds * perSeed, async () => {
+      const r = await mozKeywordIdeas(ctx, moz, { locale, maxIdeas, maxSeeds, perSeed, budget: () => budget });
+      Object.assign(counts, { ideas_saved: r.saved, ideas_without_moz_data: r.noData });
+    });
+  }
   if (requests) await ctx.db.rpc("record_api_usage", { p_provider: "moz", p_operation: "weekly", p_requests: requests, p_units: rowsUsed, p_cost_usd: 0 });
   counts.moz_rows_used = rowsUsed;
-  const anyDone = counts.domains_measured !== void 0 || counts.linking_domains !== void 0 || counts.keywords_measured !== void 0;
+  const anyDone = counts.domains_measured !== void 0 || counts.linking_domains !== void 0 || counts.keywords_measured !== void 0 || counts.ideas_saved !== void 0;
   return {
     status: ctx.signal.aborted ? "partial" : errors2.length === 0 ? "succeeded" : anyDone ? "partial" : "failed",
     counts,
     errors: errors2,
-    summary: `DA ${counts.domain_authority ?? "\u2013"}; ${counts.linking_domains ?? 0} linking domains (+${counts.referring_new ?? 0} / -${counts.referring_lost ?? 0}); ${counts.keywords_measured ?? 0} keywords${counts.keywords_without_moz_data ? ` (${counts.keywords_without_moz_data} without Moz data)` : ""}; ${rowsUsed} Moz rows`
+    summary: `DA ${counts.domain_authority ?? "\u2013"}; ${counts.linking_domains ?? 0} linking domains (+${counts.referring_new ?? 0} / -${counts.referring_lost ?? 0}); ${counts.keywords_measured ?? 0} keywords${counts.keywords_without_moz_data ? ` (${counts.keywords_without_moz_data} without Moz data)` : ""}${counts.ideas_saved ? `; ${counts.ideas_saved} keyword idea(s)` : ""}; ${rowsUsed} Moz rows`
   };
 };
-var ADS_HANDOVER_DAYS = 45;
-async function adsVolumesDelivered(ctx) {
-  if (!adsConfigured(ctx.env)) return false;
-  const since = new Date(ctx.now().getTime() - ADS_HANDOVER_DAYS * 864e5).toISOString();
-  const { data: data2, error: error62 } = await ctx.db.from("seo_keywords").select("id").eq("metrics_source", "google_ads:AE").gte("metrics_updated_at", since).limit(1);
-  return !error62 && (data2 ?? []).length > 0;
+function mozIdeaRows(ideas, known, locale, market, seed) {
+  const seen = /* @__PURE__ */ new Set();
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  return ideas.map((i) => ({ ...i, normalized: i.keyword.trim().toLowerCase().replace(/\s+/g, " ") })).filter((i) => i.normalized && i.normalized.length <= 200 && (i.volume ?? 0) >= MIN_IDEA_SEARCHES && !known.has(`${i.normalized}|${locale}`) && !seen.has(i.normalized) && !!seen.add(i.normalized)).map((i) => ({
+    keyword: i.normalized,
+    normalized: i.normalized,
+    locale,
+    source: "moz",
+    market: /^[a-z]{2}-[A-Z]{2}$/.test(market) ? market : null,
+    avg_monthly_searches: i.volume,
+    difficulty: i.difficulty == null ? null : Math.min(Math.max(i.difficulty, 0), 100),
+    seed: seed.slice(0, 300),
+    fetched_at: now
+  }));
+}
+async function mozKeywordIdeas(ctx, moz, o) {
+  const lang = o.locale.toLowerCase().startsWith("ar") ? "ar" : "en";
+  const [{ data: lib, error: error62 }, { data: had, error: e1 }] = await Promise.all([
+    ctx.db.from("seo_keywords").select("normalized, locale, tracked"),
+    ctx.db.from("keyword_ideas").select("normalized, locale")
+  ]);
+  if (error62 || e1) throw new Error((error62 ?? e1).message);
+  const library = lib ?? [];
+  const known = new Set([...library, ...had ?? []].map((k) => `${k.normalized}|${k.locale}`));
+  const seeds = library.filter((k) => k.locale === lang && k.tracked).map((k) => k.normalized).slice(0, o.maxSeeds);
+  if (!seeds.length) return { saved: 0, noData: 0 };
+  const candidates = [];
+  for (const seed of seeds) {
+    if (ctx.signal.aborted || o.budget() < o.perSeed) break;
+    for (const s of await keywordSuggestions(moz, seed, o.locale, o.perSeed)) {
+      const n = s.keyword.trim().toLowerCase().replace(/\s+/g, " ");
+      if (n && !known.has(`${n}|${lang}`) && !candidates.includes(n)) candidates.push(n);
+    }
+  }
+  const measured = [];
+  let noData = 0;
+  for (const k of candidates.slice(0, o.maxIdeas)) {
+    if (ctx.signal.aborted || o.budget() < 1) break;
+    try {
+      const m = await keywordMetrics(moz, k, o.locale);
+      measured.push({ keyword: k, volume: m.volume, difficulty: m.difficulty });
+    } catch (e) {
+      if (e instanceof MozApiError && String(e.code) === NO_KEYWORD_DATA) {
+        noData++;
+        continue;
+      }
+      throw e;
+    }
+  }
+  const rows = mozIdeaRows(measured, known, lang, o.locale, `Moz suggestions for ${seeds.join(", ")}`);
+  if (!ctx.dryRun && rows.length) {
+    const { error: e2 } = await ctx.db.from("keyword_ideas").upsert(rows, { onConflict: "company_id,normalized,locale" });
+    if (e2) throw new Error(e2.message);
+  }
+  return { saved: rows.length, noData };
 }
 
 // src/lib/ai/claude.ts
@@ -108753,13 +108414,13 @@ function _promise(Class2, innerType) {
 }
 // @__NO_SIDE_EFFECTS__
 function _custom(Class2, fn, _params) {
-  const norm3 = normalizeParams(_params);
-  norm3.abort ?? (norm3.abort = true);
+  const norm2 = normalizeParams(_params);
+  norm2.abort ?? (norm2.abort = true);
   const schema = new Class2({
     type: "custom",
     check: "custom",
     fn,
-    ...norm3
+    ...norm2
   });
   return schema;
 }
@@ -116959,9 +116620,9 @@ function parseDataValue(value) {
     return true;
   if (value === "false")
     return false;
-  const num2 = Number(value);
-  if (value === String(num2))
-    return num2;
+  const num = Number(value);
+  if (value === String(num))
+    return num;
   if (rbrace.test(value)) {
     try {
       return JSON.parse(value);
@@ -118153,17 +117814,17 @@ function isFilter(s) {
   return false;
 }
 function getLimit(filter4, data2, partLimit) {
-  const num2 = data2 != null ? parseInt(data2, 10) : NaN;
+  const num = data2 != null ? parseInt(data2, 10) : NaN;
   switch (filter4) {
     case "first":
       return 1;
     case "nth":
     case "eq":
-      return isFinite(num2) ? num2 >= 0 ? num2 + 1 : Infinity : 0;
+      return isFinite(num) ? num >= 0 ? num + 1 : Infinity : 0;
     case "lt":
-      return isFinite(num2) ? num2 >= 0 ? Math.min(num2, partLimit) : Infinity : 0;
+      return isFinite(num) ? num >= 0 ? Math.min(num, partLimit) : Infinity : 0;
     case "gt":
-      return isFinite(num2) ? Infinity : 0;
+      return isFinite(num) ? Infinity : 0;
     case "odd":
       return 2 * partLimit;
     case "even":
@@ -118213,7 +117874,7 @@ function some(elements, selector, options = {}) {
   return plain.length > 0 && elements.some(_compileToken(plain, options)) || filtered.some((sel) => filterBySelector(sel, elements, options).length > 0);
 }
 function filterByPosition(filter4, elems, data2, options) {
-  const num2 = typeof data2 === "string" ? parseInt(data2, 10) : NaN;
+  const num = typeof data2 === "string" ? parseInt(data2, 10) : NaN;
   switch (filter4) {
     case "first":
     case "lt":
@@ -118222,9 +117883,9 @@ function filterByPosition(filter4, elems, data2, options) {
       return elems.length > 0 ? [elems[elems.length - 1]] : elems;
     case "nth":
     case "eq":
-      return isFinite(num2) && Math.abs(num2) < elems.length ? [num2 < 0 ? elems[elems.length + num2] : elems[num2]] : [];
+      return isFinite(num) && Math.abs(num) < elems.length ? [num < 0 ? elems[elems.length + num] : elems[num]] : [];
     case "gt":
-      return isFinite(num2) ? elems.slice(num2 + 1) : [];
+      return isFinite(num) ? elems.slice(num + 1) : [];
     case "even":
       return elems.filter((_, i) => i % 2 === 0);
     case "odd":
@@ -127660,7 +127321,7 @@ function hashText(text3) {
 }
 var LINK = /\[\[(.+?)\|(.+?)\]\]/g;
 var stripMarkup = (s) => s.replace(LINK, (_m, label) => label);
-var norm2 = (s) => s.replace(/\s+/g, " ").trim();
+var norm = (s) => s.replace(/\s+/g, " ").trim();
 var fold = (s) => s.toLowerCase().replace(/[ىأإآ]/g, (c) => c === "\u0649" ? "\u064A" : "\u0627");
 function markupRanges(raw) {
   const out = [];
@@ -127679,7 +127340,7 @@ function anchorPosition(raw, anchor2) {
   return -1;
 }
 function contextScore(visible, anchor2, context2) {
-  const ctx = fold(norm2(context2.replace(/^…|…$/g, ""))), text3 = fold(norm2(visible)), a = fold(norm2(anchor2));
+  const ctx = fold(norm(context2.replace(/^…|…$/g, ""))), text3 = fold(norm(visible)), a = fold(norm(anchor2));
   const ci = ctx.indexOf(a), ti = text3.indexOf(a);
   if (ci < 0 || ti < 0) return -1;
   let left = 0;
@@ -127889,11 +127550,11 @@ var decodePath = (p) => {
 function visibleMarkup(html3) {
   const $2 = load(html3);
   $2("script, style, noscript, template").remove();
-  return [...norm2($2("body").text()).matchAll(/\[\[[^\]]{1,120}\|[^\]]{1,200}\]\]/g)].map((m) => m[0]);
+  return [...norm($2("body").text()).matchAll(/\[\[[^\]]{1,120}\|[^\]]{1,200}\]\]/g)].map((m) => m[0]);
 }
 function checkLiveLink(html3, c) {
   const $2 = load(html3);
-  const target = decodePath(c.target_path), anchor2 = fold(norm2(c.anchor));
+  const target = decodePath(c.target_path), anchor2 = fold(norm(c.anchor));
   const found = [];
   $2("a[href]").each((_, el) => {
     const href = $2(el).attr("href") ?? "";
@@ -127903,7 +127564,7 @@ function checkLiveLink(html3, c) {
     } catch {
       return;
     }
-    if (path5 === target) found.push(norm2($2(el).text()));
+    if (path5 === target) found.push(norm($2(el).text()));
   });
   return { ok: found.some((t) => fold(t).includes(anchor2)), found };
 }
@@ -130246,7 +129907,6 @@ var TASK_HANDLERS = {
   index_inspection: indexInspection,
   index_submit: indexSubmit,
   moz_weekly: mozWeekly,
-  google_ads_keywords: googleAdsKeywords,
   rank_tracking: rankTracking,
   technical_audit: technicalAudit,
   pagespeed,
@@ -130346,12 +130006,6 @@ async function main() {
   if (args.mode === "info") {
     process.stdout.write(JSON.stringify(deployInfo(), null, 2) + "\n");
     return 0;
-  }
-  if (args.mode === "ads-test") {
-    const r = await adsConnectionTest(process.env, fetch, jsonLog);
-    for (const c of r.checks) process.stdout.write(`${c.ok ? "\u2714" : "\u2718"} ${c.name}: ${c.detail}
-`);
-    return r.ok ? 0 : 1;
   }
   let cfg;
   try {
