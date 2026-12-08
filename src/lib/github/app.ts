@@ -60,7 +60,12 @@ export interface PullRequest {
   number: number; html_url: string; state: "open" | "closed"; merged: boolean; merged_at: string | null; created_at?: string;
   mergeable?: boolean | null; head: { ref: string; sha?: string };
 }
+/** A commit on a pull request branch: a bot (this GitHub App, GitHub Actions), a merge of main, or a person's edit. */
+export interface BranchCommit { sha: string; merge: boolean; login: string | null; bot: boolean; message: string }
 export interface CheckRun { name: string; status: string; conclusion: string | null }
+
+/** A branch name in a URL path: each part encoded, slashes kept (seo/cr-1 → seo/cr-1). */
+const encRef = (ref: string) => ref.split("/").map(encodeURIComponent).join("/");
 
 /** A client limited to the website repository. */
 export async function websiteRepo(env: Record<string, string | undefined>, fetchImpl: FetchLike = fetch, signal?: AbortSignal) {
@@ -116,6 +121,17 @@ export async function websiteRepo(env: Record<string, string | undefined>, fetch
       return call<PullRequest>("POST", "/pulls", { title, head, base: BASE_BRANCH, body, maintainer_can_modify: true });
     },
     getPull: (n: number) => call<PullRequest>("GET", `/pulls/${n}`),
+    /** Commits on `head` that are not on `base` (oldest first), with who made them. */
+    async branchCommits(base: string, head: string): Promise<BranchCommit[]> {
+      const r = await call<{ commits: { sha: string; parents: unknown[]; author: { login: string; type: string } | null; commit: { message: string } }[] }>(
+        "GET", `/compare/${encRef(base)}...${encRef(head)}`);
+      return r.commits.map((c) => ({ sha: c.sha, merge: c.parents.length > 1, login: c.author?.login ?? null, bot: c.author?.type === "Bot", message: c.commit.message.split("\n")[0] }));
+    },
+    /** Points a dashboard branch at another commit (force). Never main. */
+    async resetBranch(branch: string, sha: string): Promise<void> {
+      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
+      await call("PATCH", `/git/refs/heads/${encRef(branch)}`, { sha, force: true });
+    },
     /** The checks (GitHub Actions jobs) on a commit. Needs the App's "Checks: Read-only" permission. */
     async checkRuns(sha: string): Promise<CheckRun[]> {
       return (await call<{ check_runs: CheckRun[] }>("GET", `/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`)).check_runs;

@@ -3,6 +3,7 @@ import { BASE_BRANCH, GitHubApiError, GitHubConfigError, websiteRepo, type Websi
 import type { TaskContext, TaskHandler } from "../tasks";
 import { openLinkPullRequest, verifyLinks, type LinkCr } from "./link-changes";
 import { loadSettings } from "./common";
+import { rebuildConflicted } from "./rebuild-conflicts";
 import { AUTOMATION_USER } from "@/lib/automation/constants";
 import { COMPANY_ID } from "@/lib/constants";
 import type { PullRequest } from "@/lib/github/app";
@@ -17,13 +18,14 @@ interface Cr {
 /**
  * Moves approved change requests through publishing:
  *   approved  → opens a pull request on engriqbalsaid/top-tier that edits only src/i18n/seo-overrides.json
- *   pr_opened → merged when a person merges it on GitHub (closed if it is closed without merging)
+ *   pr_opened → merged when a person merges it on GitHub (closed if it is closed without merging); a pull request with
+ *               conflicts is rebuilt on the latest main instead of being resolved by hand (rebuild-conflicts.ts)
  *   merged    → verified once both live pages show the new title and description (failed after 48 hours)
  * It never merges and never writes to main.
  */
 export const changeRequests: TaskHandler = async (ctx) => {
   const errors: { step: string; message: string }[] = [];
-  const counts = { opened: 0, merged: 0, closed: 0, verified: 0, failed: 0, waiting: 0 };
+  const counts = { opened: 0, merged: 0, closed: 0, verified: 0, failed: 0, waiting: 0, rebuilt: 0 };
   const { data, error } = await ctx.db.from("change_requests")
     .select("id, kind, status, title, reason, changes, pr_number, branch, merged_at, approved_by, last_check, created_by")
     .in("status", ["approved", "pr_opened", "merged"]).order("updated_at", { ascending: true }).limit(50);
@@ -59,6 +61,12 @@ export const changeRequests: TaskHandler = async (ctx) => {
         const pr = await (await getRepo()).getPull(cr.pr_number);
         if (pr.merged) { counts.merged++; await update(cr, { status: "merged", merged_at: pr.merged_at ?? new Date().toISOString(), status_note: `Pull request #${pr.number} merged` }, "change_request.merged"); }
         else if (pr.state === "closed") { counts.closed++; await update(cr, { status: "closed", status_note: `Pull request #${pr.number} was closed without merging` }, "change_request.closed"); }
+        else if (pr.mergeable === false && !ctx.dryRun) {
+          const strict = autoMerge && cr.created_by === AUTOMATION_USER;
+          const outcome = await rebuildConflicted(ctx, await getRepo(), cr, pr, update, fail, strict);
+          if (outcome === "rebuilt") counts.rebuilt++;
+          else if (outcome !== "failed") counts.waiting++;
+        }
         else if (autoMerge && cr.created_by === AUTOMATION_USER && !ctx.dryRun) await autoMergeIfChecksPass(ctx, await getRepo(), cr, pr, update, fail, counts);
         else counts.waiting++;
       } else if (cr.status === "merged" && cr.kind === "internal_link") {
@@ -77,9 +85,9 @@ export const changeRequests: TaskHandler = async (ctx) => {
 
   const summary = [
     counts.opened && `${counts.opened} pull request(s) opened`, counts.merged && `${counts.merged} merged`, counts.verified && `${counts.verified} verified live`,
-    counts.closed && `${counts.closed} closed`, counts.failed && `${counts.failed} failed`, counts.waiting && `${counts.waiting} waiting for merge or deploy`,
+    counts.closed && `${counts.closed} closed`, counts.rebuilt && `${counts.rebuilt} rebuilt on the latest main (conflicts)`, counts.failed && `${counts.failed} failed`, counts.waiting && `${counts.waiting} waiting for merge or deploy`,
   ].filter(Boolean).join("; ") || "Nothing changed";
-  const progressed = counts.opened + counts.merged + counts.verified + counts.closed + counts.waiting > 0;
+  const progressed = counts.opened + counts.merged + counts.verified + counts.closed + counts.waiting + counts.rebuilt > 0;
   return { status: errors.length === 0 ? "succeeded" : progressed ? "partial" : "failed", counts, errors, summary: ctx.dryRun ? `Dry run: ${summary}` : summary };
 };
 

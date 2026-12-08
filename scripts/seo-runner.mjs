@@ -128505,6 +128505,7 @@ async function gh(fetchImpl, token, method, path5, body, signal) {
   }
   return text3 ? JSON.parse(text3) : void 0;
 }
+var encRef = (ref) => ref.split("/").map(encodeURIComponent).join("/");
 async function websiteRepo(env, fetchImpl = fetch, signal) {
   const cfg = githubConfigFromEnv(env);
   const { token } = await gh(
@@ -128561,6 +128562,19 @@ async function websiteRepo(env, fetchImpl = fetch, signal) {
       return call("POST", "/pulls", { title, head: head2, base: BASE_BRANCH, body, maintainer_can_modify: true });
     },
     getPull: (n) => call("GET", `/pulls/${n}`),
+    /** Commits on `head` that are not on `base` (oldest first), with who made them. */
+    async branchCommits(base, head2) {
+      const r = await call(
+        "GET",
+        `/compare/${encRef(base)}...${encRef(head2)}`
+      );
+      return r.commits.map((c) => ({ sha: c.sha, merge: c.parents.length > 1, login: c.author?.login ?? null, bot: c.author?.type === "Bot", message: c.commit.message.split("\n")[0] }));
+    },
+    /** Points a dashboard branch at another commit (force). Never main. */
+    async resetBranch(branch, sha) {
+      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
+      await call("PATCH", `/git/refs/heads/${encRef(branch)}`, { sha, force: true });
+    },
     /** The checks (GitHub Actions jobs) on a commit. Needs the App's "Checks: Read-only" permission. */
     async checkRuns(sha) {
       return (await call("GET", `/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`)).check_runs;
@@ -128817,6 +128831,29 @@ async function liveAlternatives(ctx, changes) {
   }
   return out;
 }
+async function linkEdits(ctx, cr, repo, ref = BASE_BRANCH) {
+  const files = {};
+  const paths = (await repo.listFiles(ref, DATA_FOLDERS)).filter((p) => p.endsWith(".ts"));
+  for (const p of paths) files[p] = (await repo.readFile(p, ref))?.text ?? "";
+  const ar = await repo.readFile(AR_FILE, ref);
+  if (!ar) return { error: `The website has no ${AR_FILE}.` };
+  const plan = planLinkEdits(cr.changes, files, ar.text, await liveAlternatives(ctx, cr.changes));
+  if (!plan.applied.length) {
+    return { error: `None of the links could be placed: ${plan.skipped.map((s) => `"${s.change.anchor}" on ${s.change.source_path}: ${s.problem}`).join("; ")}` };
+  }
+  const writes = [...Object.entries(plan.fileEdits), ...plan.arNew ? [[AR_FILE, plan.arNew]] : []];
+  return { plan, writes };
+}
+async function writeFiles(repo, branch, writes, message) {
+  for (const [path5, content] of writes) {
+    const onBranch = await repo.readFile(path5, branch);
+    if (onBranch?.text !== content) await repo.writeFile(path5, branch, content, message, onBranch?.sha ?? null);
+  }
+}
+var linkCheck = (plan) => ({
+  applied: plan.applied.map((c) => c.suggestion_id),
+  skipped: plan.skipped.map((s) => ({ suggestion_id: s.change.suggestion_id, problem: s.problem }))
+});
 async function openLinkPullRequest(ctx, cr, getRepo, update2, fail, counts) {
   const problems = linkProblems(cr.changes);
   if (problems.length) return fail(cr, problems.join(" "));
@@ -128827,22 +128864,12 @@ async function openLinkPullRequest(ctx, cr, getRepo, update2, fail, counts) {
   const repo = await getRepo();
   const mainSha = await repo.branchSha(BASE_BRANCH);
   if (!mainSha) throw new Error("The website repository has no main branch");
-  const files = {};
-  const paths = (await repo.listFiles(BASE_BRANCH, DATA_FOLDERS)).filter((p) => p.endsWith(".ts"));
-  for (const p of paths) files[p] = (await repo.readFile(p, BASE_BRANCH))?.text ?? "";
-  const ar = await repo.readFile(AR_FILE, BASE_BRANCH);
-  if (!ar) return fail(cr, `The website has no ${AR_FILE}.`);
-  const plan = planLinkEdits(cr.changes, files, ar.text, await liveAlternatives(ctx, cr.changes));
-  if (!plan.applied.length) {
-    return fail(cr, `None of the links could be placed: ${plan.skipped.map((s) => `"${s.change.anchor}" on ${s.change.source_path}: ${s.problem}`).join("; ")}`);
-  }
+  const edits = await linkEdits(ctx, cr, repo);
+  if ("error" in edits) return fail(cr, edits.error);
+  const { plan, writes } = edits;
   const text3 = linkPullRequestText(cr, plan.applied, plan.skipped, ctx.env.APP_URL);
   if (!await repo.branchSha(text3.branch)) await repo.createBranch(text3.branch, mainSha);
-  const writes = [...Object.entries(plan.fileEdits), ...plan.arNew ? [[AR_FILE, plan.arNew]] : []];
-  for (const [path5, content] of writes) {
-    const onBranch = await repo.readFile(path5, text3.branch);
-    if (onBranch?.text !== content) await repo.writeFile(path5, text3.branch, content, text3.commitMessage, onBranch?.sha ?? null);
-  }
+  await writeFiles(repo, text3.branch, writes, text3.commitMessage);
   const pr = await repo.openPull(text3.branch, text3.title, text3.body);
   counts.opened++;
   await update2(cr, {
@@ -128851,7 +128878,7 @@ async function openLinkPullRequest(ctx, cr, getRepo, update2, fail, counts) {
     pr_url: pr.html_url,
     branch: text3.branch,
     error: null,
-    last_check: { applied: plan.applied.map((c) => c.suggestion_id), skipped: plan.skipped.map((s) => ({ suggestion_id: s.change.suggestion_id, problem: s.problem })) },
+    last_check: linkCheck(plan),
     status_note: `Pull request #${pr.number} opened with ${plan.applied.length} link(s)${plan.skipped.length ? `; ${plan.skipped.length} need adding by hand` : ""}`
   }, "change_request.pr_opened");
 }
@@ -128909,11 +128936,63 @@ async function verifyLinks(ctx, cr, siteHost, update2, fail, counts) {
   counts.waiting++;
 }
 
+// src/lib/runner/jobs/rebuild-conflicts.ts
+var DASHBOARD_BRANCH = /^seo\/[a-z0-9-]+$/;
+async function rebuildConflicted(ctx, repo, cr, pr, update2, fail, strict) {
+  const branch = cr.branch ?? pr.head.ref;
+  const stop = async (message) => {
+    if (strict) {
+      await fail(cr, message);
+      return "failed";
+    }
+    await update2(cr, { status_note: message.slice(0, 2e3) });
+    return "blocked";
+  };
+  if (!DASHBOARD_BRANCH.test(branch)) return stop(`Pull request #${pr.number} has conflicts with main. Its branch ${branch} was not made by the dashboard, so it was not rebuilt.`);
+  const mainSha = await repo.branchSha(BASE_BRANCH);
+  if (!mainSha) throw new Error("The website repository has no main branch");
+  const previous = cr.last_check?.rebuilt;
+  if (previous?.main_sha === mainSha) {
+    return "waiting";
+  }
+  const people = (await repo.branchCommits(BASE_BRANCH, branch)).filter((c) => !c.bot && !c.merge);
+  if (people.length) {
+    const who = [...new Set(people.map((c) => c.login ?? "someone"))].join(", ");
+    return stop(`Pull request #${pr.number} has conflicts with main and holds ${people.length} commit(s) made by ${who}, so it was not rebuilt automatically (that would discard them). Resolve the conflict on GitHub, keeping every entry and its closing "},", or close the pull request and submit the change again.`);
+  }
+  let writes;
+  let extra = {};
+  if (cr.kind === "internal_link") {
+    const edits = await linkEdits(ctx, { ...cr, changes: cr.changes }, repo);
+    if ("error" in edits) return stop(`Pull request #${pr.number} has conflicts with main and could not be rebuilt: ${edits.error}`);
+    writes = edits.writes;
+    extra = linkCheck(edits.plan);
+  } else {
+    const onMain = await repo.readFile(OVERRIDES_FILE, BASE_BRANCH);
+    let next2;
+    try {
+      next2 = applyOverrides(onMain?.text ?? null, cr.changes, cr.id);
+    } catch (e) {
+      return stop(`Pull request #${pr.number} has conflicts with main, and ${OVERRIDES_FILE} on main cannot be read (${e.message}). Fix main first; the change is rebuilt on the next run.`);
+    }
+    if (next2 === onMain?.text) return stop(`Pull request #${pr.number} has conflicts with main, but main already has exactly these titles and descriptions. Close the pull request.`);
+    writes = [[OVERRIDES_FILE, next2]];
+  }
+  await repo.resetBranch(branch, mainSha);
+  await writeFiles(repo, branch, writes, `Rebuild on latest main: ${cr.title}`.slice(0, 200));
+  const count2 = (previous?.count ?? 0) + 1;
+  await update2(cr, {
+    last_check: { ...cr.last_check ?? {}, ...extra, rebuilt: { main_sha: mainSha, from_head: pr.head.sha ?? null, at: (/* @__PURE__ */ new Date()).toISOString(), count: count2 } },
+    status_note: `Pull request #${pr.number} had conflicts with main: rebuilt on the latest main (${mainSha.slice(0, 7)}), waiting for the website's checks`
+  }, "change_request.rebuilt");
+  return "rebuilt";
+}
+
 // src/lib/runner/jobs/change-requests.ts
 var VERIFY_WINDOW_MS2 = 48 * 36e5;
 var changeRequests = async (ctx) => {
   const errors2 = [];
-  const counts = { opened: 0, merged: 0, closed: 0, verified: 0, failed: 0, waiting: 0 };
+  const counts = { opened: 0, merged: 0, closed: 0, verified: 0, failed: 0, waiting: 0, rebuilt: 0 };
   const { data: data2, error: error62 } = await ctx.db.from("change_requests").select("id, kind, status, title, reason, changes, pr_number, branch, merged_at, approved_by, last_check, created_by").in("status", ["approved", "pr_opened", "merged"]).order("updated_at", { ascending: true }).limit(50);
   if (error62) throw new Error(`Could not list change requests: ${error62.message}`);
   const rows = data2 ?? [];
@@ -128960,6 +129039,11 @@ var changeRequests = async (ctx) => {
         } else if (pr.state === "closed") {
           counts.closed++;
           await update2(cr, { status: "closed", status_note: `Pull request #${pr.number} was closed without merging` }, "change_request.closed");
+        } else if (pr.mergeable === false && !ctx.dryRun) {
+          const strict = autoMerge && cr.created_by === AUTOMATION_USER;
+          const outcome = await rebuildConflicted(ctx, await getRepo(), cr, pr, update2, fail, strict);
+          if (outcome === "rebuilt") counts.rebuilt++;
+          else if (outcome !== "failed") counts.waiting++;
         } else if (autoMerge && cr.created_by === AUTOMATION_USER && !ctx.dryRun) await autoMergeIfChecksPass(ctx, await getRepo(), cr, pr, update2, fail, counts);
         else counts.waiting++;
       } else if (cr.status === "merged" && cr.kind === "internal_link") {
@@ -128982,10 +129066,11 @@ var changeRequests = async (ctx) => {
     counts.merged && `${counts.merged} merged`,
     counts.verified && `${counts.verified} verified live`,
     counts.closed && `${counts.closed} closed`,
+    counts.rebuilt && `${counts.rebuilt} rebuilt on the latest main (conflicts)`,
     counts.failed && `${counts.failed} failed`,
     counts.waiting && `${counts.waiting} waiting for merge or deploy`
   ].filter(Boolean).join("; ") || "Nothing changed";
-  const progressed = counts.opened + counts.merged + counts.verified + counts.closed + counts.waiting > 0;
+  const progressed = counts.opened + counts.merged + counts.verified + counts.closed + counts.waiting + counts.rebuilt > 0;
   return { status: errors2.length === 0 ? "succeeded" : progressed ? "partial" : "failed", counts, errors: errors2, summary: ctx.dryRun ? `Dry run: ${summary}` : summary };
 };
 async function openPullRequest(ctx, cr, getRepo, update2, fail, counts) {

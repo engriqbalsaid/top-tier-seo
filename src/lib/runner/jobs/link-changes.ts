@@ -120,6 +120,34 @@ async function liveAlternatives(ctx: TaskContext, changes: LinkChange[]): Promis
   return out;
 }
 
+/** The file edits that place a link change's links on top of `ref` (main), or why none could be placed. */
+export async function linkEdits(ctx: TaskContext, cr: LinkCr, repo: WebsiteRepo, ref = BASE_BRANCH) {
+  // The English data files are needed for Arabic links too: they tell which texts the website shows with links.
+  const files: Record<string, string> = {};
+  const paths = (await repo.listFiles(ref, DATA_FOLDERS)).filter((p) => p.endsWith(".ts"));
+  for (const p of paths) files[p] = (await repo.readFile(p, ref))?.text ?? "";
+  const ar = await repo.readFile(AR_FILE, ref);
+  if (!ar) return { error: `The website has no ${AR_FILE}.` } as const;
+  const plan = planLinkEdits(cr.changes, files, ar.text, await liveAlternatives(ctx, cr.changes));
+  if (!plan.applied.length) {
+    return { error: `None of the links could be placed: ${plan.skipped.map((s) => `"${s.change.anchor}" on ${s.change.source_path}: ${s.problem}`).join("; ")}` } as const;
+  }
+  const writes: [string, string][] = [...Object.entries(plan.fileEdits), ...(plan.arNew ? [[AR_FILE, plan.arNew] as [string, string]] : [])];
+  return { plan, writes } as const;
+}
+
+/** Writes files to a dashboard branch, one commit per changed file. */
+export async function writeFiles(repo: WebsiteRepo, branch: string, writes: [string, string][], message: string) {
+  for (const [path, content] of writes) {
+    const onBranch = await repo.readFile(path, branch);
+    if (onBranch?.text !== content) await repo.writeFile(path, branch, content, message, onBranch?.sha ?? null);
+  }
+}
+
+export const linkCheck = (plan: { applied: LinkChange[]; skipped: { change: LinkChange; problem: string }[] }) => ({
+  applied: plan.applied.map((c) => c.suggestion_id), skipped: plan.skipped.map((s) => ({ suggestion_id: s.change.suggestion_id, problem: s.problem })),
+});
+
 export async function openLinkPullRequest(ctx: TaskContext, cr: LinkCr, getRepo: () => Promise<WebsiteRepo>, update: Update, fail: Fail, counts: Record<string, number>) {
   const problems = linkProblems(cr.changes);
   if (problems.length) return fail(cr, problems.join(" "));
@@ -127,30 +155,17 @@ export async function openLinkPullRequest(ctx: TaskContext, cr: LinkCr, getRepo:
   const repo = await getRepo();
   const mainSha = await repo.branchSha(BASE_BRANCH);
   if (!mainSha) throw new Error("The website repository has no main branch");
-
-  // The English data files are needed for Arabic links too: they tell which texts the website shows with links.
-  const files: Record<string, string> = {};
-  const paths = (await repo.listFiles(BASE_BRANCH, DATA_FOLDERS)).filter((p) => p.endsWith(".ts"));
-  for (const p of paths) files[p] = (await repo.readFile(p, BASE_BRANCH))?.text ?? "";
-  const ar = await repo.readFile(AR_FILE, BASE_BRANCH);
-  if (!ar) return fail(cr, `The website has no ${AR_FILE}.`);
-  const plan = planLinkEdits(cr.changes, files, ar.text, await liveAlternatives(ctx, cr.changes));
-  if (!plan.applied.length) {
-    return fail(cr, `None of the links could be placed: ${plan.skipped.map((s) => `"${s.change.anchor}" on ${s.change.source_path}: ${s.problem}`).join("; ")}`);
-  }
+  const edits = await linkEdits(ctx, cr, repo);
+  if ("error" in edits) return fail(cr, edits.error!);
+  const { plan, writes } = edits;
 
   const text = linkPullRequestText(cr, plan.applied, plan.skipped, ctx.env.APP_URL);
   if (!(await repo.branchSha(text.branch))) await repo.createBranch(text.branch, mainSha);
-  const writes: [string, string][] = [...Object.entries(plan.fileEdits), ...(plan.arNew ? [[AR_FILE, plan.arNew] as [string, string]] : [])];
-  for (const [path, content] of writes) {
-    const onBranch = await repo.readFile(path, text.branch);
-    if (onBranch?.text !== content) await repo.writeFile(path, text.branch, content, text.commitMessage, onBranch?.sha ?? null);
-  }
+  await writeFiles(repo, text.branch, writes, text.commitMessage);
   const pr = await repo.openPull(text.branch, text.title, text.body);
   counts.opened++;
   await update(cr, {
-    status: "pr_opened", pr_number: pr.number, pr_url: pr.html_url, branch: text.branch, error: null,
-    last_check: { applied: plan.applied.map((c) => c.suggestion_id), skipped: plan.skipped.map((s) => ({ suggestion_id: s.change.suggestion_id, problem: s.problem })) },
+    status: "pr_opened", pr_number: pr.number, pr_url: pr.html_url, branch: text.branch, error: null, last_check: linkCheck(plan),
     status_note: `Pull request #${pr.number} opened with ${plan.applied.length} link(s)${plan.skipped.length ? `; ${plan.skipped.length} need adding by hand` : ""}`,
   }, "change_request.pr_opened");
 }

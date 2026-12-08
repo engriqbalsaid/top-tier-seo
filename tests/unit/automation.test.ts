@@ -206,14 +206,11 @@ describe("auto-merge", () => {
     }
   });
 
-  it("never merges after a failed check or with conflicts, and says why", async () => {
-    let t = crDb("auto"); let g = gh([OK[0], { name: "arabic", status: "completed", conclusion: "failure" }]);
+  it("never merges after a failed check, and says why (conflicts are rebuilt: rebuild-conflicts.test.ts)", async () => {
+    const t = crDb("auto"); const g = gh([OK[0], { name: "arabic", status: "completed", conclusion: "failure" }]);
     await changeRequests(runCtx(t.db, g.f, g.now));
     expect(g.calls.some((c) => c.method === "PUT")).toBe(false);
     expect(t.ops.find((o) => o.table === "change_requests")!.payload).toMatchObject({ status: "failed", error: expect.stringMatching(/checks failed.*arabic/) });
-    t = crDb("auto"); g = gh(OK, { mergeable: false });
-    await changeRequests(runCtx(t.db, g.f, g.now));
-    expect(t.ops.find((o) => o.table === "change_requests")!.payload).toMatchObject({ status: "failed", error: expect.stringMatching(/conflicts/) });
   });
 
   it("does not merge people's changes, or anything outside fully automatic mode", async () => {
