@@ -12,26 +12,40 @@ Once this is set up, keyword data comes from **Google Ads Keyword Planner** inst
 
 Moz stays for **backlinks and Domain Authority**. Its keyword difficulty measured earlier is kept and shown as "Moz diff.";
 the Moz weekly job keeps fetching keyword volumes until Keyword Planner has actually saved volumes (in the last 45 days),
-so nothing is lost while the developer token is still at Explorer access (Keyword Planner needs Basic or Standard).
+so nothing is lost while the Cloud project is still at Explorer access (Keyword Planner needs Basic or Standard).
 
 Free to use: Keyword Planner calls cost nothing. You need a Google Ads account, but it does not have to run ads.
 
-## 1. Developer token
+## 1. API access level (Google Cloud project)
 
-1. Sign in to a **Google Ads manager account** (create one free at ads.google.com/home/tools/manager-accounts if you have none)
-   and link your normal Ads account to it.
-2. In the manager account: **Admin → API Center**. Fill in the form and accept the terms. You get a developer token.
-3. API Center shows the token's **access level** (Test account, Explorer, Basic or Standard). A token with only
-   *Test account* access cannot read real accounts. Explorer access works with live accounts within a small daily
-   operation limit; this dashboard needs only a few hundred operations a week. If Keyword Planner calls fail with
-   `DEVELOPER_TOKEN_NOT_APPROVED`, apply for **Basic access** from the same page (a short form: "internal tool for
-   keyword research for our own website"; usually a few working days).
+Google retired developer tokens on **9 September 2026**. API access now belongs to the **Google Cloud project** of the
+OAuth client (step 2) and is managed on its **Google Ads API Overview** page
+(console.cloud.google.com/google/ads-apis/overview). A token that was in use before then had its access level moved to
+that project. No developer token is needed; if `GOOGLE_ADS_DEVELOPER_TOKEN` is still set, it is sent but not required.
+
+| Access level | What it allows | Enough for this dashboard? |
+|---|---|---|
+| Test | test accounts only (granted when the API is enabled) | no |
+| Explorer | live accounts, up to 2,880 operations a day, **but no Planning services (Keyword Planner)** | no: Keyword Planner calls fail with `DEVELOPER_TOKEN_NOT_APPROVED` |
+| **Basic** | live accounts, up to 15,000 operations a day | **yes** (this dashboard uses a few hundred a week) |
+| Standard | unlimited | not needed |
+
+To get **Basic access**:
+
+1. Make sure the project's access level shows **Explorer** on the Google Ads API Overview page.
+2. **OAuth consent screen** (Google Auth Platform → Audience): User type **External**, Publishing status
+   **In production**. Google requires this for Basic access even for an internal tool.
+3. Complete **Brand verification** for the Cloud project (Google Auth Platform → Branding: app name, logo, home page,
+   privacy policy on your own domain, verified domain).
+4. Apply for **Basic access** from the Google Ads API Overview page.
+
+Until Basic access is granted, keyword volumes keep coming from Moz (see above), so nothing is lost.
 
 ## 2. OAuth client
 
 1. Google Cloud console, in the same project as Search Console if you like: **APIs & Services → Library → Google Ads API → Enable**.
-2. **APIs & Services → OAuth consent screen**: External or Internal, add your Google account as a test user,
-   and set the publishing status to **In production** (refresh tokens of apps left in *Testing* expire after 7 days).
+2. **APIs & Services → OAuth consent screen**: **External**, publishing status **In production** (needed for Basic
+   access, and refresh tokens of apps left in *Testing* expire after 7 days).
 3. **Credentials → Create credentials → OAuth client ID → Desktop app**. Note the client ID and client secret.
 
 ## 3. Refresh token (on your own computer)
@@ -52,7 +66,7 @@ hPanel → your Node.js app → Environment variables (and `seo-runner.env` if y
 
 | Variable | Value |
 |---|---|
-| `GOOGLE_ADS_DEVELOPER_TOKEN` | from step 1 |
+| `GOOGLE_ADS_DEVELOPER_TOKEN` | not needed any more (retired by Google); leave it out. If an old one is set and Google answers `DEVELOPER_TOKEN_INVALID` or `DEVELOPER_TOKEN_PROHIBITED`, remove it |
 | `GOOGLE_ADS_CLIENT_ID` | from step 2 |
 | `GOOGLE_ADS_CLIENT_SECRET` | from step 2 |
 | `GOOGLE_ADS_REFRESH_TOKEN` | from step 3 |
@@ -108,7 +122,8 @@ Parameters (Settings → Scheduled jobs): `max_keywords` (default 2000 per run) 
 | Message | Meaning |
 |---|---|
 | `Google sign-in failed: invalid_grant` | The refresh token was revoked or expired (consent screen left in *Testing*). Repeat step 3. |
-| `DEVELOPER_TOKEN_NOT_APPROVED` | The token's access level does not cover this call on a live account. Check the access level in API Center (step 1.3). |
+| `DEVELOPER_TOKEN_NOT_APPROVED` | The Cloud project's access level does not cover this call. Explorer access cannot use Keyword Planner: get Basic access (step 1). |
+| `DEVELOPER_TOKEN_INVALID` / `_PROHIBITED` | An old developer token is still set. Remove `GOOGLE_ADS_DEVELOPER_TOKEN` from the server environment. |
 | `USER_PERMISSION_DENIED` | `GOOGLE_ADS_LOGIN_CUSTOMER_ID` is missing or not the manager the account is linked under, or the refresh token belongs to a Google user without access to that manager. The connection test says which. |
 | `CUSTOMER_NOT_ENABLED` | The Ads account isn't fully set up (billing details) or was cancelled. |
 | `RESOURCE_EXHAUSTED` / 429 | Rate limit; the job retries twice, then the rest waits for next week. |

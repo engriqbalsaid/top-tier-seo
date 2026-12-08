@@ -1,9 +1,11 @@
 // Google Ads API: Keyword Planner search volumes and keyword ideas for the UAE (runner-safe: no server-only imports).
 // This file is the single place that builds Google Ads requests: OAuth, headers, customer IDs, retries and logging.
 // Credentials come from server env vars only and are never logged or returned:
-//   GOOGLE_ADS_DEVELOPER_TOKEN, GOOGLE_ADS_CLIENT_ID, GOOGLE_ADS_CLIENT_SECRET, GOOGLE_ADS_REFRESH_TOKEN,
+//   GOOGLE_ADS_CLIENT_ID, GOOGLE_ADS_CLIENT_SECRET, GOOGLE_ADS_REFRESH_TOKEN,
 //   GOOGLE_ADS_CUSTOMER_ID (the advertising account), GOOGLE_ADS_LOGIN_CUSTOMER_ID (the manager account it is reached
 //   through; sent as the login-customer-id header on every account request) and optional GOOGLE_ADS_API_VERSION.
+// Developer tokens were retired on 9 September 2026: API access (Test, Explorer, Basic, Standard) now belongs to the
+// Google Cloud project of the OAuth client. GOOGLE_ADS_DEVELOPER_TOKEN is optional and only sent if still set.
 // Volumes are Google's own Keyword Planner figures (exact for accounts with ad spend, ranges otherwise).
 // "Competition" is PAID-search competition, not organic difficulty, and is labelled as such everywhere.
 
@@ -13,11 +15,12 @@ export const LANGUAGE: Record<"en" | "ar", string> = { en: "languageConstants/10
 /** Keyword Planner accepts at most 10,000 keywords per historical-metrics request; smaller batches keep retries cheap. */
 export const HISTORICAL_BATCH = 1000;
 
-export const ADS_ENV = ["GOOGLE_ADS_DEVELOPER_TOKEN", "GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_SECRET", "GOOGLE_ADS_REFRESH_TOKEN", "GOOGLE_ADS_CUSTOMER_ID"] as const;
+export const ADS_ENV = ["GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_SECRET", "GOOGLE_ADS_REFRESH_TOKEN", "GOOGLE_ADS_CUSTOMER_ID"] as const;
 const API_HOST = "https://googleads.googleapis.com";
 export const ADWORDS_SCOPE = "https://www.googleapis.com/auth/adwords";
 
 export interface AdsConfig {
+  /** Legacy developer token, or "" (no longer needed: access is managed on the Google Cloud project). */
   developerToken: string; clientId: string; clientSecret: string; refreshToken: string;
   /** The advertising account every Keyword Planner and report request operates on (10 digits, no hyphens). */
   customerId: string;
@@ -55,7 +58,7 @@ export function adsConfig(env: Record<string, string | undefined>): AdsConfig {
   const version = clean(env.GOOGLE_ADS_API_VERSION) || ADS_API_VERSION;
   if (!/^v\d+$/.test(version)) throw new AdsConfigError("GOOGLE_ADS_API_VERSION must look like v26");
   const developerToken = clean(env.GOOGLE_ADS_DEVELOPER_TOKEN);
-  if (/\s/.test(developerToken)) throw new AdsConfigError("GOOGLE_ADS_DEVELOPER_TOKEN contains spaces: paste the token from API Center exactly");
+  if (/\s/.test(developerToken)) throw new AdsConfigError("GOOGLE_ADS_DEVELOPER_TOKEN contains spaces. Developer tokens are no longer needed: remove it from the server environment");
   const customerId = normalizeCustomerId(env.GOOGLE_ADS_CUSTOMER_ID, "GOOGLE_ADS_CUSTOMER_ID");
   const login = clean(env.GOOGLE_ADS_LOGIN_CUSTOMER_ID) ? normalizeCustomerId(env.GOOGLE_ADS_LOGIN_CUSTOMER_ID, "GOOGLE_ADS_LOGIN_CUSTOMER_ID") : null;
   return {
@@ -71,14 +74,14 @@ export function adsConfigured(env: Record<string, string | undefined>): boolean 
 /** What to do about the errors people hit while setting this up. */
 const HINTS: Record<string, string> = {
   USER_PERMISSION_DENIED: "The signed-in Google user cannot reach this account with this login-customer-id. Set GOOGLE_ADS_LOGIN_CUSTOMER_ID to the manager account the advertising account is linked under, and create the refresh token with a Google user who has access to that manager account.",
-  DEVELOPER_TOKEN_NOT_APPROVED: "The developer token's access level does not allow this call on a live account. Check the access level in Google Ads → Admin → API Center of the manager account that owns the token.",
-  DEVELOPER_TOKEN_PROHIBITED: "This developer token may not be used with this Google Cloud project. Use an OAuth client from the Cloud project the token is linked to.",
-  DEVELOPER_TOKEN_INVALID: "GOOGLE_ADS_DEVELOPER_TOKEN is not a valid token. Copy it again from API Center.",
+  DEVELOPER_TOKEN_NOT_APPROVED: "The Google Cloud project's Google Ads API access level does not allow this call. Explorer access cannot use Keyword Planner: complete Brand verification, then apply for Basic access on the Google Ads API Overview page of the Cloud project (console.cloud.google.com/google/ads-apis/overview).",
+  DEVELOPER_TOKEN_PROHIBITED: "This developer token may not be used with this Google Cloud project. Developer tokens are no longer needed: remove GOOGLE_ADS_DEVELOPER_TOKEN from the server environment.",
+  DEVELOPER_TOKEN_INVALID: "GOOGLE_ADS_DEVELOPER_TOKEN is not valid. Developer tokens are no longer needed: remove it from the server environment.",
   CUSTOMER_NOT_ENABLED: "The advertising account is not active (cancelled, or set-up such as billing not finished).",
   CUSTOMER_NOT_FOUND: "No account with GOOGLE_ADS_CUSTOMER_ID exists. Check the 10-digit ID shown top right in Google Ads.",
   NOT_ADS_USER: "The Google user behind the refresh token has no Google Ads access. Run npm run google-ads:auth with a user of the manager account.",
   OAUTH_TOKEN_INVALID: "The access token was rejected. Create a new refresh token with npm run google-ads:auth.",
-  RESOURCE_EXHAUSTED: "The developer token's daily operation limit or rate limit was reached. Try again later.",
+  RESOURCE_EXHAUSTED: "The Google Cloud project's daily operation limit or rate limit was reached. Try again later.",
   invalid_grant: "The refresh token is expired or revoked (consent screen left in Testing, password change or access removed). Run npm run google-ads:auth again.",
   invalid_client: "GOOGLE_ADS_CLIENT_ID or GOOGLE_ADS_CLIENT_SECRET is wrong, or the OAuth client was deleted.",
   unauthorized_client: "The refresh token was created with a different OAuth client. Run npm run google-ads:auth with this client ID and secret.",
@@ -105,13 +108,14 @@ export async function adsAccessToken(c: AdsConfig, fetchImpl: typeof fetch): Pro
 }
 
 /**
- * The headers of every Google Ads request, in one place so the developer token and the manager account
+ * The headers of every Google Ads request, in one place so the manager account
  * (login-customer-id) are sent the same way by every module. `login: false` only for calls that are not about one
  * account (customers:listAccessibleCustomers).
  */
 export function adsHeaders(c: AdsConfig, accessToken: string, o: { login?: boolean } = {}): Record<string, string> {
   return {
-    authorization: `Bearer ${accessToken}`, "developer-token": c.developerToken, "content-type": "application/json",
+    authorization: `Bearer ${accessToken}`, "content-type": "application/json",
+    ...(c.developerToken ? { "developer-token": c.developerToken } : {}),
     ...(o.login !== false && c.loginCustomerId ? { "login-customer-id": c.loginCustomerId } : {}),
   };
 }
