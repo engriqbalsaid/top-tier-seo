@@ -98,6 +98,12 @@ export async function setChangeRequestStatus(_: ActionState, formData: FormData)
     .update({ status: s.data.status, status_note: s.data.note.trim() || null }).eq("id", s.data.id).select("id");
   if (error) return { ok: false, message: error.message.replace(/^not allowed: /, "Not allowed: ") };
   if (!data?.length) return { ok: false, message: "Not found." };
+  if (s.data.status === "closed" || s.data.status === "rejected") {
+    // a link change that will not go ahead gives its suggestions back; the next audit keeps only placeable ones
+    const { data: cr } = await ctx.supabase.from("change_requests").select("kind, changes").eq("id", s.data.id).maybeSingle();
+    const ids = cr?.kind === "internal_link" ? ((cr.changes ?? []) as { suggestion_id?: string }[]).map((c) => c.suggestion_id).filter((x): x is string => !!x) : [];
+    if (ids.length) await ctx.supabase.from("internal_link_suggestions").update({ status: "new" }).in("id", ids).eq("status", "planned");
+  }
   await ctx.supabase.rpc("log_activity", { p_module: "approvals", p_action: `change_request.${s.data.status}`, p_entity_type: "change_request", p_entity_id: s.data.id,
     p_details: s.data.note ? { note: s.data.note } : {} });
 

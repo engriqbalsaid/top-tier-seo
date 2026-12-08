@@ -135,7 +135,7 @@ async function refreshSuggestions(ctx: TaskContext, loadTexts: (ctx: TaskContext
   const [pagesRes, contentRes, linksRes, scoresRes, kwRes] = await Promise.all([
     ctx.db.from("seo_pages").select("id, locale, path, url, alternate_page_id").eq("in_sitemap", true).is("removed_at", null).limit(5000),
     ctx.db.from("page_content").select("page_id, text").limit(5000),
-    ctx.db.from("page_links").select("source_page_id, target_page_id").not("target_page_id", "is", null).limit(100000),
+    ctx.db.from("page_links").select("source_page_id, target_page_id, target_url").limit(100000),
     ctx.db.rpc("content_scores", { p_from: from, p_to: to }),
     ctx.db.from("seo_keywords").select("normalized, target_page_id, tracked, search_volume").not("target_page_id", "is", null),
   ]);
@@ -145,7 +145,10 @@ async function refreshSuggestions(ctx: TaskContext, loadTexts: (ctx: TaskContext
   const impressions = new Map(scores.map((s) => [s.page_id, Number(s.impressions)]));
   const pages = (pagesRes.data ?? []).filter((p: { id: string }) => text.has(p.id))
     .map((p: { id: string; locale: string }) => ({ id: p.id, locale: p.locale, text: text.get(p.id)!, impressions: impressions.get(p.id) ?? 0 }));
-  const existing = new Set((linksRes.data ?? []).map((l: { source_page_id: string; target_page_id: string }) => `${l.source_page_id}>${l.target_page_id}`));
+  // A link counts as existing by its matched page, or by address when the target joined the sitemap after the crawl.
+  const idByUrl = new Map((pagesRes.data ?? []).map((p: { id: string; url: string }) => [p.url, p.id]));
+  const existing = new Set((linksRes.data ?? []).map((l: { source_page_id: string; target_page_id: string | null; target_url: string }) =>
+    `${l.source_page_id}>${l.target_page_id ?? idByUrl.get(l.target_url) ?? ""}`));
   const targets: SuggestTarget[] = [
     ...(kwRes.data ?? []).map((k: { normalized: string; target_page_id: string; tracked: boolean; search_volume: number | null }) => ({
       page_id: k.target_page_id, phrase: k.normalized, reason: "target keyword of this page", weight: 3 + (k.tracked ? 1 : 0) + Math.log10(1 + (k.search_volume ?? 0)) })),

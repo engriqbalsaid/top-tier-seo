@@ -295,8 +295,15 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                         <SubmitButton variant="ghost">Withdraw to draft</SubmitButton></ActionForm>
                     )}
                     {(selected.status === "rejected" || selected.status === "failed") && canEdit && (
-                      <ActionForm action={setChangeRequestStatus}><input type="hidden" name="id" value={selected.id} /><input type="hidden" name="status" value="draft" />
-                        <SubmitButton variant="secondary">Back to draft</SubmitButton></ActionForm>
+                      <>
+                        <ActionForm action={setChangeRequestStatus}><input type="hidden" name="id" value={selected.id} /><input type="hidden" name="status" value="draft" />
+                          <SubmitButton variant="secondary">Back to draft</SubmitButton></ActionForm>
+                        <ActionForm action={setChangeRequestStatus}><input type="hidden" name="id" value={selected.id} /><input type="hidden" name="status" value="closed" />
+                          <SubmitButton variant="ghost">Close</SubmitButton></ActionForm>
+                        {selected.kind === "internal_link" && (
+                          <p className="basis-full text-xs text-ink-500">Closing gives these suggestions back to Internal linking; the next Refresh keeps only links the website can take.</p>
+                        )}
+                      </>
                     )}
                     {selected.status === "pr_opened" && <p className="text-sm text-ink-600">Waiting for someone to review and merge <a href={selected.pr_url ?? "#"} target="_blank" rel="noreferrer" className="font-medium text-red-700 hover:underline">pull request #{selected.pr_number}</a> on GitHub.</p>}
                   </div>

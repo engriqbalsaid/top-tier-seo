@@ -135,6 +135,9 @@ describe("internal-link suggestions", () => {
   it("ignores one-word phrases and shows context around the match", () => {
     expect(buildSuggestions(pages, [{ page_id: "t", phrase: "maintenance", reason: "", weight: 1 }], new Set())).toEqual([]);
     expect(contextAround(`${"x".repeat(200)} the phrase here ${"y".repeat(200)}`, "phrase", 10)).toBe("…xxxxx the phrase here yyyy…"); // 10 characters either side
+    // whole words only: "room painting" is not suggested inside "Showroom Painting"
+    expect(contextAround("Retail Shop and Showroom Painting Services", "room painting")).toBeNull();
+    expect(contextAround("Retail showroom painting, and room painting for homes.", "room painting")).toMatch(/and room painting for homes/);
   });
 });
 
