@@ -87199,7 +87199,7 @@ var ADS_API_VERSION = "v26";
 var UAE_GEO = "geoTargetConstants/2784";
 var LANGUAGE = { en: "languageConstants/1000", ar: "languageConstants/1019" };
 var HISTORICAL_BATCH = 1e3;
-var ADS_ENV = ["GOOGLE_ADS_DEVELOPER_TOKEN", "GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_SECRET", "GOOGLE_ADS_REFRESH_TOKEN", "GOOGLE_ADS_CUSTOMER_ID"];
+var ADS_ENV = ["GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_SECRET", "GOOGLE_ADS_REFRESH_TOKEN", "GOOGLE_ADS_CUSTOMER_ID"];
 var API_HOST = "https://googleads.googleapis.com";
 var ADWORDS_SCOPE = "https://www.googleapis.com/auth/adwords";
 var AdsConfigError = class extends Error {
@@ -87228,7 +87228,7 @@ function adsConfig(env) {
   const version4 = clean(env.GOOGLE_ADS_API_VERSION) || ADS_API_VERSION;
   if (!/^v\d+$/.test(version4)) throw new AdsConfigError("GOOGLE_ADS_API_VERSION must look like v26");
   const developerToken = clean(env.GOOGLE_ADS_DEVELOPER_TOKEN);
-  if (/\s/.test(developerToken)) throw new AdsConfigError("GOOGLE_ADS_DEVELOPER_TOKEN contains spaces: paste the token from API Center exactly");
+  if (/\s/.test(developerToken)) throw new AdsConfigError("GOOGLE_ADS_DEVELOPER_TOKEN contains spaces. Developer tokens are no longer needed: remove it from the server environment");
   const customerId = normalizeCustomerId(env.GOOGLE_ADS_CUSTOMER_ID, "GOOGLE_ADS_CUSTOMER_ID");
   const login = clean(env.GOOGLE_ADS_LOGIN_CUSTOMER_ID) ? normalizeCustomerId(env.GOOGLE_ADS_LOGIN_CUSTOMER_ID, "GOOGLE_ADS_LOGIN_CUSTOMER_ID") : null;
   return {
@@ -87251,14 +87251,14 @@ function adsConfigured(env) {
 }
 var HINTS = {
   USER_PERMISSION_DENIED: "The signed-in Google user cannot reach this account with this login-customer-id. Set GOOGLE_ADS_LOGIN_CUSTOMER_ID to the manager account the advertising account is linked under, and create the refresh token with a Google user who has access to that manager account.",
-  DEVELOPER_TOKEN_NOT_APPROVED: "The developer token's access level does not allow this call on a live account. Check the access level in Google Ads \u2192 Admin \u2192 API Center of the manager account that owns the token.",
-  DEVELOPER_TOKEN_PROHIBITED: "This developer token may not be used with this Google Cloud project. Use an OAuth client from the Cloud project the token is linked to.",
-  DEVELOPER_TOKEN_INVALID: "GOOGLE_ADS_DEVELOPER_TOKEN is not a valid token. Copy it again from API Center.",
+  DEVELOPER_TOKEN_NOT_APPROVED: "The Google Cloud project's Google Ads API access level does not allow this call. Explorer access cannot use Keyword Planner: complete Brand verification, then apply for Basic access on the Google Ads API Overview page of the Cloud project (console.cloud.google.com/google/ads-apis/overview).",
+  DEVELOPER_TOKEN_PROHIBITED: "This developer token may not be used with this Google Cloud project. Developer tokens are no longer needed: remove GOOGLE_ADS_DEVELOPER_TOKEN from the server environment.",
+  DEVELOPER_TOKEN_INVALID: "GOOGLE_ADS_DEVELOPER_TOKEN is not valid. Developer tokens are no longer needed: remove it from the server environment.",
   CUSTOMER_NOT_ENABLED: "The advertising account is not active (cancelled, or set-up such as billing not finished).",
   CUSTOMER_NOT_FOUND: "No account with GOOGLE_ADS_CUSTOMER_ID exists. Check the 10-digit ID shown top right in Google Ads.",
   NOT_ADS_USER: "The Google user behind the refresh token has no Google Ads access. Run npm run google-ads:auth with a user of the manager account.",
   OAUTH_TOKEN_INVALID: "The access token was rejected. Create a new refresh token with npm run google-ads:auth.",
-  RESOURCE_EXHAUSTED: "The developer token's daily operation limit or rate limit was reached. Try again later.",
+  RESOURCE_EXHAUSTED: "The Google Cloud project's daily operation limit or rate limit was reached. Try again later.",
   invalid_grant: "The refresh token is expired or revoked (consent screen left in Testing, password change or access removed). Run npm run google-ads:auth again.",
   invalid_client: "GOOGLE_ADS_CLIENT_ID or GOOGLE_ADS_CLIENT_SECRET is wrong, or the OAuth client was deleted.",
   unauthorized_client: "The refresh token was created with a different OAuth client. Run npm run google-ads:auth with this client ID and secret."
@@ -87284,8 +87284,8 @@ async function adsAccessToken(c, fetchImpl) {
 function adsHeaders(c, accessToken, o = {}) {
   return {
     authorization: `Bearer ${accessToken}`,
-    "developer-token": c.developerToken,
     "content-type": "application/json",
+    ...c.developerToken ? { "developer-token": c.developerToken } : {},
     ...o.login !== false && c.loginCustomerId ? { "login-customer-id": c.loginCustomerId } : {}
   };
 }

@@ -62,6 +62,18 @@ describe("Google Ads customer IDs and headers", () => {
     for (const c of api) expect(c.headers).toMatchObject({ "developer-token": "dev-token", "login-customer-id": "5795344791", authorization: "Bearer ya29.test" });
   });
 
+  it("works without a developer token (retired: access belongs to the Google Cloud project) and sends none", async () => {
+    const noToken: Record<string, string> = { ...LIVE };
+    delete noToken.GOOGLE_ADS_DEVELOPER_TOKEN;
+    expect(adsConfig(noToken).developerToken).toBe("");
+    const { f, calls } = fakeGoogle((url) => url.endsWith("/googleAds:search") ? json({ results: [{ customer: { id: "2318712095", currencyCode: "AED", manager: false, status: "ENABLED" } }] }) : undefined);
+    await accountInfo(await adsClient(noToken, f));
+    const api = calls.filter((c) => c.url.startsWith("https://googleads.googleapis.com/"));
+    expect(api).toHaveLength(1);
+    expect(api[0].headers).not.toHaveProperty("developer-token");
+    expect(api[0].headers).toMatchObject({ "login-customer-id": "5795344791", authorization: "Bearer ya29.test" });
+  });
+
   it("gets a fresh access token once on 401, and logs IDs, status and request-id but no secrets", async () => {
     let n = 0;
     const { f, calls } = fakeGoogle(() => (++n === 1 ? json({ error: { status: "UNAUTHENTICATED", message: "expired" } }, 401)
@@ -163,7 +175,7 @@ describe("Keyword Planner", () => {
     const err = await historicalMetrics(client, ["a b"], "en").catch((e) => e);
     expect(err).toBeInstanceOf(AdsApiError);
     expect(err.message).toContain("Google Ads API 403 DEVELOPER_TOKEN_NOT_APPROVED: The developer token is only approved for test accounts. (customer 123-456-7890, login-customer-id not set)");
-    expect(err.message).toContain("API Center");
+    expect(err.message).toContain("Basic access");
     expect(err.message).not.toContain("dev-token");
     expect(n).toBe(2);
   });
@@ -191,7 +203,8 @@ describe("google_ads_keywords job", () => {
   it("is skipped, naming what is missing, until it is set up", async () => {
     const r = await googleAdsKeywords(ctx({}, fetch, {}));
     expect(r.status).toBe("skipped");
-    expect(r.summary).toContain("GOOGLE_ADS_DEVELOPER_TOKEN");
+    expect(r.summary).toContain("GOOGLE_ADS_REFRESH_TOKEN");
+    expect(r.summary).not.toContain("DEVELOPER_TOKEN");   // retired by Google on 9 September 2026
   });
 
   it("stores Google's volumes and marks keywords without data as checked, inventing nothing", async () => {
