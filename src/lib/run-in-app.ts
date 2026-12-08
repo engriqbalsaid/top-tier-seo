@@ -22,12 +22,12 @@ export function cronAuthorized(authorization: string | null, secret: string | un
  * Starts a job after the current response has been sent. The job takes the per-module lock, so a second
  * start while it is running is recorded as "locked" and does nothing.
  */
-export function runTaskInBackground(taskKey: string, trigger: "api" | "manual") {
+export function runTaskInBackground(taskKey: string, trigger: "api" | "manual", params?: Record<string, unknown>) {
   after(async () => {
     try {
       const outcome = await runTask(createAdminClient(), {
         taskKey, dryRun: false, force: true, maxMinutes: Math.min(Number(process.env.RUNNER_MAX_MINUTES ?? 25) || 25, 28),
-        host: "web-app", log: jsonLog, trigger,
+        host: "web-app", log: jsonLog, trigger, params,
       });
       jsonLog("in_app_run_finished", { task: taskKey, status: outcome.status, summary: outcome.summary });
     } catch (e) {

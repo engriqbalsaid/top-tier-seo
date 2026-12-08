@@ -6,13 +6,18 @@ import { dismissCannibalization } from "@/app/actions/seo";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { FilterGroup, FilterRow } from "@/components/filters";
 import { NoDataYet } from "@/components/no-data";
+import { FixedPagesNote, RefreshControl } from "@/components/refresh-control";
 import { Badge, Card, CardBody, EmptyState, PageHeader } from "@/components/ui";
 import { requireUser, roleAtLeast } from "@/lib/auth";
 import { fmtInt, fmtLongDate, fmtPct, fmtPos } from "@/lib/format";
 import { MAX_REFOCUS } from "@/lib/seo/cannibalization";
+import { FIX_IN_PROGRESS } from "@/lib/seo/fixes";
 import { PERIODS, parseFilters, periodRange } from "@/lib/periods";
 
 export const metadata: Metadata = { title: "Cannibalization" };
+
+/** A query's fix that went live counts as settled once Search Console has this many days of data after it. */
+const GSC_SETTLE_DAYS = 28;
 
 interface Candidate {
   query_id: string; query: string; locale: string; impressions: number; clicks: number; page_count: number; top_share: number;
@@ -29,12 +34,36 @@ export default async function CannibalizationPage({ searchParams }: { searchPara
   const f = parseFilters(sp);
   const { data: range } = await supabase.rpc("google_data_range");
   const last = (range as { gsc_last: string | null } | null)?.gsc_last;
-  const header = <PageHeader title="Cannibalization" description="Search queries where two or more of your pages in the same language share Google's impressions, so they compete with each other instead of one page ranking strongly." />;
+  const header = <PageHeader title="Cannibalization" description="Search queries where two or more of your pages in the same language share Google's impressions, so they compete with each other instead of one page ranking strongly."
+    action={canEdit ? <RefreshControl module="cannibalization" /> : undefined} />;
   if (!last) return <>{header}<NoDataYet source="Search Console" task="gsc_sync" /></>;
 
   const { from, to } = periodRange(f.period === "7d" ? "28d" : f.period, last);
   const { data } = await supabase.rpc("cannibalization_candidates", { p_from: from, p_to: to, p_min_impressions: 50, p_min_share: 0.1 });
-  const rows = (data ?? []) as Candidate[];
+  // Queries whose fix is on its way, or went live too recently for Search Console to show the effect, are left out.
+  const { data: recentFixes } = await supabase.from("cannibalization_fixes").select("query_id, change_request_ids, created_at")
+    .order("created_at", { ascending: false }).limit(500);
+  const latestFix = new Map<string, string[]>();
+  for (const x of (recentFixes ?? []) as { query_id: string; change_request_ids: string[] }[]) if (!latestFix.has(x.query_id)) latestFix.set(x.query_id, x.change_request_ids);
+  const fixCrIds = [...latestFix.values()].flat();
+  const fixCrs = new Map<string, { status: string; verified_at: string | null }>();
+  for (let i = 0; i < fixCrIds.length; i += 200) {
+    const { data: c } = await supabase.from("change_requests").select("id, status, verified_at").in("id", fixCrIds.slice(i, i + 200));
+    for (const x of (c ?? []) as { id: string; status: string; verified_at: string | null }[]) fixCrs.set(x.id, x);
+  }
+  const settleFrom = Date.parse(`${last}T00:00:00Z`) - GSC_SETTLE_DAYS * 86_400_000;
+  const onItsWay = (qid: string) => {
+    const ids = latestFix.get(qid);
+    return !!ids?.length && ids.every((id) => {
+      const c = fixCrs.get(id);
+      return !!c && ((FIX_IN_PROGRESS as readonly string[]).includes(c.status) || (c.status === "verified" && !!c.verified_at && Date.parse(c.verified_at) > settleFrom));
+    });
+  };
+  const all = (data ?? []) as Candidate[];
+  const fixed = all.filter((r) => !r.dismissed && onItsWay(r.query_id))
+    .map((r) => ({ key: r.query_id, path: r.query,
+      label: latestFix.get(r.query_id)!.every((id) => fixCrs.get(id)?.status === "verified") ? "live, waiting for Search Console data" : "fix in progress" }));
+  const rows = all.filter((r) => r.dismissed || !onItsWay(r.query_id));
   const open = rows.filter((r) => !r.dismissed);
   const periods = PERIODS.filter((p) => p.key !== "7d");
   const pg = pageSlice(rows, parsePage(sp), 20);
@@ -58,6 +87,7 @@ export default async function CannibalizationPage({ searchParams }: { searchPara
       <FilterRow note={`${open.length} open · ${rows.length - open.length} dismissed · queries with 50+ impressions, pages with 10%+ share`}>
         <FilterGroup basePath="/cannibalization" param="period" options={periods} current={f.period === "7d" ? "28d" : f.period} params={{ period: f.period }} label="Period" />
       </FilterRow>
+      <FixedPagesNote items={fixed} what="query" />
       {!rows.length ? <Card><CardBody><EmptyState title="No cannibalization found">Each query in this period is dominated by one page.</EmptyState></CardBody></Card> : (
         <div className="space-y-4">
           {pg.rows.map((r) => (

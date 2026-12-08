@@ -4,6 +4,7 @@ import { addVisibilityPrompt, deleteVisibilityPrompt, setVisibilityPromptActive,
 import { runTaskNow } from "@/app/actions/settings";
 import { ActionForm, FieldError, SubmitButton } from "@/components/action-form";
 import { LineChart } from "@/components/charts/line-chart";
+import { RefreshControl } from "@/components/refresh-control";
 import { Badge, Card, CardBody, CardHeader, EmptyState, Input, Label, PageHeader, Stat } from "@/components/ui";
 import { citationStatus, NEEDS_WORK, STATUS_LABEL, type CitationStatus } from "@/lib/ai/visibility-targets";
 import { requireUser, roleAtLeast } from "@/lib/auth";
@@ -80,12 +81,17 @@ export default async function AiSearchPage() {
     <>
       <PageHeader title="AI search visibility"
         description="How an AI assistant with live web search (Claude, searching from Dubai) answers the questions your customers ask, and whether it recommends or cites you. Checked weekly. ChatGPT, Gemini and Perplexity are not queried; treat this as an indicator."
-        action={isAdmin ? (
-          <ActionForm action={runTaskNow} className="flex flex-col items-end gap-1">
-            <input type="hidden" name="task_key" value="ai_visibility" />
-            <SubmitButton variant="secondary" pendingText="Starting…">Check now</SubmitButton>
-            <p className="text-xs text-ink-500">{active} question(s), about $0.05–0.15 each</p>
-          </ActionForm>
+        action={canEdit ? (
+          <div className="flex flex-wrap items-start justify-end gap-3">
+            <RefreshControl module="ai" />
+            {isAdmin && (
+              <ActionForm action={runTaskNow} className="flex flex-col items-end gap-1">
+                <input type="hidden" name="task_key" value="ai_visibility" />
+                <SubmitButton variant="secondary" pendingText="Starting…">Check now</SubmitButton>
+                <p className="text-xs text-ink-500">{active} question(s), about $0.05–0.15 each</p>
+              </ActionForm>
+            )}
+          </div>
         ) : undefined} />
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">

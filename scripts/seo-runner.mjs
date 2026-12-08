@@ -87796,6 +87796,15 @@ function planRanges(o) {
   }
   return out;
 }
+var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function idsParam(params, key = "page_ids", max = 2e3) {
+  const v = params[key];
+  return Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === "string" && UUID.test(x)))].slice(0, max) : [];
+}
+function firstThenRest(first2, rest, max) {
+  const seen = /* @__PURE__ */ new Set();
+  return [...first2, ...rest].filter((r) => !seen.has(r.id) && !!seen.add(r.id)).slice(0, max);
+}
 function numParam(params, key, fallback, min, max) {
   const n = Number(params[key]);
   return Number.isFinite(n) ? Math.min(Math.max(Math.round(n), min), max) : fallback;
@@ -92393,8 +92402,15 @@ var indexInspection = async (ctx) => {
     errors2.push({ step: "inspection", message: "Search Console property is not set in Settings" });
   } else {
     const max = numParam(ctx.params, "max_inspections", 200, 0, 1900);
-    const { data: pages, error: error62 } = await ctx.db.from("seo_pages").select("id, url").eq("in_sitemap", true).is("removed_at", null).order("last_inspected_at", { ascending: true, nullsFirst: true }).limit(max);
+    const ids = idsParam(ctx.params).slice(0, max);
+    const base = () => ctx.db.from("seo_pages").select("id, url").eq("in_sitemap", true).is("removed_at", null);
+    const [firstRes, restRes] = await Promise.all([
+      ids.length ? base().in("id", ids) : Promise.resolve({ data: [], error: null }),
+      ids.length >= max ? Promise.resolve({ data: [], error: null }) : base().order("last_inspected_at", { ascending: true, nullsFirst: true }).limit(max)
+    ]);
+    const error62 = firstRes.error ?? restRes.error;
     if (error62) throw new Error(`Could not list pages: ${error62.message}`);
+    const pages = firstThenRest(firstRes.data ?? [], restRes.data ?? [], max);
     let requests = 0, inspected = 0, failures = 0, consecutive = 0;
     const client = {
       siteUrl: settings.gsc_site_url,
@@ -93163,9 +93179,9 @@ var aiVisibility = async (ctx) => {
     const { error: error62 } = await ctx.db.from("ai_readiness_checks").insert(ready);
     if (error62) errors2.push({ step: "readiness", message: error62.message });
   }
-  const max = numParam(ctx.params, "max_prompts", 30, 1, 200);
+  const max = ctx.params.questions === false ? 0 : numParam(ctx.params, "max_prompts", 30, 1, 200);
   const [{ data: prompts }, { data: comps }] = await Promise.all([
-    ctx.db.from("ai_visibility_prompts").select("id, prompt, locale").eq("active", true).order("created_at").limit(max),
+    max ? ctx.db.from("ai_visibility_prompts").select("id, prompt, locale").eq("active", true).order("created_at").limit(max) : Promise.resolve({ data: [] }),
     ctx.db.from("competitors").select("domain, name").eq("active", true)
   ]);
   const list = prompts ?? [];
@@ -93173,7 +93189,7 @@ var aiVisibility = async (ctx) => {
   const brand = { domain: site.hostname.replace(/^www\./, ""), names: BRAND_NAMES };
   const competitors = comps ?? [];
   let client;
-  try {
+  if (max > 0) try {
     client = claudeClient(ctx.env, ctx.fetch);
   } catch (e) {
     if (!(e instanceof AiConfigError)) throw e;
@@ -93235,7 +93251,7 @@ var aiVisibility = async (ctx) => {
       for (const st of await promptStatuses(ctx.db)) {
         if (st.status === "page_cited") counts.page_cited++;
         if (st.status === "lost" || st.status === "not_cited" || st.status === "other_page") counts.needs_work++;
-        if (st.status === "lost") {
+        if (st.status === "lost" && counts.checked > 0) {
           counts.lost++;
           await ctx.db.from("activity_logs").insert({
             actor_type: "system",
@@ -93255,7 +93271,7 @@ var aiVisibility = async (ctx) => {
   counts.cost_usd = Math.round(counts.cost_usd * 1e4) / 1e4;
   const blocked = Object.entries(ready.robots).filter(([, v]) => v === "blocked").map(([k]) => k);
   const summary = [
-    ctx.dryRun ? `Dry run: would ask ${list.length} question(s)` : `${counts.checked} of ${list.length} question(s) answered`,
+    ctx.dryRun ? `Dry run: would ask ${list.length} question(s)` : max === 0 ? "AI readiness re-checked (no questions asked)" : `${counts.checked} of ${list.length} question(s) answered`,
     counts.checked ? `mentioned in ${counts.mentioned}, site cited in ${counts.cited}` : null,
     counts.page_cited || counts.needs_work ? `right page cited for ${counts.page_cited}, ${counts.needs_work} page(s) need work${counts.lost ? ` (${counts.lost} lost their citation)` : ""}` : null,
     `llms.txt ${ready.llms_txt.status === 200 ? "present" : "missing"}`,
@@ -130002,8 +130018,15 @@ var technicalAudit = async (ctx) => {
   const site = new URL(settings.site_url);
   const max = numParam(ctx.params, "max_pages", 200, 1, 2e3);
   const concurrency = numParam(ctx.params, "concurrency", 3, 1, 6);
-  const { data: pages, error: error62 } = await ctx.db.from("seo_pages").select("id, url, locale, page_type").eq("in_sitemap", true).is("removed_at", null).order("last_audited_at", { ascending: true, nullsFirst: true }).limit(max);
+  const ids = idsParam(ctx.params).slice(0, max);
+  const base = () => ctx.db.from("seo_pages").select("id, url, locale, page_type").eq("in_sitemap", true).is("removed_at", null);
+  const [firstRes, restRes] = await Promise.all([
+    ids.length ? base().in("id", ids) : Promise.resolve({ data: [], error: null }),
+    ids.length >= max ? Promise.resolve({ data: [], error: null }) : base().order("last_audited_at", { ascending: true, nullsFirst: true }).limit(max)
+  ]);
+  const error62 = firstRes.error ?? restRes.error;
   if (error62) throw new Error(`Could not list pages: ${error62.message}`);
+  const pages = firstThenRest(firstRes.data ?? [], restRes.data ?? [], max);
   if (!pages?.length) return { status: "skipped", summary: "No pages yet: run index_inspection first to import the sitemap" };
   let audited = 0, failed = 0, opened = 0, resolved = 0;
   const errors2 = [];
@@ -130164,7 +130187,7 @@ async function runTask(db, o) {
       signal: controller.signal,
       cursor: {},
       log: o.log,
-      params: task.params ?? {},
+      params: { ...task.params ?? {}, ...o.params ?? {} },
       env: o.env ?? process.env,
       fetch: o.fetchImpl ?? fetch,
       now: o.now ?? (() => /* @__PURE__ */ new Date())

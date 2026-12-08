@@ -21,6 +21,8 @@ interface Options {
   now?: () => Date;
   /** How the run was started: the Hostinger cron runner, the cron web endpoint, or "Run now" in Settings. */
   trigger?: "cron" | "api" | "manual";
+  /** Parameters for this run only, over the task's stored params (e.g. a Refresh button's pages to re-check first). */
+  params?: Record<string, unknown>;
 }
 
 /** Runs one scheduled task: checks it is enabled, takes the per-module lock, enforces the time limit, records the result. */
@@ -56,7 +58,7 @@ export async function runTask(db: SupabaseClient, o: Options): Promise<RunOutcom
     result = handler
       ? await handler({
           db, runId: runId as string, dryRun: o.dryRun, signal: controller.signal, cursor: {}, log: o.log,
-          params: (task.params as Record<string, unknown>) ?? {}, env: o.env ?? process.env,
+          params: { ...((task.params as Record<string, unknown>) ?? {}), ...(o.params ?? {}) }, env: o.env ?? process.env,
           fetch: o.fetchImpl ?? fetch, now: o.now ?? (() => new Date()),
         })
       : { status: "skipped", summary: "Not implemented yet in this phase" };

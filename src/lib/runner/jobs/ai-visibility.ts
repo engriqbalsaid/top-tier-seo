@@ -50,9 +50,10 @@ export const aiVisibility: TaskHandler = async (ctx) => {
     if (error) errors.push({ step: "readiness", message: error.message });
   }
 
-  const max = numParam(ctx.params, "max_prompts", 30, 1, 200);
+  // questions: false (a Refresh button) re-checks AI readiness only, which costs nothing
+  const max = ctx.params.questions === false ? 0 : numParam(ctx.params, "max_prompts", 30, 1, 200);
   const [{ data: prompts }, { data: comps }] = await Promise.all([
-    ctx.db.from("ai_visibility_prompts").select("id, prompt, locale").eq("active", true).order("created_at").limit(max),
+    max ? ctx.db.from("ai_visibility_prompts").select("id, prompt, locale").eq("active", true).order("created_at").limit(max) : Promise.resolve({ data: [] }),
     ctx.db.from("competitors").select("domain, name").eq("active", true),
   ]);
   const list = (prompts ?? []) as { id: string; prompt: string; locale: string }[];
@@ -61,7 +62,7 @@ export const aiVisibility: TaskHandler = async (ctx) => {
   const competitors = (comps ?? []) as Competitor[];
 
   let client;
-  try {
+  if (max > 0) try {
     client = claudeClient(ctx.env, ctx.fetch);
   } catch (e) {
     if (!(e instanceof AiConfigError)) throw e;
@@ -114,7 +115,7 @@ export const aiVisibility: TaskHandler = async (ctx) => {
       for (const st of await promptStatuses(ctx.db)) {
         if (st.status === "page_cited") counts.page_cited++;
         if (st.status === "lost" || st.status === "not_cited" || st.status === "other_page") counts.needs_work++;
-        if (st.status === "lost") {
+        if (st.status === "lost" && counts.checked > 0) {   // only when new answers came in, so a readiness-only refresh logs nothing twice
           counts.lost++;
           await ctx.db.from("activity_logs").insert({ actor_type: "system", actor_label: "AI search visibility", module: "ai_search", action: "ai_visibility.citation_lost",
             entity_type: "ai_visibility_prompt", entity_id: st.prompt_id, details: { question: st.prompt, page: st.target_path, status: STATUS_LABEL[st.status] } });
@@ -128,7 +129,7 @@ export const aiVisibility: TaskHandler = async (ctx) => {
   counts.cost_usd = Math.round(counts.cost_usd * 10_000) / 10_000;
   const blocked = Object.entries(ready.robots).filter(([, v]) => v === "blocked").map(([k]) => k);
   const summary = [
-    ctx.dryRun ? `Dry run: would ask ${list.length} question(s)` : `${counts.checked} of ${list.length} question(s) answered`,
+    ctx.dryRun ? `Dry run: would ask ${list.length} question(s)` : max === 0 ? "AI readiness re-checked (no questions asked)" : `${counts.checked} of ${list.length} question(s) answered`,
     counts.checked ? `mentioned in ${counts.mentioned}, site cited in ${counts.cited}` : null,
     counts.page_cited || counts.needs_work ? `right page cited for ${counts.page_cited}, ${counts.needs_work} page(s) need work${counts.lost ? ` (${counts.lost} lost their citation)` : ""}` : null,
     `llms.txt ${ready.llms_txt.status === 200 ? "present" : "missing"}`,

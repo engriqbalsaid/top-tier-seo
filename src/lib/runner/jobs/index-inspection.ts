@@ -2,7 +2,7 @@ import { SCOPES, serviceAccountFromEnv, tokenProvider } from "@/lib/google/auth"
 import { inspectUrl } from "@/lib/google/gsc";
 import { parseSitemap, sitemapEntries, type SitemapUrl } from "@/lib/seo/sitemap";
 import type { TaskContext, TaskHandler } from "../tasks";
-import { loadSettings, numParam, recordUsage } from "./common";
+import { firstThenRest, idsParam, loadSettings, numParam, recordUsage } from "./common";
 
 const MAX_SITEMAP_BYTES = 20 * 1024 * 1024;
 const USER_AGENT = "TopTierSEO-Dashboard/1.0 (+https://seo.toptiertechservices.com)";
@@ -66,10 +66,16 @@ export const indexInspection: TaskHandler = async (ctx) => {
     errors.push({ step: "inspection", message: "Search Console property is not set in Settings" });
   } else {
     const max = numParam(ctx.params, "max_inspections", 200, 0, 1900);
-    const { data: pages, error } = await ctx.db.from("seo_pages").select("id, url")
-      .eq("in_sitemap", true).is("removed_at", null)
-      .order("last_inspected_at", { ascending: true, nullsFirst: true }).limit(max);
+    // pages a Refresh button asked for come first, then the pages inspected longest ago
+    const ids = idsParam(ctx.params).slice(0, max);
+    const base = () => ctx.db.from("seo_pages").select("id, url").eq("in_sitemap", true).is("removed_at", null);
+    const [firstRes, restRes] = await Promise.all([
+      ids.length ? base().in("id", ids) : Promise.resolve({ data: [], error: null }),
+      ids.length >= max ? Promise.resolve({ data: [], error: null }) : base().order("last_inspected_at", { ascending: true, nullsFirst: true }).limit(max),
+    ]);
+    const error = firstRes.error ?? restRes.error;
     if (error) throw new Error(`Could not list pages: ${error.message}`);
+    const pages = firstThenRest((firstRes.data ?? []) as { id: string; url: string }[], (restRes.data ?? []) as { id: string; url: string }[], max);
 
     let requests = 0, inspected = 0, failures = 0, consecutive = 0;
     const client = {

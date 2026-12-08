@@ -6,6 +6,8 @@ import { setSuggestionStatus } from "@/app/actions/seo";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { FilterGroup, FilterRow } from "@/components/filters";
 import { NoDataYet } from "@/components/no-data";
+import { FixedPagesNote, RefreshControl } from "@/components/refresh-control";
+import { pageFixes } from "@/lib/seo/fixes";
 import { Badge, Card, CardBody, CardHeader, EmptyState, PageHeader, Stat } from "@/components/ui";
 import { requireUser, roleAtLeast } from "@/lib/auth";
 import { fmtInt } from "@/lib/format";
@@ -34,15 +36,21 @@ export default async function InternalLinksPage({ searchParams }: { searchParams
   const page = parsePage(sp);
   const { from, to } = pageRange(page);
   // the overview and this page of suggestions load together
-  const [{ data }, { data: sugg, count: total }] = await Promise.all([
+  const [{ data }, { data: sugg, count: total }, fixes] = await Promise.all([
     supabase.rpc("internal_link_overview"),
     supabase.from("internal_link_suggestions")
       .select("id, anchor_text, context, reason, score, status, source:seo_pages!internal_link_suggestions_source_page_id_fkey(path, url), target:seo_pages!internal_link_suggestions_target_page_id_fkey(path, url)", { count: "exact" })
       .eq("status", view).order("score", { ascending: false }).range(from, to),
+    pageFixes(supabase, ["internal_link"]),
   ]);
   const o = data as Overview | null;
-  const header = <PageHeader title="Internal linking" description="How your pages link to each other: pages with few or no links pointing to them, and links worth adding where the text already mentions another page's topic." />;
+  const header = <PageHeader title="Internal linking" description="How your pages link to each other: pages with few or no links pointing to them, and links worth adding where the text already mentions another page's topic."
+    action={canEdit ? <RefreshControl module="links" /> : undefined} />;
   if (!o?.pages) return <>{header}<NoDataYet source="audit" task="technical_audit" /></>;
+  // pages that links are already being added to stay out of "need links" until Refresh re-checks the linking pages
+  const fixed = o.weak.filter((w) => fixes.linkTargets.has(w.page_id))
+    .map((w) => ({ key: w.page_id, path: w.path, label: `links ${fixes.linkTargets.get(w.page_id)!.label}` }));
+  o.weak = o.weak.filter((w) => !fixes.linkTargets.has(w.page_id));
   const orphans = o.weak.filter((w) => w.inbound === 0);
 
   return (
@@ -108,6 +116,8 @@ export default async function InternalLinksPage({ searchParams }: { searchParams
             </div>
           )}
         </div>
+        <div>
+        <FixedPagesNote items={fixed} />
         <Card>
           <CardHeader title="Pages that need links" description="Fewest internal links first; impressions show which matter most" />
           <CardBody>
@@ -123,6 +133,7 @@ export default async function InternalLinksPage({ searchParams }: { searchParams
             )}
           </CardBody>
         </Card>
+        </div>
       </div>
     </>
   );
