@@ -67,6 +67,20 @@ export function planRanges(o: {
   return out;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Page IDs a run should handle first (from a Refresh button); anything that is not a UUID is ignored. */
+export function idsParam(params: Record<string, unknown>, key = "page_ids", max = 2000): string[] {
+  const v = params[key];
+  return Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === "string" && UUID.test(x)))].slice(0, max) : [];
+}
+
+/** `first` (in order), then `rest` without duplicates, at most `max` rows. */
+export function firstThenRest<T extends { id: string }>(first: T[], rest: T[], max: number): T[] {
+  const seen = new Set<string>();
+  return [...first, ...rest].filter((r) => !seen.has(r.id) && !!seen.add(r.id)).slice(0, max);
+}
+
 export function numParam(params: Record<string, unknown>, key: string, fallback: number, min: number, max: number): number {
   const n = Number(params[key]);
   return Number.isFinite(n) ? Math.min(Math.max(Math.round(n), min), max) : fallback;

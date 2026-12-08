@@ -2,10 +2,12 @@ import type { Metadata } from "next";
 import { Pager, pageRange, parsePage } from "@/components/pager";
 import { CircleAlert, Info, TriangleAlert } from "lucide-react";
 import { NoDataYet } from "@/components/no-data";
+import { RefreshControl } from "@/components/refresh-control";
 import { Badge, Card, CardBody, CardHeader, EmptyState, PageHeader, Stat } from "@/components/ui";
 import { ISSUE_INFO } from "@/lib/audit/analyze";
-import { requireUser } from "@/lib/auth";
+import { requireUser, roleAtLeast } from "@/lib/auth";
 import { fmtInt } from "@/lib/format";
+import { pageFixes } from "@/lib/seo/fixes";
 import { formatDubai } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Technical audit" };
@@ -39,23 +41,25 @@ const cwv = (v: number | null, good: number, poor: number, fmt: (n: number) => s
 };
 
 export default async function TechnicalPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const { supabase } = await requireUser();
+  const { supabase, profile } = await requireUser();
   const sp = await searchParams;
   const { data } = await supabase.rpc("technical_overview");
   const o = data as Overview | null;
-  const header = <PageHeader title="Technical audit" description="Every page in the sitemap is crawled weekly: status, redirects, indexing, canonical, hreflang, titles, headings, structured data, images and speed." />;
+  const header = <PageHeader title="Technical audit" description="Every page in the sitemap is crawled weekly: status, redirects, indexing, canonical, hreflang, titles, headings, structured data, images and speed."
+    action={roleAtLeast(profile?.role, "editor") ? <RefreshControl module="technical" /> : undefined} />;
   if (!o?.audited) return <>{header}<NoDataYet source="audit" task="technical_audit" /></>;
 
   const code = typeof sp.issue === "string" && ISSUE_INFO[sp.issue] ? sp.issue : null;
   const page = parsePage(sp);
   const { from: rowFrom, to: rowTo } = pageRange(page);
-  const [{ data: site }, { data: issuePages, count: issueTotal }, { data: speed }] = await Promise.all([
+  const [{ data: site }, { data: issuePages, count: issueTotal }, { data: speed }, fixes] = await Promise.all([
     supabase.rpc("site_issues"),
-    code ? supabase.from("audit_issues").select("id, details, first_seen_at, seo_pages(path, url, locale)", { count: "exact" }).eq("issue_code", code).is("resolved_at", null)
+    code ? supabase.from("audit_issues").select("id, page_id, details, first_seen_at, seo_pages(path, url, locale)", { count: "exact" }).eq("issue_code", code).is("resolved_at", null)
       .order("first_seen_at", { ascending: false }).range(rowFrom, rowTo)
       : Promise.resolve({ data: null, count: null }),
     supabase.from("seo_pages").select("id, path, url, locale, performance_score, lcp_ms, cls, inp_ms, cwv_source, psi_tested_at")
       .not("psi_tested_at", "is", null).order("performance_score", { ascending: true }).limit(50),
+    code ? pageFixes(supabase, ["meta", "internal_link"]) : null,
   ]);
   const s = site as SiteIssues | null;
 
@@ -102,6 +106,7 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
                 return (
                   <li key={i.id} className="px-4 py-2.5">
                     <a href={pg?.url} target="_blank" rel="noreferrer" className="text-ink-900 hover:text-red-700"><Badge className="me-1.5">{pg?.locale.toUpperCase()}</Badge><bdi>{pg?.path}</bdi></a>
+                    {fixes?.hidden.has(i.page_id) && <Badge tone="brand" className="ms-2">fix {fixes.hidden.get(i.page_id)!.label}</Badge>}
                     {details && <p className="mt-0.5 break-all text-xs text-ink-500">{details}</p>}
                   </li>
                 );

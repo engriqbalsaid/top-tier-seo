@@ -4,7 +4,7 @@ import { buildSuggestions, type SuggestTarget } from "@/lib/audit/suggest";
 import { addDays, isoDate } from "@/lib/seo/dates";
 import type { Locale } from "@/lib/seo/urls";
 import type { TaskContext, TaskHandler } from "../tasks";
-import { loadSettings, numParam } from "./common";
+import { firstThenRest, idsParam, loadSettings, numParam } from "./common";
 
 interface PageRow { id: string; url: string; locale: Locale; page_type: string }
 
@@ -18,9 +18,16 @@ export const technicalAudit: TaskHandler = async (ctx) => {
   const site = new URL(settings.site_url);
   const max = numParam(ctx.params, "max_pages", 200, 1, 2000);
   const concurrency = numParam(ctx.params, "concurrency", 3, 1, 6);
-  const { data: pages, error } = await ctx.db.from("seo_pages").select("id, url, locale, page_type")
-    .eq("in_sitemap", true).is("removed_at", null).order("last_audited_at", { ascending: true, nullsFirst: true }).limit(max);
+  // pages a Refresh button asked for come first, then the pages audited longest ago
+  const ids = idsParam(ctx.params).slice(0, max);
+  const base = () => ctx.db.from("seo_pages").select("id, url, locale, page_type").eq("in_sitemap", true).is("removed_at", null);
+  const [firstRes, restRes] = await Promise.all([
+    ids.length ? base().in("id", ids) : Promise.resolve({ data: [], error: null }),
+    ids.length >= max ? Promise.resolve({ data: [], error: null }) : base().order("last_audited_at", { ascending: true, nullsFirst: true }).limit(max),
+  ]);
+  const error = firstRes.error ?? restRes.error;
   if (error) throw new Error(`Could not list pages: ${error.message}`);
+  const pages = firstThenRest((firstRes.data ?? []) as PageRow[], (restRes.data ?? []) as PageRow[], max);
   if (!pages?.length) return { status: "skipped", summary: "No pages yet: run index_inspection first to import the sitemap" };
 
   let audited = 0, failed = 0, opened = 0, resolved = 0;

@@ -4,6 +4,7 @@ import { CircleAlert, CircleCheck, CircleDashed } from "lucide-react";
 import { FilterGroup, FilterRow } from "@/components/filters";
 import { Pager, pageRange, parsePage } from "@/components/pager";
 import { NoDataYet } from "@/components/no-data";
+import { RefreshControl } from "@/components/refresh-control";
 import { Badge, Card, CardBody, CardHeader, EmptyState, PageHeader, Stat } from "@/components/ui";
 import { runTaskNow } from "@/app/actions/settings";
 import { ActionForm, SubmitButton } from "@/components/action-form";
@@ -50,7 +51,8 @@ export default async function IndexingPage({ searchParams }: { searchParams: Pro
   const { data } = await supabase.rpc("indexing_overview");
   const o = data as Overview | null;
 
-  const header = <PageHeader title="Sitemap & indexing" description="Every page in the sitemap, its English/Arabic counterpart and its Google index status (URL Inspection API)." />;
+  const header = <PageHeader title="Sitemap & indexing" description="Every page in the sitemap, its English/Arabic counterpart and its Google index status (URL Inspection API)."
+    action={roleAtLeast(profile?.role, "editor") ? <RefreshControl module="indexing" /> : undefined} />;
   if (!o || (!o.in_sitemap && !o.last_snapshot)) return <>{header}<NoDataYet source="sitemap" task="index_inspection" /></>;
 
   let query = supabase.from("seo_pages")

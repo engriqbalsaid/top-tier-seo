@@ -3,12 +3,14 @@ import { Pager, pageSlice, parsePage } from "@/components/pager";
 import Link from "next/link";
 import { FilterGroup, FilterRow } from "@/components/filters";
 import { NoDataYet } from "@/components/no-data";
+import { FixedPagesNote, RefreshControl } from "@/components/refresh-control";
 import { parseSort, SortHeader } from "@/components/sort-header";
 import { Badge, Card, CardBody, EmptyState, PageHeader, Stat } from "@/components/ui";
-import { requireUser } from "@/lib/auth";
+import { requireUser, roleAtLeast } from "@/lib/auth";
 import { CONTENT_CHECKS } from "@/lib/content-checks";
 import { ctr, fmtInt, fmtPct, fmtPos } from "@/lib/format";
 import { LOCALES, parseFilters, periodRange } from "@/lib/periods";
+import { pageFixes } from "@/lib/seo/fixes";
 
 export const metadata: Metadata = { title: "Content optimisation" };
 
@@ -22,19 +24,24 @@ type Column = (typeof COLUMNS)[number];
 const tone = (s: number) => (s >= 80 ? "success" : s >= 60 ? "warning" : "error") as "success" | "warning" | "error";
 
 export default async function ContentPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const { supabase } = await requireUser();
+  const { supabase, profile } = await requireUser();
   const sp = await searchParams;
   const f = parseFilters(sp);
   const { sort, dir } = parseSort<Column>(sp, COLUMNS, "opportunity", "desc");
   const { data: range } = await supabase.rpc("google_data_range");
   const last = (range as { gsc_last: string | null } | null)?.gsc_last;
-  const header = <PageHeader title="Content optimisation" description="Each page is checked against the searches it actually gets in Google: is the main query in the title and H1, are near-page-1 queries covered, is the content deep enough, does it get clicked." />;
+  const header = <PageHeader title="Content optimisation" description="Each page is checked against the searches it actually gets in Google: is the main query in the title and H1, are near-page-1 queries covered, is the content deep enough, does it get clicked."
+    action={roleAtLeast(profile?.role, "editor") ? <RefreshControl module="content" /> : undefined} />;
   if (!last) return <>{header}<NoDataYet source="Search Console" task="gsc_sync" /></>;
 
   const { from, to } = periodRange("3m", last);
-  const { data } = await supabase.rpc("content_scores", { p_from: from, p_to: to });
+  const [{ data }, fixes] = await Promise.all([supabase.rpc("content_scores", { p_from: from, p_to: to }), pageFixes(supabase, ["meta"])]);
   let rows = (data ?? []) as Row[];
   if (!rows.length) return <>{header}<NoDataYet source="audit" task="technical_audit" /></>;
+  // pages whose title/description change is on its way (or live but not re-checked) are left out until Refresh re-checks them
+  const fixed = rows.filter((r) => fixes.hidden.has(r.page_id) && (f.locale === "all" || r.locale === f.locale))
+    .map((r) => ({ key: r.page_id, path: r.path, label: fixes.hidden.get(r.page_id)!.label }));
+  rows = rows.filter((r) => !fixes.hidden.has(r.page_id));
   if (f.locale !== "all") rows = rows.filter((r) => r.locale === f.locale);
   // opportunity: impressions weighted by how much the score can still improve. Pages without a value sort last.
   const value: Record<Column, (r: Row) => number | string | null> = {
@@ -61,6 +68,7 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
       <FilterRow note={<>Search Console data {from} – {to}{sort !== "opportunity" && <> · <Link href={`/content?lang=${f.locale}`} className="text-red-700 hover:underline">sort by biggest opportunity</Link></>}</>}>
         <FilterGroup basePath="/content" param="lang" options={LOCALES} current={f.locale} params={params} label="Language" />
       </FilterRow>
+      <FixedPagesNote items={fixed} />
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Stat label="Average score" value={`${avg} / 100`} hint={`${rows.length} pages`} />
         <Stat label="Pages under 60" value={fmtInt(rows.filter((r) => r.score < 60).length)} />

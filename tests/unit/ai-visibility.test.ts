@@ -149,4 +149,15 @@ describe("ai_visibility job", () => {
     expect(r2.status).toBe("partial");
     expect(u.ops.map((o) => o.table)).toEqual(["ai_readiness_checks"]);
   });
+
+  it("re-checks only AI readiness for the Refresh button: no questions, no cost, no API key needed", async () => {
+    const t = fakeDb();
+    const f = (async (input: RequestInfo | URL) => site(String(input)) ?? new Response("unexpected", { status: 500 })) as typeof fetch;
+    const r = await aiVisibility(ctx(t.db, f, {}, { params: { questions: false } }));
+    expect(r.status).toBe("succeeded");
+    expect(r.errors ?? []).toEqual([]);
+    expect(t.ops.map((o) => o.table)).toEqual(["ai_readiness_checks"]);
+    expect(t.rpcs).not.toContain("record_api_usage");
+    expect(r.summary).toMatch(/no questions asked/);
+  });
 });
