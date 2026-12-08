@@ -17,3 +17,12 @@ export function change(cur: number | null | undefined, prev: number | null | und
 }
 
 export const ctr = (clicks: number, impressions: number) => (impressions > 0 ? clicks / impressions : null);
+
+/**
+ * Note for Search Console figures that include Google's preliminary days, e.g. "figures from 7 Dec 2026 are
+ * preliminary"; null when everything in [.., to] is final.
+ */
+export function preliminaryNote(incompleteFrom: string | null | undefined, to: string): string | null {
+  if (!incompleteFrom || incompleteFrom > to) return null;
+  return `figures from ${fmtLongDate(incompleteFrom)} are preliminary and can still change`;
+}

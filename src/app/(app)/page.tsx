@@ -5,7 +5,7 @@ import { Delta } from "@/components/delta";
 import { Badge, Card, CardBody, CardHeader, EmptyState, PageHeader, RunStatus, Stat } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { integrationStatus } from "@/lib/env";
-import { change, ctr, fmtInt, fmtLongDate, fmtPct, fmtPos } from "@/lib/format";
+import { change, ctr, fmtInt, fmtLongDate, preliminaryNote, fmtPct, fmtPos } from "@/lib/format";
 import { periodRange } from "@/lib/periods";
 import { formatDubai } from "@/lib/utils";
 
@@ -14,7 +14,7 @@ interface Overview {
   competitors: number; tasks_enabled: number; runs_failed_7d: number;
   last_runs: { module: string; status: string; started_at: string; summary: string | null }[];
 }
-interface Range { gsc_last: string | null; ga4_last: string | null }
+interface Range { gsc_last: string | null; gsc_incomplete_from?: string | null; ga4_last: string | null }
 interface Gsc { clicks: number; impressions: number; position: number | null; prev: { clicks: number | null; impressions: number | null; position: number | null } }
 interface Ga4 { sessions: number; key_events: number; prev: { sessions: number | null; key_events: number | null } }
 interface Indexing { in_sitemap: number; inspected: number; indexed: number; not_indexed: number; missing_pair: number }
@@ -39,6 +39,7 @@ export default async function DashboardPage() {
 
   const gscRange = r.gsc_last ? periodRange("28d", r.gsc_last) : null;
   const ga4Range = r.ga4_last ? periodRange("28d", r.ga4_last) : null;
+  const gscPrelim = gscRange ? preliminaryNote(r.gsc_incomplete_from, gscRange.to) : null;
   const [gsc, gscSeries, ga4] = await Promise.all([
     gscRange ? supabase.rpc("gsc_summary", { p_from: gscRange.from, p_to: gscRange.to, p_locale: null }).then((x) => x.data as Gsc) : null,
     gscRange ? supabase.rpc("gsc_timeseries", { p_from: gscRange.from, p_to: gscRange.to, p_locale: null }).then((x) => (x.data ?? []) as { date: string; clicks: number }[]) : [],
@@ -54,7 +55,7 @@ export default async function DashboardPage() {
     <>
       <PageHeader
         title="Executive dashboard"
-        description={gscRange ? `Last 28 days of published Google data (${fmtLongDate(gscRange.from)} – ${fmtLongDate(gscRange.to)}), compared with the 28 days before.` : "Search and analytics figures appear here after the first Google import."}
+        description={gscRange ? `Last 28 days of Google data (${fmtLongDate(gscRange.from)} – ${fmtLongDate(gscRange.to)}), compared with the 28 days before${gscPrelim ? `; Search Console ${gscPrelim}` : ""}.` : "Search and analytics figures appear here after the first Google import."}
       />
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">

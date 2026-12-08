@@ -18,6 +18,10 @@ export interface GscClientOptions {
   fetchImpl?: FetchLike;
   signal?: AbortSignal;
   onRequest?: () => void;
+  /** "all" includes Google's preliminary figures for the most recent days (as the Search Console screen does). */
+  dataState?: "final" | "all";
+  /** With dataState "all" and a date dimension: the first day Google is still processing, when the range has one. */
+  onIncompleteFrom?: (date: string) => void;
 }
 
 const API = "https://searchconsole.googleapis.com";
@@ -27,11 +31,13 @@ const PAGE_SIZE = 25_000; // API maximum
 export async function searchAnalytics(o: GscClientOptions, startDate: string, endDate: string, dimensions: GscDimension[], maxRows = 500_000): Promise<GscRow[]> {
   const out: GscRow[] = [];
   for (let startRow = 0; startRow < maxRows; startRow += PAGE_SIZE) {
-    const res = await googleJson<{ rows?: GscRow[] }>({
+    const res = await googleJson<{ rows?: GscRow[]; metadata?: { firstIncompleteDate?: string; first_incomplete_date?: string } }>({
       url: `${API}/webmasters/v3/sites/${encodeURIComponent(o.siteUrl)}/searchAnalytics/query`,
       token: o.token, fetchImpl: o.fetchImpl, signal: o.signal, onRequest: o.onRequest,
-      body: { startDate, endDate, dimensions, type: "web", rowLimit: PAGE_SIZE, startRow, dataState: "final" },
+      body: { startDate, endDate, dimensions, type: "web", rowLimit: PAGE_SIZE, startRow, dataState: o.dataState ?? "final" },
     });
+    const incomplete = res.metadata?.firstIncompleteDate ?? res.metadata?.first_incomplete_date;
+    if (incomplete && /^\d{4}-\d{2}-\d{2}$/.test(incomplete)) o.onIncompleteFrom?.(incomplete);
     const rows = res.rows ?? [];
     out.push(...rows);
     if (rows.length < PAGE_SIZE) break;

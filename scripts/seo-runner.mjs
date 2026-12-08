@@ -87579,8 +87579,10 @@ async function searchAnalytics(o, startDate, endDate, dimensions, maxRows = 5e5)
       fetchImpl: o.fetchImpl,
       signal: o.signal,
       onRequest: o.onRequest,
-      body: { startDate, endDate, dimensions, type: "web", rowLimit: PAGE_SIZE2, startRow, dataState: "final" }
+      body: { startDate, endDate, dimensions, type: "web", rowLimit: PAGE_SIZE2, startRow, dataState: o.dataState ?? "final" }
     });
+    const incomplete = res.metadata?.firstIncompleteDate ?? res.metadata?.first_incomplete_date;
+    if (incomplete && /^\d{4}-\d{2}-\d{2}$/.test(incomplete)) o.onIncompleteFrom?.(incomplete);
     const rows = res.rows ?? [];
     out.push(...rows);
     if (rows.length < PAGE_SIZE2) break;
@@ -87643,6 +87645,8 @@ var gscSync = async (ctx) => {
   if (!settings.gsc_site_url) return { status: "skipped", summary: "Search Console property is not set in Settings" };
   const sa = serviceAccountFromEnv(ctx.env);
   let requests = 0;
+  const fresh = ctx.params.fresh !== false;
+  let incompleteFrom = null;
   const client = {
     siteUrl: settings.gsc_site_url,
     token: tokenProvider(sa, SCOPES.searchConsole, ctx.fetch),
@@ -87650,9 +87654,13 @@ var gscSync = async (ctx) => {
     signal: ctx.signal,
     onRequest: () => {
       requests++;
+    },
+    dataState: fresh ? "all" : "final",
+    onIncompleteFrom: (d) => {
+      if (!incompleteFrom || d < incompleteFrom) incompleteFrom = d;
     }
   };
-  const end2 = addDays(isoDate(ctx.now()), -numParam(ctx.params, "lag_days", 2, 1, 5));
+  const end2 = addDays(isoDate(ctx.now()), -numParam(ctx.params, "lag_days", fresh ? 1 : 2, 1, 5));
   const earliest = addDays(addMonths(end2, -16), 1);
   const range = await loadDataRange(ctx.db);
   const ranges = planRanges({
@@ -87669,6 +87677,7 @@ var gscSync = async (ctx) => {
   const maxRanges = numParam(ctx.params, "max_ranges_per_run", 20, 1, 100);
   const counts = { site: 0, page: 0, query: 0, query_page: 0 };
   let done = 0;
+  let refreshed = false;
   let stopped = false;
   try {
     for (const r of ranges.slice(0, maxRanges)) {
@@ -87682,6 +87691,7 @@ var gscSync = async (ctx) => {
         else counts[kind] += rows.length;
       }
       done++;
+      if (r.kind === "refresh") refreshed = true;
       ctx.log("gsc_range_done", { start: r.start, end: r.end, kind: r.kind });
     }
   } catch (e) {
@@ -87690,11 +87700,15 @@ var gscSync = async (ctx) => {
   } finally {
     await recordUsage(ctx.db, "google_gsc", "search_analytics", requests);
   }
+  if (refreshed && !ctx.dryRun) {
+    const { error: error62 } = await ctx.db.rpc("set_gsc_incomplete_from", { p_date: incompleteFrom });
+    if (error62) throw new Error(error62.message);
+  }
   const remaining = Math.max(ranges.length - done, 0);
   return {
     status: stopped ? "partial" : "succeeded",
-    counts: { ...counts, ranges_done: done, ranges_remaining: remaining, requests, through: end2 },
-    summary: `Imported ${done} date range(s) through ${end2}` + (remaining ? `; ${remaining} older range(s) continue next run` : "; history complete")
+    counts: { ...counts, ranges_done: done, ranges_remaining: remaining, requests, through: end2, preliminary_from: incompleteFrom },
+    summary: `Imported ${done} date range(s) through ${end2}${incompleteFrom ? ` (preliminary from ${incompleteFrom})` : ""}` + (remaining ? `; ${remaining} older range(s) continue next run` : "; history complete")
   };
 };
 

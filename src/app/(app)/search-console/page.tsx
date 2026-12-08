@@ -6,7 +6,7 @@ import { NoDataYet } from "@/components/no-data";
 import { ReportTable } from "@/components/report-table";
 import { Badge, Card, CardBody, CardHeader, PageHeader, Stat } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
-import { change, ctr, fmtInt, fmtLongDate, fmtPct, fmtPos } from "@/lib/format";
+import { change, ctr, fmtInt, fmtLongDate, preliminaryNote, fmtPct, fmtPos } from "@/lib/format";
 import { LOCALES, PERIODS, localeParam, parseFilters, periodRange } from "@/lib/periods";
 
 export const metadata: Metadata = { title: "Search Console" };
@@ -21,7 +21,7 @@ export default async function SearchConsolePage({ searchParams }: { searchParams
   const { supabase } = await requireUser();
   const f = parseFilters(await searchParams);
   const { data: range } = await supabase.rpc("google_data_range");
-  const last = (range as { gsc_last: string | null } | null)?.gsc_last;
+  const { gsc_last: last, gsc_incomplete_from: incompleteFrom } = (range ?? {}) as { gsc_last?: string | null; gsc_incomplete_from?: string | null };
 
   const header = <PageHeader title="Search Console" description="Clicks, impressions, CTR and average position from Google Search Console, for English and Arabic pages." />;
   if (!last) return <>{header}<NoDataYet source="Search Console" task="gsc_sync" /></>;
@@ -45,7 +45,7 @@ export default async function SearchConsolePage({ searchParams }: { searchParams
   return (
     <>
       {header}
-      <FilterRow note={`${fmtLongDate(from)} – ${fmtLongDate(to)} · latest data Google has published`}>
+      <FilterRow note={`${fmtLongDate(from)} – ${fmtLongDate(to)} · ${preliminaryNote(incompleteFrom, to) ?? "final figures"}`}>
         <FilterGroup basePath="/search-console" param="period" options={PERIODS} current={f.period} params={params} label="Period" />
         <FilterGroup basePath="/search-console" param="lang" options={LOCALES} current={f.locale} params={params} label="Language" />
       </FilterRow>
