@@ -146,9 +146,14 @@ interface Call { fn: string; args: Record<string, unknown> }
 function fakeDb(tables: Record<string, unknown>, rpc: Record<string, unknown> = {}) {
   const calls: Call[] = [];
   const chain = (t: string) => {
-    const result = { data: tables[t] ?? null, error: null };
+    const result: { data: unknown; error: null } = { data: tables[t] ?? null, error: null };
     const c: Record<string, unknown> = {};
-    for (const m of ["select", "eq", "is", "or", "order", "limit"]) c[m] = () => c;
+    for (const m of ["select", "is", "or", "order", "limit", "gte"]) c[m] = () => c;
+    // eq filters array rows that have the column (rows without it pass), so one table can answer different queries
+    c.eq = (k: string, v: unknown) => {
+      if (Array.isArray(result.data)) result.data = (result.data as Record<string, unknown>[]).filter((r) => !(k in r) || r[k] === v);
+      return c;
+    };
     c.update = (p: Record<string, unknown>) => { c.in = (_k: string, ids: string[]) => { calls.push({ fn: `update:${t}`, args: { ...p, ids } }); return c; }; return c; };
     c.maybeSingle = async () => result;
     c.then = (res: (v: unknown) => unknown) => Promise.resolve(result).then(res);
@@ -193,13 +198,24 @@ describe("moz_weekly job", () => {
     expect(calls.find((c) => c.fn === "record_api_usage")?.args).toMatchObject({ p_provider: "moz", p_units: 5 });
   });
 
-  it("leaves keyword volumes to Google Ads once it is set up", async () => {
+  const adsEnv = { GOOGLE_ADS_DEVELOPER_TOKEN: "d", GOOGLE_ADS_CLIENT_ID: "c", GOOGLE_ADS_CLIENT_SECRET: "s", GOOGLE_ADS_REFRESH_TOKEN: "r", GOOGLE_ADS_CUSTOMER_ID: "123-456-7890" };
+
+  it("keeps fetching keyword volumes while Google Ads is set up but has not delivered any (e.g. Explorer access)", async () => {
     const { db, calls } = fakeDb(
-      { seo_settings: settings, competitors: [], seo_keywords: [{ id: "k1", keyword: "ac repair dubai", locale: "en" }] },
+      { seo_settings: settings, competitors: [], seo_keywords: [{ id: "k1", keyword: "ac repair dubai", locale: "en", metrics_source: "moz:en-US" }] },
       { moz_quota_status: { used: 0, limit: 10000 }, ingest_referring_domains: { new: 0, lost: 0 } },
     );
-    const ads = { GOOGLE_ADS_DEVELOPER_TOKEN: "d", GOOGLE_ADS_CLIENT_ID: "c", GOOGLE_ADS_CLIENT_SECRET: "s", GOOGLE_ADS_REFRESH_TOKEN: "r", GOOGLE_ADS_CUSTOMER_ID: "123-456-7890" };
-    const r = await mozWeekly(ctx(db, moz().fetchImpl, { env: { MOZ_API_TOKEN: "moz", ...ads } }));
+    const r = await mozWeekly(ctx(db, moz().fetchImpl, { env: { MOZ_API_TOKEN: "moz", ...adsEnv } }));
+    expect(calls.find((c) => c.fn === "ingest_keyword_metrics")?.args.p_rows).toEqual([expect.objectContaining({ keyword_id: "k1", search_volume: 500 })]);
+    expect(r.counts?.keyword_metrics).toBeUndefined();
+  });
+
+  it("leaves keyword volumes to Google Ads once it has delivered them", async () => {
+    const { db, calls } = fakeDb(
+      { seo_settings: settings, competitors: [], seo_keywords: [{ id: "k1", keyword: "ac repair dubai", locale: "en", metrics_source: "google_ads:AE" }] },
+      { moz_quota_status: { used: 0, limit: 10000 }, ingest_referring_domains: { new: 0, lost: 0 } },
+    );
+    const r = await mozWeekly(ctx(db, moz().fetchImpl, { env: { MOZ_API_TOKEN: "moz", ...adsEnv } }));
     expect(calls.some((c) => c.fn === "ingest_keyword_metrics")).toBe(false);
     expect(String(r.counts?.keyword_metrics)).toMatch(/Google Ads/);
   });

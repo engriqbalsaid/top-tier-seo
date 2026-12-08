@@ -11,7 +11,8 @@ Once this is set up, keyword data comes from **Google Ads Keyword Planner** inst
   least 10 searches a month and not already in your library. Track or dismiss them on the Keywords page.
 
 Moz stays for **backlinks and Domain Authority**. Its keyword difficulty measured earlier is kept and shown as "Moz diff.";
-the Moz weekly job stops fetching keyword volumes as soon as Google Ads is configured.
+the Moz weekly job keeps fetching keyword volumes until Keyword Planner has actually saved volumes (in the last 45 days),
+so nothing is lost while the developer token is still at Explorer access (Keyword Planner needs Basic or Standard).
 
 Free to use: Keyword Planner calls cost nothing. You need a Google Ads account, but it does not have to run ads.
 
