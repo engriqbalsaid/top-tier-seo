@@ -130035,8 +130035,17 @@ async function fetchOwnPage(url2, siteHost, o) {
 }
 
 // src/lib/audit/suggest.ts
+function wholePhraseIndex(text3, phrase) {
+  const hay = text3.toLowerCase(), needle = phrase.toLowerCase();
+  const word = /[\p{L}\p{N}]/u;
+  for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + 1)) {
+    const before2 = text3[i - 1], after2 = text3[i + needle.length];
+    if (!(before2 && word.test(before2)) && !(after2 && word.test(after2))) return i;
+  }
+  return -1;
+}
 function contextAround(text3, phrase, radius = 90) {
-  const i = text3.toLowerCase().indexOf(phrase.toLowerCase());
+  const i = wholePhraseIndex(text3, phrase);
   if (i < 0) return null;
   const start = Math.max(0, i - radius), end2 = Math.min(text3.length, i + phrase.length + radius);
   return `${start > 0 ? "\u2026" : ""}${text3.slice(start, end2).trim()}${end2 < text3.length ? "\u2026" : ""}`;
@@ -130195,7 +130204,7 @@ async function refreshSuggestions(ctx, loadTexts) {
   const [pagesRes, contentRes, linksRes, scoresRes, kwRes] = await Promise.all([
     ctx.db.from("seo_pages").select("id, locale, path, url, alternate_page_id").eq("in_sitemap", true).is("removed_at", null).limit(5e3),
     ctx.db.from("page_content").select("page_id, text").limit(5e3),
-    ctx.db.from("page_links").select("source_page_id, target_page_id").not("target_page_id", "is", null).limit(1e5),
+    ctx.db.from("page_links").select("source_page_id, target_page_id, target_url").limit(1e5),
     ctx.db.rpc("content_scores", { p_from: from, p_to: to }),
     ctx.db.from("seo_keywords").select("normalized, target_page_id, tracked, search_volume").not("target_page_id", "is", null)
   ]);
@@ -130204,7 +130213,8 @@ async function refreshSuggestions(ctx, loadTexts) {
   const scores = scoresRes.data ?? [];
   const impressions = new Map(scores.map((s) => [s.page_id, Number(s.impressions)]));
   const pages = (pagesRes.data ?? []).filter((p) => text3.has(p.id)).map((p) => ({ id: p.id, locale: p.locale, text: text3.get(p.id), impressions: impressions.get(p.id) ?? 0 }));
-  const existing = new Set((linksRes.data ?? []).map((l) => `${l.source_page_id}>${l.target_page_id}`));
+  const idByUrl = new Map((pagesRes.data ?? []).map((p) => [p.url, p.id]));
+  const existing = new Set((linksRes.data ?? []).map((l) => `${l.source_page_id}>${l.target_page_id ?? idByUrl.get(l.target_url) ?? ""}`));
   const targets = [
     ...(kwRes.data ?? []).map((k) => ({
       page_id: k.target_page_id,

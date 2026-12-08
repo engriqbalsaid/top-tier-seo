@@ -6,9 +6,20 @@ export interface SuggestPage { id: string; locale: string; text: string; impress
 export interface SuggestTarget { page_id: string; phrase: string; reason: string; weight: number }
 export interface Suggestion { source_page_id: string; target_page_id: string; anchor_text: string; context: string; reason: string; score: number }
 
-/** The sentence (or nearby text) around the first occurrence of `phrase`, for showing where the link would go. */
+/** Where `phrase` appears in `text` as whole words ("room painting" is not in "showroom painting"), or -1. */
+export function wholePhraseIndex(text: string, phrase: string): number {
+  const hay = text.toLowerCase(), needle = phrase.toLowerCase();
+  const word = /[\p{L}\p{N}]/u;
+  for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + 1)) {
+    const before = text[i - 1], after = text[i + needle.length];
+    if (!(before && word.test(before)) && !(after && word.test(after))) return i;
+  }
+  return -1;
+}
+
+/** The sentence (or nearby text) around the first whole-word occurrence of `phrase`, for showing where the link would go. */
 export function contextAround(text: string, phrase: string, radius = 90): string | null {
-  const i = text.toLowerCase().indexOf(phrase.toLowerCase());
+  const i = wholePhraseIndex(text, phrase);
   if (i < 0) return null;
   const start = Math.max(0, i - radius), end = Math.min(text.length, i + phrase.length + radius);
   return `${start > 0 ? "…" : ""}${text.slice(start, end).trim()}${end < text.length ? "…" : ""}`;

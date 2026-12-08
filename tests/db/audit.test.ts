@@ -131,3 +131,22 @@ describe("internal link suggestions and PageSpeed", () => {
     await as(db, "anon", null, async () => expect((await q("select * from public.page_content")).length).toBe(0));
   });
 });
+
+describe("links to pages added to the sitemap later", () => {
+  it("are matched when the page joins the sitemap, without re-crawling the linking page", async () => {
+    const linked = async () => (await q<{ linked: boolean }>("select target_page_id is not null as linked from public.page_links where target_url = $1", [`${SITE}/contact`]))
+      .map((r) => r.linked);
+    expect(await linked()).toEqual([false]);   // /contact was not in the sitemap when the AC page was crawled
+    const pages = (await q<{ url: string; path: string; locale: string; page_type: string }>("select url, path, locale, page_type from public.seo_pages where removed_at is null"))
+      .map((p) => ({ ...p, alternate_url: null }));
+    await svc(() => q("select public.ingest_sitemap($1::jsonb)", [json([...pages, { url: `${SITE}/contact`, path: "/contact", locale: "en", page_type: "static", alternate_url: null }])]));
+    expect(await linked()).toEqual([true]);
+    const [{ id }] = await q<{ id: string }>("select id from public.seo_pages where path = '/contact'");
+    const [{ target }] = await q<{ target: string }>("select target_page_id as target from public.page_links where target_url = $1", [`${SITE}/contact`]);
+    expect(target).toBe(id);
+  });
+
+  it("cannot be run directly by signed-in users", async () => {
+    await expect(asUser(editor, () => q("select public.claim_page_links()"))).rejects.toThrow();
+  });
+});
