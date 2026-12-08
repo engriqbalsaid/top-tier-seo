@@ -106,19 +106,3 @@ export async function updateAutomation(_: ActionState, formData: FormData): Prom
   revalidatePath("/settings");
   return { ok: true, message: parsed.data.automation_mode === "auto" ? "Fully automatic mode is on." : parsed.data.automation_mode === "draft" ? "Draft mode is on." : "Automation is off." };
 }
-
-export type AdsTestState = { ok: boolean; checks: { name: string; ok: boolean; detail: string }[] } | null;
-
-/** Admin-only Google Ads connection test. Shows customer IDs, statuses, request IDs and Google's messages, never secrets. */
-export async function testGoogleAds(): Promise<AdsTestState> {
-  const { supabase, error } = await requireRole("admin");
-  if (error) return { ok: false, checks: [{ name: "Permission", ok: false, detail: error }] };
-  const { adsConnectionTest } = await import("@/lib/google/ads");
-  const requests: Record<string, unknown>[] = [];
-  const r = await adsConnectionTest(process.env, fetch, (_event, data) => { requests.push(data); });
-  // server log for support: IDs, endpoint, status and request-id only
-  for (const q of requests) console.info("google_ads_request", JSON.stringify(q));
-  await supabase.rpc("log_activity", { p_module: "settings", p_action: r.ok ? "integration.google_ads_test_passed" : "integration.google_ads_test_failed",
-    p_entity_type: "integration", p_details: { checks: r.checks.map((c) => ({ name: c.name, ok: c.ok })), requests } });
-  return { ok: r.ok, checks: r.checks };
-}

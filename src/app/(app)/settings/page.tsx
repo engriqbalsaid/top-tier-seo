@@ -5,7 +5,7 @@ import { requireUser, roleAtLeast } from "@/lib/auth";
 import { integrationStatus } from "@/lib/env";
 import { formatDubai } from "@/lib/utils";
 import { RUNNABLE_TASKS } from "@/lib/run-in-app";
-import { AdsConnectionTest, AutomationForm, RoleForm, RunNow, SettingsForm, TaskToggle, type AutomationValues, type SettingsValues } from "./forms";
+import { AutomationForm, RoleForm, RunNow, SettingsForm, TaskToggle, type AutomationValues, type SettingsValues } from "./forms";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -64,7 +64,6 @@ export default async function SettingsPage() {
                   <span className="min-w-48 flex-1 text-sm text-ink-800">{i.label}</span>
                   <code className="text-xs text-ink-500">{i.hint}</code>
                   {i.configured ? <Badge tone="success">configured</Badge> : <Badge>phase {i.phase}</Badge>}
-                  {i.key === "google_ads" && isAdmin && <AdsConnectionTest />}
                 </li>
               ))}
             </ul>

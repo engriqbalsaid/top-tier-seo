@@ -84,8 +84,7 @@ curl -fsS -X POST -H "Authorization: Bearer YOUR_CRON_SECRET" "https://seo.topti
 | `rank_tracking` | `0 2 * * *` | 06:00 daily |
 | `index_inspection` | `0 3 * * *` | 07:00 daily |
 | `index_submit` | `30 3 * * *` | 07:30 daily (sitemap to Google, unindexed pages to IndexNow) |
-| `moz_weekly` | `0 5 * * 0` | Sun 09:00 (backlinks and Domain Authority; keyword volumes too until Google Ads Keyword Planner delivers them) |
-| `google_ads_keywords` | `15 4 * * 1` | Mon 08:15 (Keyword Planner volumes and ideas, `docs/GOOGLE-ADS.md`) |
+| `moz_weekly` | `0 5 * * 0` | Sun 09:00 (backlinks, Domain Authority, keyword volumes and keyword ideas) |
 | `technical_audit` | `0 */2 * * 6,0` | every 2 h at weekends (re-checks the pages audited longest ago) |
 | `pagespeed` | `0 6 * * 6` | Sat 10:00 |
 | `report_daily` | `0 17 * * *` | 21:00 daily (AI summary + email) |

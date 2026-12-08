@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState } from "react";
-import { runTaskNow, setUserRole, testGoogleAds, toggleScheduledTask, updateAutomation, updateSettings } from "@/app/actions/settings";
+import { runTaskNow, setUserRole, toggleScheduledTask, updateAutomation, updateSettings } from "@/app/actions/settings";
 import type { ActionState } from "@/app/actions/types";
 import { Button, Input, Label } from "@/components/ui";
 import { cn } from "@/lib/utils";
@@ -155,26 +155,6 @@ export function AutomationForm({ values, canEdit }: { values: AutomationValues; 
         Fully automatic mode needs the GitHub App&apos;s &ldquo;Checks: Read-only&rdquo; permission and the <code>auto_optimize</code> and <code>change_requests</code> cron jobs.
       </p>
       {canEdit && <div className="flex items-center gap-3"><Button type="submit" disabled={pending}>{pending ? "Saving…" : "Save automation"}</Button><Message state={state} /></div>}
-    </form>
-  );
-}
-
-/** Google Ads connection test (admins): each check with its result, as reported by the server. */
-export function AdsConnectionTest() {
-  const [state, action, pending] = useActionState(testGoogleAds, null);
-  return (
-    <form action={action} className="basis-full space-y-2 ps-7">
-      <Button type="submit" variant="secondary" className="h-8 px-3" disabled={pending}>{pending ? "Testing…" : "Test Google Ads connection"}</Button>
-      {state && (
-        <ul role="status" className="space-y-1 text-xs">
-          {state.checks.map((c) => (
-            <li key={c.name} className={c.ok ? "text-ink-700" : "text-error"}>
-              <span className={c.ok ? "text-success" : "text-error"}>{c.ok ? "✔" : "✘"}</span> <span className="font-medium">{c.name}:</span> {c.detail}
-            </li>
-          ))}
-          {state.ok && <li className="text-success">Connected: keyword research can run.</li>}
-        </ul>
-      )}
     </form>
   );
 }

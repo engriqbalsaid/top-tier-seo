@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { bareDomain, keywordMetrics, linkingDomains, MOZ_ENDPOINT, MozApiError, MozShapeError, pick, siteMetrics } from "@/lib/moz/client";
+import { bareDomain, keywordMetrics, keywordSuggestions, linkingDomains, MOZ_ENDPOINT, MozApiError, MozShapeError, pick, siteMetrics } from "@/lib/moz/client";
 import { positionOf, serperSearch, serperTopResults } from "@/lib/serp/serper";
-import { mozWeekly } from "@/lib/runner/jobs/moz-weekly";
+import { MIN_IDEA_SEARCHES, mozIdeaRows, mozWeekly } from "@/lib/runner/jobs/moz-weekly";
 import { rankTracking } from "@/lib/runner/jobs/rank-tracking";
 import type { TaskContext } from "@/lib/runner/tasks";
 
@@ -101,6 +101,36 @@ describe("Moz client", () => {
   });
 });
 
+describe("Moz keyword suggestions", () => {
+  it("reads suggestions in the shapes Moz may use, and counts rows", async () => {
+    const { fetchImpl, requests } = fakeMoz({
+      "data.keyword.suggestions.list": () => ({ suggestions: [{ keyword: "ac repair dubai marina", relevance: 0.9 }, { serp_query: { keyword: "ac service dubai" } }, "ac maintenance dubai", { other: 1 }] }),
+    });
+    let rows = 0;
+    const s = await keywordSuggestions({ token: "t", fetchImpl, onRows: (n) => { rows += n; } }, "ac repair dubai", "en-US", 10);
+    expect(s).toEqual([{ keyword: "ac repair dubai marina", relevance: 0.9 }, { keyword: "ac service dubai", relevance: null }, { keyword: "ac maintenance dubai", relevance: null }]);
+    expect(rows).toBe(4);
+    expect(requests[0].body.params.data).toMatchObject({ serp_query: { keyword: "ac repair dubai", locale: "en-US" }, page: { limit: 10 } });
+  });
+
+  it("says what Moz returned when the shape is unknown", async () => {
+    const { fetchImpl } = fakeMoz({ "data.keyword.suggestions.list": () => ({ something: [] }) });
+    await expect(keywordSuggestions({ token: "t", fetchImpl }, "x", "en-US", 5)).rejects.toThrow(MozShapeError);
+  });
+
+  it("keeps only new ideas with enough searches, once each, and never invents a volume", () => {
+    const rows = mozIdeaRows([
+      { keyword: "AC  Repair Marina", volume: 50, difficulty: 120 },
+      { keyword: "ac repair marina", volume: 50, difficulty: 20 },
+      { keyword: "tiny", volume: MIN_IDEA_SEARCHES - 1, difficulty: 1 },
+      { keyword: "no data", volume: null, difficulty: null },
+      { keyword: "ac repair dubai", volume: 900, difficulty: 30 },
+    ], new Set(["ac repair dubai|en"]), "en", "en-US", "seed");
+    expect(rows).toEqual([expect.objectContaining({ keyword: "ac repair marina", normalized: "ac repair marina", source: "moz", market: "en-US", avg_monthly_searches: 50, difficulty: 100 })]);
+    expect(mozIdeaRows([{ keyword: "x y", volume: 20, difficulty: 5 }], new Set(), "en", "weird", "s")[0].market).toBeNull();
+  });
+});
+
 describe("Serper", () => {
   it("returns organic results and SERP features for Dubai", async () => {
     let sent: Record<string, unknown> = {};
@@ -155,6 +185,7 @@ function fakeDb(tables: Record<string, unknown>, rpc: Record<string, unknown> = 
       return c;
     };
     c.update = (p: Record<string, unknown>) => { c.in = (_k: string, ids: string[]) => { calls.push({ fn: `update:${t}`, args: { ...p, ids } }); return c; }; return c; };
+    c.upsert = (rows: unknown, opts: unknown) => { calls.push({ fn: `upsert:${t}`, args: { rows, opts } }); return c; };
     c.maybeSingle = async () => result;
     c.then = (res: (v: unknown) => unknown) => Promise.resolve(result).then(res);
     return c;
@@ -198,26 +229,32 @@ describe("moz_weekly job", () => {
     expect(calls.find((c) => c.fn === "record_api_usage")?.args).toMatchObject({ p_provider: "moz", p_units: 5 });
   });
 
-  const adsEnv = { GOOGLE_ADS_DEVELOPER_TOKEN: "d", GOOGLE_ADS_CLIENT_ID: "c", GOOGLE_ADS_CLIENT_SECRET: "s", GOOGLE_ADS_REFRESH_TOKEN: "r", GOOGLE_ADS_CUSTOMER_ID: "123-456-7890" };
-
-  it("keeps fetching keyword volumes while Google Ads is set up but has not delivered any (e.g. Explorer access)", async () => {
-    const { db, calls } = fakeDb(
-      { seo_settings: settings, competitors: [], seo_keywords: [{ id: "k1", keyword: "ac repair dubai", locale: "en", metrics_source: "moz:en-US" }] },
-      { moz_quota_status: { used: 0, limit: 10000 }, ingest_referring_domains: { new: 0, lost: 0 } },
-    );
-    const r = await mozWeekly(ctx(db, moz().fetchImpl, { env: { MOZ_API_TOKEN: "moz", ...adsEnv } }));
-    expect(calls.find((c) => c.fn === "ingest_keyword_metrics")?.args.p_rows).toEqual([expect.objectContaining({ keyword_id: "k1", search_volume: 500 })]);
-    expect(r.counts?.keyword_metrics).toBeUndefined();
-  });
-
-  it("leaves keyword volumes to Google Ads once it has delivered them", async () => {
+  it("fetches keyword volumes from Moz even for keywords Google Ads measured earlier", async () => {
     const { db, calls } = fakeDb(
       { seo_settings: settings, competitors: [], seo_keywords: [{ id: "k1", keyword: "ac repair dubai", locale: "en", metrics_source: "google_ads:AE" }] },
       { moz_quota_status: { used: 0, limit: 10000 }, ingest_referring_domains: { new: 0, lost: 0 } },
     );
-    const r = await mozWeekly(ctx(db, moz().fetchImpl, { env: { MOZ_API_TOKEN: "moz", ...adsEnv } }));
-    expect(calls.some((c) => c.fn === "ingest_keyword_metrics")).toBe(false);
-    expect(String(r.counts?.keyword_metrics)).toMatch(/Google Ads/);
+    await mozWeekly(ctx(db, moz().fetchImpl, { params: { max_ideas: 0 } }));
+    expect(calls.find((c) => c.fn === "ingest_keyword_metrics")?.args.p_rows).toEqual([expect.objectContaining({ keyword_id: "k1", search_volume: 500 })]);
+  });
+
+  it("saves Moz keyword ideas for tracked keywords, skipping ones already known", async () => {
+    const m = fakeMoz({
+      "data.site.metrics.fetch": () => ({ site_metrics: { domain_authority: 20 } }),
+      "data.site.linking-domain.list": () => ({ linking_domains: [] }),
+      "data.keyword.suggestions.list": () => ({ suggestions: [{ keyword: "ac repair dubai" }, { keyword: "ac repair jumeirah" }, { keyword: "old idea" }] }),
+      "data.keyword.metrics.fetch": () => ({ keyword_metrics: { volume: 70, difficulty: 25 } }),
+    });
+    const { db, calls } = fakeDb({ seo_settings: settings, competitors: [],
+      seo_keywords: [{ id: "k1", keyword: "ac repair dubai", normalized: "ac repair dubai", locale: "en", tracked: true }],
+      keyword_ideas: [{ normalized: "old idea", locale: "en" }] },
+    { moz_quota_status: { used: 0, limit: 10000 }, ingest_referring_domains: { new: 0, lost: 0 } });
+    const r = await mozWeekly(ctx(db, m.fetchImpl));
+    const up = calls.find((c) => c.fn === "upsert:keyword_ideas");
+    expect(up?.args.rows).toEqual([expect.objectContaining({ normalized: "ac repair jumeirah", locale: "en", source: "moz", avg_monthly_searches: 70, difficulty: 25 })]);
+    expect(up?.args.opts).toEqual({ onConflict: "company_id,normalized,locale" });
+    expect(r.counts?.ideas_saved).toBe(1);
+    expect(r.summary).toMatch(/1 keyword idea/);
   });
 
   it("stops before exceeding the monthly quota", async () => {

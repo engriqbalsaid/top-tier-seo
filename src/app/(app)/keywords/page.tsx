@@ -18,33 +18,18 @@ interface Row {
   target_path: string | null; search_volume: number | null; difficulty: number | null;
   gsc_clicks: number | null; gsc_impressions: number | null; gsc_position: number | null;
   rank: number | null; rank_checked_on: string | null; rank_prev: number | null;
-  metrics_source: string | null; ads_competition: string | null; ads_competition_index: number | null;
-  ads_low_bid: number | null; ads_high_bid: number | null; ads_currency: string | null;
+  metrics_source: string | null;
 }
 
-interface Idea { id: string; keyword: string; locale: string; avg_monthly_searches: number | null; competition: string | null; competition_index: number | null;
-  low_bid: number | null; high_bid: number | null; currency: string | null }
-
-const COMPETITION_LABEL: Record<string, string> = { LOW: "Low", MEDIUM: "Medium", HIGH: "High" };
+interface Idea { id: string; keyword: string; locale: string; source: string; market: string | null; avg_monthly_searches: number | null; difficulty: number | null }
 
 function VolumeCell({ r }: { r: Row }) {
   if (r.search_volume == null) return <span className="text-ink-400">–</span>;
   const google = r.metrics_source?.startsWith("google_ads");
   return (
-    <span className="inline-flex flex-col items-end" title={google ? "Average monthly searches in the UAE, Google Ads Keyword Planner" : "Monthly volume estimate from Moz"}>
+    <span className="inline-flex flex-col items-end" title={google ? "Average monthly searches in the UAE, Google Ads Keyword Planner (measured before Moz took over; Moz refreshes it within 30 days)" : `Monthly volume estimate from Moz${r.metrics_source?.includes(":") ? ` (${r.metrics_source.split(":")[1]} market)` : ""}`}>
       <span>{fmtInt(r.search_volume)}</span>
       <span className="text-[10px] uppercase tracking-wide text-ink-400">{google ? "Google" : "Moz"}</span>
-    </span>
-  );
-}
-
-function AdsCell({ r }: { r: Row }) {
-  if (!r.ads_competition || !COMPETITION_LABEL[r.ads_competition]) return <span className="text-ink-400">–</span>;
-  const bids = r.ads_low_bid != null && r.ads_high_bid != null ? `${r.ads_currency ?? ""} ${Number(r.ads_low_bid).toFixed(2)}–${Number(r.ads_high_bid).toFixed(2)}`.trim() : null;
-  return (
-    <span className="inline-flex flex-col items-end" title="Paid-search competition and top-of-page bid range from Google Ads (how commercial the keyword is; not how hard it is to rank organically)">
-      <span>{COMPETITION_LABEL[r.ads_competition]}{r.ads_competition_index != null ? ` · ${r.ads_competition_index}` : ""}</span>
-      {bids && <span className="text-[10px] text-ink-400">{bids}</span>}
     </span>
   );
 }
@@ -77,8 +62,8 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
   const [{ data: rows }, { data: topQueries }, { data: ideaRows, count: ideaCount }] = await Promise.all([
     supabase.rpc("keyword_overview", { p_from: from, p_to: to }),
     supabase.rpc("gsc_top_queries", { p_from: from, p_to: to, p_locale: null, p_limit: 60 }),
-    supabase.from("keyword_ideas").select("id, keyword, locale, avg_monthly_searches, competition, competition_index, low_bid, high_bid, currency", { count: "exact" })
-      .eq("status", "new").order("avg_monthly_searches", { ascending: false, nullsFirst: false }).limit(15),
+    supabase.from("keyword_ideas").select("id, keyword, locale, source, market, avg_monthly_searches, difficulty", { count: "exact" })
+      .eq("status", "new").eq("source", "moz").order("avg_monthly_searches", { ascending: false, nullsFirst: false }).limit(15),
   ]);
   const ideas = (ideaRows ?? []) as Idea[];
   const all = (rows ?? []) as Row[];
@@ -97,7 +82,7 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
   return (
     <>
       <PageHeader title="Keywords & rankings"
-        description="Your keyword library: Search Console clicks and position for each keyword, daily Google rankings in Dubai, Google Ads Keyword Planner search volume and paid competition for the UAE, and Moz difficulty where measured earlier." />
+        description="Your keyword library: Search Console clicks and position for each keyword, daily Google rankings in Dubai, and Moz search volume and difficulty." />
       <FilterRow note={`Search Console figures for ${from} – ${to}`}>
         <FilterGroup basePath="/keywords" param="view" options={VIEWS} current={view} params={base} label="Keywords to show" />
         <FilterGroup basePath="/keywords" param="period" options={PERIODS} current={f.period} params={base} label="Period" />
@@ -134,7 +119,6 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
                     <th className="px-3 py-2.5 text-end font-medium">GSC clicks</th>
                     <th className="px-3 py-2.5 text-end font-medium">GSC pos.</th>
                     <th className="px-3 py-2.5 text-end font-medium" title="Average monthly searches">Volume</th>
-                    <th className="px-3 py-2.5 text-end font-medium" title="Paid-search competition from Google Ads, not organic difficulty">Ads comp.</th>
                     <th className="px-3 py-2.5 text-end font-medium" title="Organic keyword difficulty from Moz">Moz diff.</th>
                   </tr>
                 </thead>
@@ -154,7 +138,6 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
                       <td className="px-3 py-2 text-end tabular-nums text-ink-700">{r.gsc_clicks == null ? "–" : fmtInt(r.gsc_clicks)}</td>
                       <td className="px-3 py-2 text-end tabular-nums text-ink-700">{fmtPos(r.gsc_position)}</td>
                       <td className="px-3 py-2 text-end tabular-nums text-ink-700"><VolumeCell r={r} /></td>
-                      <td className="px-3 py-2 text-end text-xs tabular-nums text-ink-700"><AdsCell r={r} /></td>
                       <td className="px-3 py-2 text-end tabular-nums text-ink-700">{r.difficulty == null ? "–" : Math.round(Number(r.difficulty))}</td>
                     </tr>
                   ))}
@@ -200,10 +183,10 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
           )}
 
           <Card>
-            <CardHeader title="Keyword ideas from Google Ads" description={`Related searches in the UAE from Keyword Planner, with Google's monthly volume${ideaCount ? ` (${ideaCount} new)` : ""}`} />
+            <CardHeader title="Keyword ideas from Moz" description={`Related searches Moz suggests for your tracked keywords, with Moz's monthly volume and difficulty${ideaCount ? ` (${ideaCount} new)` : ""}`} />
             <CardBody>
               {!ideas.length ? (
-                <EmptyState title="No ideas yet">They arrive with the weekly Google Ads job once the Google Ads API is set up (Settings → Integrations).</EmptyState>
+                <EmptyState title="No ideas yet">They arrive with the weekly Moz job (moz_weekly) for your tracked keywords.</EmptyState>
               ) : (
                 <ul className="divide-y divide-ink-100">
                   {ideas.map((i) => (
@@ -212,8 +195,8 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
                         <p className="truncate text-sm text-ink-900"><bdi>{i.keyword}</bdi> <span className="text-xs text-ink-400">{i.locale.toUpperCase()}</span></p>
                         <p className="text-xs text-ink-500">
                           {i.avg_monthly_searches == null ? "–" : fmtInt(i.avg_monthly_searches)} searches/month
-                          {i.competition && COMPETITION_LABEL[i.competition] ? ` · ads competition ${COMPETITION_LABEL[i.competition].toLowerCase()}` : ""}
-                          {i.low_bid != null && i.high_bid != null ? ` · bids ${i.currency ?? ""} ${Number(i.low_bid).toFixed(2)}–${Number(i.high_bid).toFixed(2)}` : ""}
+                          {i.difficulty != null ? ` · difficulty ${Math.round(Number(i.difficulty))}` : ""}
+                          {` · ${i.source === "moz" ? `Moz${i.market ? `, ${i.market}` : ""}` : "Google Ads, UAE"}`}
                         </p>
                       </div>
                       {canEdit && (

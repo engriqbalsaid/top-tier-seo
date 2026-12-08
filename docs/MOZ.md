@@ -4,7 +4,7 @@ Phase 3 adds:
 * **Backlinks:** Domain Authority, linking domains, new and lost referring domains, spam scores, and the
   **link gap** (sites linking to your competitors but not to you).
 * **Competitors:** their authority and how they rank against you.
-* **Keywords & rankings:** daily Google positions in Dubai.
+* **Keywords & rankings:** daily Google positions in Dubai, Moz search volume and difficulty, and keyword ideas from Moz.
 * **Cannibalization:** queries where your own pages compete with each other.
 
 Cannibalization and the Search Console figures on the Keywords page need no extra service: they use the
@@ -12,7 +12,7 @@ Search Console data from phase 2.
 
 | Job | Schedule (Dubai) | Needs | What it does |
 |---|---|---|---|
-| `moz_weekly` | Sun 09:00 | `MOZ_API_TOKEN` | DA / spam score / linking root domains for your site and each active competitor; your linking domains; each competitor's linking domains; volume and difficulty for keywords without fresh metrics |
+| `moz_weekly` | Sun 09:00 | `MOZ_API_TOKEN` | DA / spam score / linking root domains for your site and each active competitor; your linking domains; each competitor's linking domains; volume and difficulty for keywords without fresh metrics; keyword ideas for your top tracked keywords |
 | `rank_tracking` | daily 06:00 | `SERPER_API_KEY` (optional) | One Google search per tracked keyword (UAE, Dubai, English or Arabic): your position and each competitor's, plus SERP features |
 
 Put both keys in the **web app's environment variables** (for *Run now* and the cron web endpoint), and also in the
@@ -37,6 +37,15 @@ cron env file if you use the standalone runner. See `docs/HOSTINGER.md` section 
    work are kept, so a problem in one step does not block the others.
 5. When the dry run looks right: enable `moz_weekly` in Settings → Scheduled jobs and add its cron line.
 
+**Keyword data comes from Moz.** Google Ads Keyword Planner is no longer used: the `google_ads_keywords` job is
+switched off and figures Google measured earlier are kept until Moz refreshes them (within 30 days).
+
+**Keyword ideas.** Each week Moz suggests related keywords for your top tracked keywords in the job's market. Ideas
+Moz has a volume for (at least 10 searches a month) appear under **Keywords → Keyword ideas from Moz**, where you can
+track or dismiss them. Ideas already in your library or already suggested are not measured again. The keyword
+suggestions method is best evidence only (see step 4 above); if Moz answers in another shape, the run's problems
+show `moz_shape_error` with the fields Moz returned.
+
 **Search volume and the UAE.** Moz's keyword data covers a limited set of markets, so volume and difficulty
 are requested for `en-US` by default (the market is shown with each figure). Treat them as a relative guide to
 demand and competition, not as UAE numbers. For real UAE demand, use the **Search Console impressions** shown
@@ -44,7 +53,9 @@ next to each keyword. To try another market, set `moz_locale` in the job's param
 
 Quota use per weekly run, roughly: 1 row per measured domain, 1 row per linking domain returned (up to
 `max_linking_domains`, default 1,000, for your site and `max_competitor_linking_domains`, default 300, per
-competitor), and 1 row per keyword measured (up to `max_keywords`, default 100). The Backlinks page shows
+competitor), 1 row per keyword measured (up to `max_keywords`, default 100), and for keyword ideas 1 row per suggestion
+(`max_idea_seeds` tracked keywords, default 3, × `suggestions_per_seed`, default 10) plus 1 row per idea measured
+(up to `max_ideas`, default 30; set it to 0 to turn ideas off). The Backlinks page shows
 the rows used this month.
 
 ## 2. Daily rankings (Serper, optional)

@@ -184,7 +184,7 @@ export async function setGrowthStatus(_: ActionState, formData: FormData): Promi
 }
 
 // ------------------------------------------------------------ keyword ideas
-/** Tracks a Keyword Planner idea (adds it to the keyword library with Google's figures) or dismisses it. */
+/** Tracks a keyword idea (adds it to the keyword library with the figures it came with) or dismisses it. */
 export async function setKeywordIdea(_: ActionState, formData: FormData): Promise<ActionState> {
   const ctx = await requireRole("editor");
   if (ctx.error) return { ok: false, message: ctx.error };
@@ -192,14 +192,17 @@ export async function setKeywordIdea(_: ActionState, formData: FormData): Promis
   if (!parsed.success) return { ok: false, message: "Invalid request." };
   const { id, action } = parsed.data;
   const { data: idea } = await ctx.supabase.from("keyword_ideas")
-    .select("id, keyword, normalized, locale, avg_monthly_searches, competition, competition_index, low_bid, high_bid, currency").eq("id", id).maybeSingle();
+    .select("id, keyword, normalized, locale, source, market, avg_monthly_searches, difficulty, competition, competition_index, low_bid, high_bid, currency").eq("id", id).maybeSingle();
   if (!idea) return { ok: false, message: "Idea not found." };
   if (action === "track") {
+    const now = new Date().toISOString();
+    const figures = idea.source === "moz"
+      ? { source: "moz", search_volume: idea.avg_monthly_searches, difficulty: idea.difficulty, metrics_source: `moz${idea.market ? `:${idea.market}` : ""}` }
+      : { source: "google_ads", search_volume: idea.avg_monthly_searches, ads_competition: idea.competition, ads_competition_index: idea.competition_index,
+          ads_low_bid: idea.low_bid, ads_high_bid: idea.high_bid, ads_currency: idea.currency, metrics_source: "google_ads:AE", ads_updated_at: now };
     const { error } = await ctx.supabase.from("seo_keywords").upsert({
-      keyword: idea.keyword, normalized: idea.normalized, locale: idea.locale, tracked: true, source: "google_ads", created_by: ctx.user.id,
-      search_volume: idea.avg_monthly_searches, ads_competition: idea.competition, ads_competition_index: idea.competition_index,
-      ads_low_bid: idea.low_bid, ads_high_bid: idea.high_bid, ads_currency: idea.currency,
-      metrics_source: "google_ads:AE", metrics_updated_at: new Date().toISOString(), ads_updated_at: new Date().toISOString(),
+      keyword: idea.keyword, normalized: idea.normalized, locale: idea.locale, tracked: true, created_by: ctx.user.id,
+      ...figures, metrics_updated_at: now,
     }, { onConflict: "company_id,normalized,locale" });
     if (error) return { ok: false, message: dbError(error) };
   }
