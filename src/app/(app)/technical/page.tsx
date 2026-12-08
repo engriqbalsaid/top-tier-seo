@@ -1,10 +1,13 @@
 import type { Metadata } from "next";
+import Link from "next/link";
+import { draftMetaFix } from "@/app/actions/ai";
+import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Pager, pageRange, parsePage } from "@/components/pager";
 import { CircleAlert, Info, TriangleAlert } from "lucide-react";
 import { NoDataYet } from "@/components/no-data";
 import { RefreshControl } from "@/components/refresh-control";
 import { Badge, Card, CardBody, CardHeader, EmptyState, PageHeader, Stat } from "@/components/ui";
-import { ISSUE_INFO } from "@/lib/audit/analyze";
+import { ISSUE_INFO, META_ISSUE_CHECKS } from "@/lib/audit/analyze";
 import { requireUser, roleAtLeast } from "@/lib/auth";
 import { fmtInt } from "@/lib/format";
 import { pageFixes } from "@/lib/seo/fixes";
@@ -50,11 +53,14 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
   if (!o?.audited) return <>{header}<NoDataYet source="audit" task="technical_audit" /></>;
 
   const code = typeof sp.issue === "string" && ISSUE_INFO[sp.issue] ? sp.issue : null;
+  const canEdit = roleAtLeast(profile?.role, "editor");
+  const metaIssue = code !== null && Object.hasOwn(META_ISSUE_CHECKS, code);
+  const aiReady = Boolean(process.env.ANTHROPIC_API_KEY);
   const page = parsePage(sp);
   const { from: rowFrom, to: rowTo } = pageRange(page);
   const [{ data: site }, { data: issuePages, count: issueTotal }, { data: speed }, fixes] = await Promise.all([
     supabase.rpc("site_issues"),
-    code ? supabase.from("audit_issues").select("id, page_id, details, first_seen_at, seo_pages(path, url, locale)", { count: "exact" }).eq("issue_code", code).is("resolved_at", null)
+    code ? supabase.from("audit_issues").select("id, page_id, details, first_seen_at, seo_pages(path, url, locale, title, meta_description, alternate_page_id)", { count: "exact" }).eq("issue_code", code).is("resolved_at", null)
       .order("first_seen_at", { ascending: false }).range(rowFrom, rowTo)
       : Promise.resolve({ data: null, count: null }),
     supabase.from("seo_pages").select("id, path, url, locale, performance_score, lcp_ms, cls, inp_ms, cwv_source, psi_tested_at")
@@ -97,17 +103,38 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
 
       {code && (
         <Card className="mt-6" id="pages">
-          <CardHeader title={`${ISSUE_INFO[code].title}: ${(issueTotal ?? 0).toLocaleString("en")} page(s)`} description={ISSUE_INFO[code].fix} />
+          <CardHeader title={`${ISSUE_INFO[code].title}: ${(issueTotal ?? 0).toLocaleString("en")} page(s)`}
+            description={metaIssue && canEdit
+              ? `${ISSUE_INFO[code].fix} Fix with AI writes a new one with Claude; Edit by hand opens the form with the current text. Either way you check it first, and it reaches the website only after approval.`
+              : ISSUE_INFO[code].fix} />
           <CardBody className="p-0">
             <ul className="divide-y divide-ink-100 text-sm">
               {(issuePages ?? []).map((i) => {
-                const pg = i.seo_pages as unknown as { path: string; url: string; locale: string } | null;
+                const pg = i.seo_pages as unknown as { path: string; url: string; locale: string; title: string | null; meta_description: string | null; alternate_page_id: string | null } | null;
+                const current = code.startsWith("title") ? pg?.title : pg?.meta_description;
+                const openFix = fixes?.hidden.get(i.page_id);
                 const details = Object.entries((i.details ?? {}) as Record<string, unknown>).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(" → ") : String(v)}`).join(" · ");
                 return (
-                  <li key={i.id} className="px-4 py-2.5">
-                    <a href={pg?.url} target="_blank" rel="noreferrer" className="text-ink-900 hover:text-red-700"><Badge className="me-1.5">{pg?.locale.toUpperCase()}</Badge><bdi>{pg?.path}</bdi></a>
-                    {fixes?.hidden.has(i.page_id) && <Badge tone="brand" className="ms-2">fix {fixes.hidden.get(i.page_id)!.label}</Badge>}
-                    {details && <p className="mt-0.5 break-all text-xs text-ink-500">{details}</p>}
+                  <li key={i.id} className="flex flex-wrap items-start gap-3 px-4 py-2.5">
+                    <div className="min-w-0 flex-1">
+                      <a href={pg?.url} target="_blank" rel="noreferrer" className="text-ink-900 hover:text-red-700"><Badge className="me-1.5">{pg?.locale.toUpperCase()}</Badge><bdi>{pg?.path}</bdi></a>
+                      {openFix && <Badge tone="brand" className="ms-2">fix {openFix.label}</Badge>}
+                      {metaIssue && current && <p className="mt-0.5 text-xs text-ink-700" dir="auto">Now ({current.length} characters): <bdi>{current}</bdi></p>}
+                      {details && <p className="mt-0.5 break-all text-xs text-ink-500">{details}</p>}
+                    </div>
+                    {metaIssue && canEdit && !openFix && (pg?.alternate_page_id ? (
+                      <div className="flex shrink-0 flex-wrap items-start gap-2">
+                        {aiReady && (
+                          <ActionForm action={draftMetaFix} className="flex max-w-xs flex-col items-end gap-1">
+                            <input type="hidden" name="page_id" value={i.page_id} />
+                            <input type="hidden" name="issue" value={code} />
+                            <SubmitButton className="h-8 px-3 text-xs" pendingText="Writing… (about a minute)">Fix with AI</SubmitButton>
+                          </ActionForm>
+                        )}
+                        <Link href={`/approvals?new=${i.page_id}&lang=${pg.locale}`}
+                          className="inline-flex h-8 items-center rounded-lg border border-ink-200 bg-white px-3 text-xs font-medium text-ink-700 hover:bg-ink-50">Edit by hand</Link>
+                      </div>
+                    ) : <p className="shrink-0 text-xs text-ink-500">No linked {pg?.locale === "en" ? "Arabic" : "English"} page: English and Arabic change together.</p>)}
                   </li>
                 );
               })}

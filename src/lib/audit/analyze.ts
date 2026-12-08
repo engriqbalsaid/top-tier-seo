@@ -53,6 +53,12 @@ export const ISSUE_INFO: Record<string, { title: string; fix: string }> = {
 
 const sameUrl = (a: string, b: string) => a.replace(/\/$/, "") === b.replace(/\/$/, "");
 
+/** Technical-audit issues a new title or meta description fixes, and the content check each one maps to. */
+export const META_ISSUE_CHECKS: Record<string, string> = {
+  title_missing: "title_length", title_too_long: "title_length", title_too_short: "title_length",
+  meta_missing: "meta_length", meta_too_long: "meta_length", meta_too_short: "meta_length",
+};
+
 function schemaTypes(raw: string[]): { types: string[]; invalid: number } {
   const types = new Set<string>();
   let invalid = 0;

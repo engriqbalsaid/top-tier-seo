@@ -107,6 +107,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
   const sp = await searchParams;
   const str = (k: string) => (typeof sp[k] === "string" && /^[0-9a-f-]{36}$/i.test(sp[k] as string) ? (sp[k] as string) : null);
   const selectedId = str("cr"), newPage = str("new"), fromDraft = str("draft");
+  const onlyLang = sp.lang === "en" || sp.lang === "ar" ? sp.lang : null;
 
   const { data: all } = await supabase.from("change_requests")
     .select("id, kind, status, title, reason, changes, source, created_by, created_at, updated_at, approved_by, approved_at, pr_number, pr_url, error, last_check, last_check_at, page_id, content_draft_id")
@@ -120,7 +121,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
     selected ? supabase.from("approval_events").select("from_status, to_status, actor_type, actor_id, note, created_at").eq("change_request_id", selected.id).order("created_at")
       : Promise.resolve({ data: [] }),
     supabase.from("profiles").select("id, email, full_name"),
-    newPage && canEdit ? loadNewContext(supabase, newPage, fromDraft) : Promise.resolve(null),
+    newPage && canEdit ? loadNewContext(supabase, newPage, fromDraft, onlyLang) : Promise.resolve(null),
   ]);
   const who = (id: string | null) => { if (id === AUTOMATION_USER) return "Automation"; const p = (people ?? []).find((x) => x.id === id); return p?.full_name || p?.email || "someone"; };
   const { data: enPages } = canEdit && !newPage && !selected
@@ -187,7 +188,10 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
             <Card><CardBody><p className="text-sm text-error">{newCtx.error}</p></CardBody></Card>
           ) : (
             <Card>
-              <CardHeader title={`New change: ${newCtx.en.path}`} description={newCtx.fromDraft ? "Pre-filled from the AI draft. Check every word before submitting." : "Pre-filled with what the pages show now."} />
+              <CardHeader title={`New change: ${newCtx.en.path}`} description={newCtx.fromDraft
+                ? (onlyLang ? `Pre-filled from the AI draft for the ${onlyLang === "en" ? "English" : "Arabic"} page; the ${onlyLang === "en" ? "Arabic" : "English"} page keeps what it shows now. Check every word before submitting.`
+                  : "Pre-filled from the AI draft. Check every word before submitting.")
+                : "Pre-filled with what the pages show now."} />
               <CardBody>
                 <ActionForm action={createChangeRequest} className="space-y-5">
                   <input type="hidden" name="page_id" value={newCtx.en.id} />
@@ -358,8 +362,12 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
 type Db = Awaited<ReturnType<typeof requireUser>>["supabase"];
 interface PageLite { id: string; path: string; title: string | null; meta_description: string | null; alternate_page_id: string | null; locale: string }
 
-/** Data for the "new change" form: the English page, its Arabic page, and the starting values (AI draft or current). */
-async function loadNewContext(db: Db, pageId: string, draftId: string | null) {
+/**
+ * Data for the "new change" form: the English page, its Arabic page, and the starting values (AI draft or current).
+ * With `onlyLang` (a technical-audit fix for one language), the AI draft is used for that language only and the other
+ * keeps what it shows now.
+ */
+async function loadNewContext(db: Db, pageId: string, draftId: string | null, onlyLang: "en" | "ar" | null = null) {
   const cols = "id, path, title, meta_description, alternate_page_id, locale";
   const { data: p } = await db.from("seo_pages").select(cols).eq("id", pageId).maybeSingle<PageLite>();
   if (!p) return { error: "Page not found." };
@@ -373,7 +381,7 @@ async function loadNewContext(db: Db, pageId: string, draftId: string | null) {
     const { data: d } = await db.from("content_drafts").select("id, page_id, rationale, en, ar").eq("id", draftId).maybeSingle();
     if (d && (d.page_id === en.id || d.page_id === ar.id)) {
       const L = (x: { title: string; meta_description: string }) => ({ title: x.title, description: x.meta_description });
-      proposed = { en: L(d.en), ar: L(d.ar) };
+      proposed = { en: onlyLang === "ar" ? proposed.en : L(d.en), ar: onlyLang === "en" ? proposed.ar : L(d.ar) };
       reason = d.rationale;
       fromDraft = d.id;
     }
