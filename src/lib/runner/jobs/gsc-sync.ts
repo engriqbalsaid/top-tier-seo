@@ -31,20 +31,27 @@ export function gscRowsFor(kind: Kind, rows: GscRow[], siteOrigin: string): Reco
 }
 
 /**
- * Imports Search Console data: the last few days on every run (Google finalises them late), any missed days,
- * and up to 16 months of history, newest first. Safe to stop at any point and re-run.
+ * Imports Search Console data: the last 7 days on every run, any missed days, and up to 16 months of history,
+ * newest first. Safe to stop at any point and re-run.
+ * By default (param fresh: true) it includes Google's preliminary figures up to yesterday, as the Search Console
+ * screen does; the first preliminary day is saved so pages can label it, and the 7-day refresh replaces those
+ * figures with final ones. fresh: false imports final data only (2-3 days behind).
  */
 export const gscSync: TaskHandler = async (ctx) => {
   const settings = await loadSettings(ctx.db);
   if (!settings.gsc_site_url) return { status: "skipped", summary: "Search Console property is not set in Settings" };
   const sa = serviceAccountFromEnv(ctx.env);
   let requests = 0;
+  const fresh = ctx.params.fresh !== false;
+  let incompleteFrom: string | null = null;
   const client = {
     siteUrl: settings.gsc_site_url, token: tokenProvider(sa, SCOPES.searchConsole, ctx.fetch),
     fetchImpl: ctx.fetch, signal: ctx.signal, onRequest: () => { requests++; },
+    dataState: fresh ? "all" as const : "final" as const,
+    onIncompleteFrom: (d: string) => { if (!incompleteFrom || d < incompleteFrom) incompleteFrom = d; },
   };
 
-  const end = addDays(isoDate(ctx.now()), -numParam(ctx.params, "lag_days", 2, 1, 5));
+  const end = addDays(isoDate(ctx.now()), -numParam(ctx.params, "lag_days", fresh ? 1 : 2, 1, 5));
   const earliest = addDays(addMonths(end, -16), 1);
   const range = await loadDataRange(ctx.db);
   const ranges = planRanges({
@@ -55,6 +62,7 @@ export const gscSync: TaskHandler = async (ctx) => {
 
   const counts: Record<Kind, number> = { site: 0, page: 0, query: 0, query_page: 0 };
   let done = 0;
+  let refreshed = false;
   let stopped = false;
   try {
     for (const r of ranges.slice(0, maxRanges)) {
@@ -65,6 +73,7 @@ export const gscSync: TaskHandler = async (ctx) => {
         else counts[kind] += rows.length;
       }
       done++;
+      if (r.kind === "refresh") refreshed = true;
       ctx.log("gsc_range_done", { start: r.start, end: r.end, kind: r.kind });
     }
   } catch (e) {
@@ -74,10 +83,15 @@ export const gscSync: TaskHandler = async (ctx) => {
     await recordUsage(ctx.db, "google_gsc", "search_analytics", requests);
   }
 
+  // only the refresh range covers the newest days, so only a run that finished it knows what is still preliminary
+  if (refreshed && !ctx.dryRun) {
+    const { error } = await ctx.db.rpc("set_gsc_incomplete_from", { p_date: incompleteFrom });
+    if (error) throw new Error(error.message);
+  }
   const remaining = Math.max(ranges.length - done, 0);
   return {
     status: stopped ? "partial" : "succeeded",
-    counts: { ...counts, ranges_done: done, ranges_remaining: remaining, requests, through: end },
-    summary: `Imported ${done} date range(s) through ${end}` + (remaining ? `; ${remaining} older range(s) continue next run` : "; history complete"),
+    counts: { ...counts, ranges_done: done, ranges_remaining: remaining, requests, through: end, preliminary_from: incompleteFrom },
+    summary: `Imported ${done} date range(s) through ${end}${incompleteFrom ? ` (preliminary from ${incompleteFrom})` : ""}` + (remaining ? `; ${remaining} older range(s) continue next run` : "; history complete"),
   };
 };

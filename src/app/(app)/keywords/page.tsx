@@ -6,7 +6,7 @@ import { ActionForm, FieldError, SubmitButton } from "@/components/action-form";
 import { FilterGroup, FilterRow } from "@/components/filters";
 import { Badge, Card, CardBody, CardHeader, EmptyState, Label, PageHeader } from "@/components/ui";
 import { requireUser, roleAtLeast } from "@/lib/auth";
-import { fmtInt, fmtPos } from "@/lib/format";
+import { preliminaryNote, fmtInt, fmtPos } from "@/lib/format";
 import { PERIODS, parseFilters, periodRange } from "@/lib/periods";
 import { isoDate } from "@/lib/seo/dates";
 import { RANK_DEPTH_PAGES } from "@/lib/serp/serper";
@@ -56,7 +56,8 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
   const f = parseFilters(sp);
   const view = sp.view === "all" ? "all" : "tracked";
   const { data: range } = await supabase.rpc("google_data_range");
-  const last = (range as { gsc_last: string | null } | null)?.gsc_last ?? isoDate(new Date());
+  const rg = (range ?? {}) as { gsc_last?: string | null; gsc_incomplete_from?: string | null };
+  const last = rg.gsc_last ?? isoDate(new Date());
   const { from, to } = periodRange(f.period, last);
 
   const [{ data: rows }, { data: topQueries }, { data: ideaRows, count: ideaCount }] = await Promise.all([
@@ -83,7 +84,7 @@ export default async function KeywordsPage({ searchParams }: { searchParams: Pro
     <>
       <PageHeader title="Keywords & rankings"
         description="Your keyword library: Search Console clicks and position for each keyword, daily Google rankings in Dubai, and Moz search volume and difficulty." />
-      <FilterRow note={`Search Console figures for ${from} – ${to}`}>
+      <FilterRow note={`Search Console figures for ${from} – ${to}${preliminaryNote(rg.gsc_incomplete_from, to) ? " (latest days preliminary)" : ""}`}>
         <FilterGroup basePath="/keywords" param="view" options={VIEWS} current={view} params={base} label="Keywords to show" />
         <FilterGroup basePath="/keywords" param="period" options={PERIODS} current={f.period} params={base} label="Period" />
       </FilterRow>

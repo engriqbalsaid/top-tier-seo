@@ -78,7 +78,7 @@ if it is used for other pages. For a few important pages, open **Inspect in Sear
 
 | Job | Schedule (Dubai) | What it imports |
 |---|---|---|
-| `gsc_sync` | daily 05:30 | Search Console clicks, impressions, CTR, position by day for the whole site (by device), each page, each query, and each query × page. Re-imports the last 7 days on every run (Google revises them); the first run backfills **16 months** of history, newest first (if it reaches the 25-minute limit, the next run continues where it stopped) |
+| `gsc_sync` | daily 05:30 | Search Console clicks, impressions, CTR, position by day for the whole site (by device), each page, each query, and each query × page. Includes Google's preliminary figures up to yesterday, as the Search Console screen does (the pages label them "preliminary"), and re-imports the last 7 days on every run so they are replaced by final figures; set the job param `fresh: false` for final data only (2–3 days behind); the first run backfills **16 months** of history, newest first (if it reaches the 25-minute limit, the next run continues where it stopped) |
 | `ga4_sync` | daily 05:45 | GA4 sessions, engaged sessions, users and key events by landing page and channel. Last 3 days every run, plus 16 months of history |
 | `index_inspection` | daily 07:00 | Downloads the sitemap (EN/AR pages and their hreflang pairs, added/removed pages), then inspects up to 200 pages a day with the URL Inspection API, oldest-checked first, so every page is checked about every two weeks. Google allows 2,000 a day; raise `max_inspections` in the job's params if needed |
 

@@ -274,9 +274,10 @@ describe("gsc_sync job", () => {
       return json({ rows: [{ keys, clicks: 1, impressions: 5, ctr: 0.2, position: 3 }] });
     }) as typeof fetch;
 
-    const r = await gscSync(ctx(db, fetchImpl, { params: { max_ranges_per_run: 2 } }));
+    const r = await gscSync(ctx(db, fetchImpl, { params: { max_ranges_per_run: 2, fresh: false } }));
     expect(r.status).toBe("succeeded");
-    // end = 25 Nov - 2 days; refresh the last 7 days; then the newest 30-day history chunk before 1 Nov
+    expect(requested.every((b) => (b as { dataState?: string }).dataState === "final")).toBe(true);
+    // final data only: end = 25 Nov - 2 days; refresh the last 7 days; then the newest 30-day history chunk before 1 Nov
     expect([...new Set(requested.map((b) => `${b.startDate}..${b.endDate}`))]).toEqual(["2026-11-17..2026-11-23", "2026-10-02..2026-10-31"]);
     expect(requested.filter((b) => b.startDate === "2026-11-17").map((b) => b.dimensions.join("+"))).toEqual(["date+device", "date+page", "date+query", "date+query+page"]);
     const ingests = calls.filter((c) => c.fn === "ingest_gsc").map((c) => c.args.p_kind);
@@ -286,11 +287,39 @@ describe("gsc_sync job", () => {
     expect(calls.find((c) => c.fn === "record_api_usage")?.args).toMatchObject({ p_provider: "google_gsc", p_requests: 8 });
   });
 
+  it("by default includes Google's preliminary days up to yesterday and records where they start", async () => {
+    const { db, calls } = fakeDb({ seo_settings: settings }, {
+      google_data_range: { gsc_first: "2025-01-01", gsc_last: "2026-11-20" },
+      ingest_gsc: (a: { p_rows: unknown[] }) => a.p_rows.length,
+    });
+    const requested: { startDate: string; endDate: string; dataState: string; dimensions: string[] }[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const t = tokenOk(String(input)); if (t) return t;
+      const body = JSON.parse(String(init!.body));
+      requested.push(body);
+      // Google reports the first incomplete day on date-grouped queries
+      return json({ rows: [], metadata: { firstIncompleteDate: body.dimensions.includes("query") ? "2026-11-22" : "2026-11-23" } });
+    }) as typeof fetch;
+    const r = await gscSync(ctx(db, fetchImpl, { params: { max_ranges_per_run: 1 } }));
+    expect(new Set(requested.map((b) => `${b.startDate}..${b.endDate} ${b.dataState}`))).toEqual(new Set(["2026-11-18..2026-11-24 all"]));
+    expect(calls.find((c) => c.fn === "set_gsc_incomplete_from")?.args).toEqual({ p_date: "2026-11-22" });
+    expect(r.counts).toMatchObject({ through: "2026-11-24", preliminary_from: "2026-11-22" });
+    expect(r.summary).toMatch(/through 2026-11-24 \(preliminary from 2026-11-22\)/);
+  });
+
+  it("clears the preliminary marker when everything is final", async () => {
+    const { db, calls } = fakeDb({ seo_settings: settings }, { google_data_range: { gsc_first: "2025-01-01", gsc_last: "2026-11-20" } });
+    const fetchImpl = (async (input: RequestInfo | URL) => tokenOk(String(input)) ?? json({ rows: [] })) as typeof fetch;
+    await gscSync(ctx(db, fetchImpl, { params: { max_ranges_per_run: 1 } }));
+    expect(calls.find((c) => c.fn === "set_gsc_incomplete_from")?.args).toEqual({ p_date: null });
+  });
+
   it("writes nothing on a dry run", async () => {
     const { db, calls } = fakeDb({ seo_settings: settings }, { google_data_range: { gsc_first: "2026-01-01", gsc_last: "2026-11-23" } });
     const fetchImpl = (async (input: RequestInfo | URL) => tokenOk(String(input)) ?? json({ rows: [] })) as typeof fetch;
     await gscSync(ctx(db, fetchImpl, { dryRun: true }));
     expect(calls.some((c) => c.fn === "ingest_gsc")).toBe(false);
+    expect(calls.some((c) => c.fn === "set_gsc_incomplete_from")).toBe(false);
   });
 
   it("fails with a clear message when the Google key is missing", async () => {
@@ -370,5 +399,15 @@ describe("index_inspection job", () => {
     expect(inspections).toBe(3);
     expect(r.status).toBe("partial");
     expect(r.errors!.at(-1)).toEqual({ step: "inspection", message: "Stopped after 3 consecutive failures" });
+  });
+});
+
+describe("preliminary Search Console note", () => {
+  it("labels ranges that reach Google's preliminary days only", async () => {
+    const { preliminaryNote } = await import("@/lib/format");
+    expect(preliminaryNote("2026-12-06", "2026-12-07")).toMatch(/preliminary/);
+    expect(preliminaryNote("2026-12-06", "2026-12-06")).toMatch(/preliminary/);
+    expect(preliminaryNote("2026-12-06", "2026-12-05")).toBeNull();
+    expect(preliminaryNote(null, "2026-12-07")).toBeNull();
   });
 });
