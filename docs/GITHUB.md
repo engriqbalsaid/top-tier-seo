@@ -69,8 +69,22 @@ Off by default. In **Draft for approval** mode the nightly `auto_optimize` job w
 descriptions for up to N pages scoring below the threshold (title or description must be the reason), plus one bundle of
 the best internal links, and leaves them in the Approval center. In **Fully automatic** mode it also approves them, and the
 `change_requests` job merges each pull request once it is at least 10 minutes old, every check run on its latest commit
-has passed, and GitHub reports no conflicts (it merges at that exact commit). A failed check, a conflict, or no checks
-within 2 hours marks the change **failed** and leaves the pull request open for a person.
+has passed, and GitHub reports no conflicts (it merges at that exact commit). A failed check, or no checks within 2 hours,
+marks the change **failed** and leaves the pull request open for a person.
+
+## Pull requests with conflicts are rebuilt, not resolved by hand
+
+Every title/description change edits `src/i18n/seo-overrides.json`, so open pull requests conflict once another one is
+merged. Resolving that in GitHub's editor has broken the file (a dropped `},`), which fails the website build. Instead,
+`change_requests` **rebuilds** a conflicted pull request (any mode, anyone's change): it points the `seo/cr-…` branch at the
+latest `main` and applies the same approved change again, so the pull request shows one clean commit and the website's
+checks run again. It never merges here and never writes to `main`. It is done once per new `main` commit and logged as
+`change_request.rebuilt`.
+
+A branch is rebuilt only if all its commits are the App's, GitHub Actions' (the Arabic sync) or merges of `main`. If a
+person committed anything else to it, nothing is discarded: the change request says so (and, in fully automatic mode, is
+marked failed) so a person can resolve it or close the pull request and submit the change again. **Don't resolve these
+conflicts by hand**: wait for the next 15-minute run.
 
 To use it: add **Checks: Read-only** to the App (App settings → Permissions) and accept the new permission on the
 installation (GitHub emails you, or Settings → Applications → Configure); add the `auto_optimize` cron line from
