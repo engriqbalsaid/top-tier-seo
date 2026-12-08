@@ -92424,7 +92424,7 @@ var mozWeekly = async (ctx) => {
   }
   const maxKw = numParam(ctx.params, "max_keywords", 100, 0, 5e3);
   const locale = typeof ctx.params.moz_locale === "string" ? ctx.params.moz_locale : "en-US";
-  if (maxKw > 0 && adsConfigured(ctx.env)) counts.keyword_metrics = "from Google Ads Keyword Planner (google_ads_keywords job)";
+  if (maxKw > 0 && await adsVolumesDelivered(ctx)) counts.keyword_metrics = "from Google Ads Keyword Planner (google_ads_keywords job)";
   else if (maxKw > 0) {
     await step("keyword_metrics", 1, async () => {
       const staleBefore = new Date(ctx.now().getTime() - 30 * 864e5).toISOString();
@@ -92468,6 +92468,13 @@ var mozWeekly = async (ctx) => {
     summary: `DA ${counts.domain_authority ?? "\u2013"}; ${counts.linking_domains ?? 0} linking domains (+${counts.referring_new ?? 0} / -${counts.referring_lost ?? 0}); ${counts.keywords_measured ?? 0} keywords${counts.keywords_without_moz_data ? ` (${counts.keywords_without_moz_data} without Moz data)` : ""}; ${rowsUsed} Moz rows`
   };
 };
+var ADS_HANDOVER_DAYS = 45;
+async function adsVolumesDelivered(ctx) {
+  if (!adsConfigured(ctx.env)) return false;
+  const since = new Date(ctx.now().getTime() - ADS_HANDOVER_DAYS * 864e5).toISOString();
+  const { data: data2, error: error62 } = await ctx.db.from("seo_keywords").select("id").eq("metrics_source", "google_ads:AE").gte("metrics_updated_at", since).limit(1);
+  return !error62 && (data2 ?? []).length > 0;
+}
 
 // src/lib/ai/claude.ts
 init_sdk();

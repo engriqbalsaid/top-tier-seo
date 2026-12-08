@@ -4,7 +4,7 @@ import { bareDomain, keywordMetrics, linkingDomains, MozApiError, MozShapeError,
 /** Moz error code for "No keyword metrics found for the provided query". */
 const NO_KEYWORD_DATA = "-32655";
 import { isoDate } from "@/lib/seo/dates";
-import type { TaskHandler } from "../tasks";
+import type { TaskContext, TaskHandler } from "../tasks";
 import { loadSettings, numParam } from "./common";
 
 /**
@@ -12,8 +12,10 @@ import { loadSettings, numParam } from "./common";
  *   1. Domain Authority, spam score and linking root domains for our site and each active competitor
  *   2. our linking domains (new / lost referring domains)
  *   3. each competitor's linking domains (for the link gap)
- *   4. search volume and difficulty for keywords without fresh metrics, only while Google Ads is not set up
- *      (once it is, keyword data comes from Keyword Planner and Moz rows are kept for backlinks)
+ *   4. search volume and difficulty for keywords without fresh metrics, until Google Ads Keyword Planner actually
+ *      delivers volumes (saved in the last 45 days). Being configured is not enough: with Explorer access, for
+ *      example, Keyword Planner is refused and Moz must keep supplying volumes. Once Google does, Moz rows are kept
+ *      for backlinks; if Google stops delivering for 45 days, Moz takes over again by itself.
  * A failing step is recorded and the remaining steps still run.
  */
 export const mozWeekly: TaskHandler = async (ctx) => {
@@ -87,7 +89,7 @@ export const mozWeekly: TaskHandler = async (ctx) => {
 
   const maxKw = numParam(ctx.params, "max_keywords", 100, 0, 5000);
   const locale = typeof ctx.params.moz_locale === "string" ? ctx.params.moz_locale : "en-US";
-  if (maxKw > 0 && adsConfigured(ctx.env)) counts.keyword_metrics = "from Google Ads Keyword Planner (google_ads_keywords job)";
+  if (maxKw > 0 && await adsVolumesDelivered(ctx)) counts.keyword_metrics = "from Google Ads Keyword Planner (google_ads_keywords job)";
   else if (maxKw > 0) {
     await step("keyword_metrics", 1, async () => {
       const staleBefore = new Date(ctx.now().getTime() - 30 * 86_400_000).toISOString();
@@ -133,3 +135,14 @@ export const mozWeekly: TaskHandler = async (ctx) => {
     summary: `DA ${counts.domain_authority ?? "–"}; ${counts.linking_domains ?? 0} linking domains (+${counts.referring_new ?? 0} / -${counts.referring_lost ?? 0}); ${counts.keywords_measured ?? 0} keywords${counts.keywords_without_moz_data ? ` (${counts.keywords_without_moz_data} without Moz data)` : ""}; ${rowsUsed} Moz rows`,
   };
 };
+
+/** Days Google Ads volumes count as "delivered" for the Moz hand-over. */
+export const ADS_HANDOVER_DAYS = 45;
+
+/** True when Google Ads is set up AND Keyword Planner saved volumes recently; only then does Moz stop fetching them. */
+export async function adsVolumesDelivered(ctx: Pick<TaskContext, "db" | "env" | "now">): Promise<boolean> {
+  if (!adsConfigured(ctx.env)) return false;
+  const since = new Date(ctx.now().getTime() - ADS_HANDOVER_DAYS * 86_400_000).toISOString();
+  const { data, error } = await ctx.db.from("seo_keywords").select("id").eq("metrics_source", "google_ads:AE").gte("metrics_updated_at", since).limit(1);
+  return !error && (data ?? []).length > 0;
+}
