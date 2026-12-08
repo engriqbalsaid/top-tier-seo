@@ -5,6 +5,7 @@ import {
   type LinkChange,
 } from "@/lib/changes/links";
 import { planLinkEdits } from "@/lib/runner/jobs/link-changes";
+import { keepPlaceable } from "@/lib/runner/jobs/technical-audit";
 import { changeRequests } from "@/lib/runner/jobs/change-requests";
 import type { TaskContext } from "@/lib/runner/tasks";
 
@@ -133,7 +134,7 @@ describe("planning the edits", () => {
     const plan = planLinkEdits(two, files, arText);
     expect(plan.applied.map((c) => c.suggestion_id)).toEqual(["s1", "s3"]);
     expect(plan.skipped.map((s) => [s.change.suggestion_id, s.problem])).toEqual([
-      ["s4", expect.stringMatching(/not found|already linked/)], ["s5", expect.stringMatching(/not found/)]]);
+      ["s4", expect.stringMatching(/already a link in that paragraph/)], ["s5", expect.stringMatching(/not found/)]]);
     expect(plan.fileEdits["src/lib/services-data.ts"]).toContain("We find [[hidden leaks|/blog/hidden-leaks]] with [[leak detection|/services/leak-detection-dubai]] first");
     // the Arabic translation follows both edits to the final key
     const final = P1.replace("hidden leaks", "[[hidden leaks|/blog/hidden-leaks]]").replace("leak detection", "[[leak detection|/services/leak-detection-dubai]]");
@@ -232,6 +233,27 @@ const linkCr = (o: Record<string, unknown>) => ({ id: "7a1b2c3d-1111-4111-8111-1
   changes: [change({}), change({ suggestion_id: "s5", anchor: "garden lighting", context: "…install garden lighting for villas…" })],
   pr_number: null, branch: null, merged_at: null, approved_by: "u1", last_check: null, ...o });
 
+describe("link suggestions: only where a link can be added", () => {
+  const page = (id: string, path: string, text = "") => [id, { id, locale: "en", path, url: `${SITE}${path}`, alternate_page_id: null, text }] as const;
+  const pages = new Map([
+    page("src", "/services/plumbing-dubai", `${QA} ${P1} Mirdif villas often run several split units. A yearly maintenance contract keeps them serviced before summer.`),
+    page("leak", "/services/leak-detection-dubai"), page("amc", "/maintenance-contracts"), page("heat", "/services/water-heater-repair-dubai"),
+  ]);
+  const sugg = (target: string, anchor: string, context: string) => ({ source_page_id: "src", target_page_id: target, anchor_text: anchor, context, reason: "r", score: 1 });
+
+  it("keeps a phrase in normal text, and drops one in text shown without links or already linked", () => {
+    const rows = [
+      sugg("leak", "leak detection", QA),          // first in the summary box (no links there), later in a normal paragraph
+      sugg("amc", "maintenance contract", "A yearly maintenance contract keeps them serviced before summer."), // already a link
+      sugg("heat", "relief valve", "the pressure relief valve checked on every visit"), // normal text
+      sugg("heat", "same day with a written quote", QA), // only in the summary box
+    ];
+    const kept = keepPlaceable(rows, pages, { files, ar: arText }, 10);
+    expect(kept.map((k) => k.anchor_text)).toEqual(["leak detection", "relief valve"]);
+    expect(keepPlaceable(rows, pages, { files, ar: arText }, 1)).toHaveLength(1);
+  });
+});
+
 describe("change_requests job: internal links", () => {
   it("opens a pull request that edits the data file and ar.json, listing the link it could not place", async () => {
     const { db, ops } = fakeDb([linkCr({ status: "approved" })]);
@@ -266,6 +288,36 @@ describe("change_requests job: internal links", () => {
     expect(prBody).toMatch(/Not added automatically[\s\S]*garden lighting/);
     const upd = ops.find((o) => o.table === "change_requests")!.payload as Record<string, unknown>;
     expect(upd).toMatchObject({ status: "pr_opened", pr_number: 160, last_check: { applied: ["s1"], skipped: [{ suggestion_id: "s5" }] } });
+    // the link that could not be placed goes back to the suggestions list (the next audit re-checks it)
+    expect(ops.find((o) => o.table === "internal_link_suggestions")).toMatchObject({ payload: { status: "new" }, ids: ["s5"] });
+  });
+
+  it("fails a change whose links cannot be placed, and returns its suggestions to the list", async () => {
+    const cr = linkCr({ status: "approved", changes: [
+      change({ suggestion_id: "c1", anchor: "leak detection", context: "Our plumbers handle leak detection and repairs across Dubai, usually the same day" }),
+      change({ suggestion_id: "c2", anchor: "maintenance contract", target_path: "/maintenance-contracts", link_href: "/maintenance-contracts",
+        context: "Mirdif villas often run several split units. A yearly maintenance contract keeps them serviced before summer." }),
+    ] });
+    const { db, ops } = fakeDb([cr]);
+    const f = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      if (url.endsWith("/access_tokens")) return json({ token: "t" });
+      if (url === `${GH}/git/ref/heads/main`) return json({ object: { sha: "m" } });
+      if (url === `${GH}/git/trees/main?recursive=1`) return json({ tree: Object.keys(files).map((path) => ({ path, type: "blob" })) });
+      const m = url.match(/\/contents\/(.+?)\?ref=main$/);
+      if (m) {
+        const path = decodeURIComponent(m[1]);
+        if (path === "src/i18n/ar.json") return new Headers(init.headers).get("accept") === "application/vnd.github.raw" ? new Response(arText) : json({ encoding: "none", content: "", sha: "a" });
+        return json({ encoding: "base64", content: b64((files as Record<string, string>)[path]), sha: "x" });
+      }
+      return json({ message: "Not Found" }, 404);
+    }) as typeof fetch;
+    const r = await changeRequests(ctx(db, f));
+    expect(r.counts).toMatchObject({ failed: 1 });
+    expect(ops.find((o) => o.table === "internal_link_suggestions")).toMatchObject({ payload: { status: "new" }, ids: ["c1", "c2"] });
+    const upd = ops.find((o) => o.table === "change_requests")!.payload as Record<string, unknown>;
+    expect(upd.status).toBe("failed");
+    expect(String(upd.error)).toMatch(/"quickAnswer"\) is shown on the page without link support[\s\S]*the phrase is already a link in that paragraph/);
   });
 
   it("verifies the placed links after the merge and marks the suggestions done", async () => {

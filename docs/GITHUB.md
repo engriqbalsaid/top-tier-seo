@@ -60,6 +60,12 @@ the same approval steps. The pull request:
 * only edits text the website already shows with links (a field with at least two links in the same file), so markup
   can never appear as plain text; anything else is listed in the pull request as "add by hand".
 
+Suggestions are checked against the website's code on `main` when the technical audit rebuilds them (with the GitHub App
+set up): only links a pull request can really add are offered. Phrases in cards, menus, buttons or summary boxes, and
+phrases that are already a link, are left out. If a change still cannot be placed (the website changed in between), it
+fails with the reason for each link, and its suggestions go back to the list for the next audit to re-check. Without
+the GitHub App the suggestions are not checked.
+
 After the merge the job checks each source page shows the link, and fails the change if link markup is visible as text.
 The technical audit also flags "Link markup visible as text" on any page.
 

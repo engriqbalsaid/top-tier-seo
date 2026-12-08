@@ -21,8 +21,34 @@ type Fail = (cr: { id: string; title: string }, message: string) => Promise<void
  * around later occurrences of the anchor on the live page: the first occurrence is often in a summary box that is
  * shown without links, while a later one sits in a normal paragraph.
  */
+// The translations file parsed once per version (read only: planLinkEdits copies it before adding entries).
+let arCache: { text: string; map: ReturnType<typeof arEntries> } | null = null;
+function arIndex(text: string) {
+  if (arCache?.text !== text) arCache = { text, map: arEntries(text) };
+  return arCache.map;
+}
+
+// Every place an English text is used (an Arabic translation is shown wherever its English text is), per set of
+// files. Field names are looked up only for the texts asked about: finding one means scanning back through the file.
+const usesCache = new WeakMap<Record<string, string>, Map<string, { file: string; start: number }[]>>();
+function textUses(files: Record<string, string>) {
+  let byKey = usesCache.get(files);
+  if (!byKey) {
+    byKey = new Map();
+    for (const [file, src] of Object.entries(files)) {
+      for (const l of stringLiterals(src)) {
+        const k = hashText(l.value);
+        byKey.set(k, [...(byKey.get(k) ?? []), { file, start: l.start }]);
+      }
+    }
+    usesCache.set(files, byKey);
+  }
+  const index = byKey;
+  return { get: (key: string) => index.get(key)?.map((u) => ({ file: u.file, field: fieldOf(files[u.file], u.start) })) };
+}
+
 export function planLinkEdits(changes: LinkChange[], files: Record<string, string>, arText: string, alternatives: Map<string, string[]> = new Map()) {
-  const ar = arEntries(arText);
+  const ar = arIndex(arText);
   const arSet: Record<string, string> = {};
   const arValue = (key: string) => arSet[key] ?? ar.get(key)?.value;
   // current raw text of each edited literal, by file and position (several links may land in one paragraph)
@@ -30,14 +56,7 @@ export function planLinkEdits(changes: LinkChange[], files: Record<string, strin
   const applied: LinkChange[] = [], skipped: { change: LinkChange; problem: string }[] = [];
   // Only text the website already shows with links may get one (English and, via its English source, Arabic).
   const rich = richFields(files);
-  // Every place an English text is used (an Arabic translation is shown wherever its English text is).
-  const usesByKey = new Map<string, { file: string; field: string | null }[]>();
-  for (const [file, src] of Object.entries(files)) {
-    for (const l of stringLiterals(src)) {
-      const k = hashText(l.value);
-      usesByKey.set(k, [...(usesByKey.get(k) ?? []), { file, field: fieldOf(src, l.start) }]);
-    }
-  }
+  const usesByKey = textUses(files);
 
   for (const c of changes) {
     if (c.locale === "en") {
@@ -120,14 +139,41 @@ async function liveAlternatives(ctx: TaskContext, changes: LinkChange[]): Promis
   return out;
 }
 
-/** The file edits that place a link change's links on top of `ref` (main), or why none could be placed. */
-export async function linkEdits(ctx: TaskContext, cr: LinkCr, repo: WebsiteRepo, ref = BASE_BRANCH) {
+/** The website's English data files and Arabic translations on `ref`, which hold the text links are added to. */
+export async function websiteTexts(repo: WebsiteRepo, ref = BASE_BRANCH): Promise<{ files: Record<string, string>; ar: string } | null> {
   // The English data files are needed for Arabic links too: they tell which texts the website shows with links.
   const files: Record<string, string> = {};
   const paths = (await repo.listFiles(ref, DATA_FOLDERS)).filter((p) => p.endsWith(".ts"));
   for (const p of paths) files[p] = (await repo.readFile(p, ref))?.text ?? "";
   const ar = await repo.readFile(AR_FILE, ref);
-  if (!ar) return { error: `The website has no ${AR_FILE}.` } as const;
+  return ar ? { files, ar: ar.text } : null;
+}
+
+/**
+ * Which link changes the website's code can take: the same check the pull request makes, so a suggestion is only
+ * offered where a link can really be added (not in card or menu text, not where the phrase is already a link).
+ * `pageText` is each source page's crawled text, used to try every place the phrase appears.
+ */
+export function placeable(changes: LinkChange[], texts: { files: Record<string, string>; ar: string }, pageText: (url: string) => string | undefined) {
+  const alternatives = new Map<string, string[]>();
+  for (const c of changes) {
+    const t = pageText(c.source_url);
+    if (t) alternatives.set(c.suggestion_id, contextsAround(t, c.anchor));
+  }
+  return planLinkEdits(changes, texts.files, texts.ar, alternatives);
+}
+
+/** Suggestions of a link change that did not make it into a pull request go back to the list. */
+export async function releaseSuggestions(ctx: TaskContext, ids: string[]) {
+  if (!ids.length || ctx.dryRun) return;
+  await ctx.db.from("internal_link_suggestions").update({ status: "new" }).in("id", ids).eq("status", "planned");
+}
+
+/** The file edits that place a link change's links on top of `ref` (main), or why none could be placed. */
+export async function linkEdits(ctx: TaskContext, cr: LinkCr, repo: WebsiteRepo, ref = BASE_BRANCH) {
+  const texts = await websiteTexts(repo, ref);
+  if (!texts) return { error: `The website has no ${AR_FILE}.` } as const;
+  const { files } = texts, ar = { text: texts.ar };
   const plan = planLinkEdits(cr.changes, files, ar.text, await liveAlternatives(ctx, cr.changes));
   if (!plan.applied.length) {
     return { error: `None of the links could be placed: ${plan.skipped.map((s) => `"${s.change.anchor}" on ${s.change.source_path}: ${s.problem}`).join("; ")}` } as const;
@@ -156,8 +202,13 @@ export async function openLinkPullRequest(ctx: TaskContext, cr: LinkCr, getRepo:
   const mainSha = await repo.branchSha(BASE_BRANCH);
   if (!mainSha) throw new Error("The website repository has no main branch");
   const edits = await linkEdits(ctx, cr, repo);
-  if ("error" in edits) return fail(cr, edits.error!);
+  if ("error" in edits) {
+    // the next audit offers them again only where the website can take the link
+    await releaseSuggestions(ctx, cr.changes.map((c) => c.suggestion_id));
+    return fail(cr, edits.error!);
+  }
   const { plan, writes } = edits;
+  await releaseSuggestions(ctx, plan.skipped.map((s) => s.change.suggestion_id));
 
   const text = linkPullRequestText(cr, plan.applied, plan.skipped, ctx.env.APP_URL);
   if (!(await repo.branchSha(text.branch))) await repo.createBranch(text.branch, mainSha);
