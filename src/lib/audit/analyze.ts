@@ -13,6 +13,7 @@ export interface FetchInfo {
   status: number;
   finalUrl: string;
   redirectChain: string[];        // URLs visited before the final one
+  redirectStatuses?: number[];    // HTTP status of each redirect in redirectChain (301, 308, 302…)
   responseMs: number;
   bytes: number;
   xRobotsTag: string | null;
@@ -43,6 +44,13 @@ export const ISSUE_INFO: Record<string, { title: string; fix: string }> = {
   hreflang_xdefault_missing: { title: "No x-default hreflang", fix: "Add hreflang=\"x-default\" pointing to the English page." },
   lang_mismatch: { title: "HTML language or direction does not match the page", fix: "Arabic pages need lang=\"ar\" and dir=\"rtl\"; English pages lang=\"en\"." },
   thin_content: { title: "Very little text (under 250 words)", fix: "Add useful, specific content: what is included, prices, areas served, FAQs." },
+  near_duplicate: { title: "Near-duplicate of another page", fix: "Most of the text is the same as another page in the same language (5-word passages compared). Rewrite it with facts specific to this page, or merge the two pages and redirect one." },
+  google_canonical_other: { title: "Google chose a different canonical", fix: "Search Console's URL Inspection says Google treats this page as a duplicate or picked another URL as canonical. Make the content clearly distinct, link to the page internally, or redirect it to the page Google chose." },
+  old_url_impressions: { title: "Old URL still shown in Google (redirects correctly)", fix: "Nothing to fix on the site: the old URL redirects in one permanent hop. Google moves the impressions to the new page as it recrawls; Search Console > Pages > Validate fix can speed this up." },
+  old_url_not_redirected: { title: "Old URL still shown in Google and not redirected", fix: "This URL is not in the sitemap but still loads (HTTP 200), so it competes with the current page. Add a 301 redirect to the current page." },
+  old_url_error: { title: "Old URL still shown in Google returns an error", fix: "Searchers land on an error page. Add a 301 redirect to the closest current page." },
+  old_url_redirect_chain: { title: "Old URL redirects through more than one hop", fix: "Point the old URL straight to the final page with a single 301." },
+  old_url_temporary_redirect: { title: "Old URL uses a temporary redirect (302/307)", fix: "Use a permanent 301 so Google moves the URL's signals to the new page." },
   images_missing_alt: { title: "Images without alt text", fix: "Describe each meaningful image in its alt attribute (in the page's language)." },
   raw_link_markup: { title: "Link markup visible as text", fix: "Visitors see \"[[text|/path]]\" instead of a link: the website shows this text without link support. Render it with renderRichText or remove the markup." },
   schema_invalid: { title: "Structured data (JSON-LD) cannot be read", fix: "Fix the JSON syntax; test with Google's Rich Results Test." },
@@ -154,7 +162,7 @@ export function analyzePage(html: string, page: PageMeta, fetch: FetchInfo, site
   if (page.locale === "ar" ? !(htmlLang?.startsWith("ar") && htmlDir === "rtl") : !htmlLang?.startsWith("en")) {
     add("lang_mismatch", "warning", { lang: htmlLang, dir: htmlDir });
   }
-  if (wordCount < 250 && page.page_type !== "home") add("thin_content", "info", { words: wordCount });
+  if (wordCount < 250 && page.page_type !== "home") add("thin_content", "warning", { words: wordCount });
   if (imagesMissingAlt > 0) add("images_missing_alt", "info", { count: imagesMissingAlt, of: images.length });
   if (schema.invalid > 0) add("schema_invalid", "warning", { blocks: schema.invalid });
   else if (schema.types.length === 0) add("schema_missing", "info");

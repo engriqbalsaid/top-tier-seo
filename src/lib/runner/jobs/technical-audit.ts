@@ -1,5 +1,6 @@
 import { analyzePage, type Issue } from "@/lib/audit/analyze";
 import { fetchOwnPage } from "@/lib/audit/fetch-page";
+import { classifyOldUrl, NEAR_DUPLICATE_CODES, nearDuplicates, urlKey, type OldUrl } from "@/lib/audit/findings";
 import { buildSuggestions, type Suggestion, type SuggestTarget } from "@/lib/audit/suggest";
 import type { LinkChange } from "@/lib/changes/links";
 import { websiteRepo } from "@/lib/github/app";
@@ -51,18 +52,82 @@ export const technicalAudit: TaskHandler = async (ctx) => {
   };
   await Promise.all(Array.from({ length: concurrency }, worker));
 
+  // site-wide findings: near-duplicate pages, and old URLs Google still shows
+  const findings: Record<string, number> = {};
+  if (!ctx.signal.aborted && !ctx.dryRun) {
+    try { Object.assign(findings, await refreshNearDuplicates(ctx)); } catch (e) { errors.push({ page: "(near-duplicates)", message: (e as Error).message }); }
+  }
+  if (!ctx.signal.aborted && !ctx.dryRun) {
+    const maxOld = numParam(ctx.params, "max_old_urls", 300, 0, 2000);
+    try { Object.assign(findings, await checkOldUrls(ctx, site, maxOld, concurrency)); } catch (e) { errors.push({ page: "(old URLs)", message: (e as Error).message }); }
+  }
+
   let suggestions: number | null = null;
   if (!ctx.signal.aborted && !ctx.dryRun) {
     try { suggestions = await refreshSuggestions(ctx, loadWebsiteTexts); } catch (e) { errors.push({ page: "(link suggestions)", message: (e as Error).message }); }
   }
   return {
     status: ctx.signal.aborted ? "partial" : errors.length && !audited ? "failed" : errors.length ? "partial" : "succeeded",
-    counts: { audited, unreachable: failed, issues_opened: opened, issues_resolved: resolved, link_suggestions: suggestions },
+    counts: { audited, unreachable: failed, issues_opened: opened, issues_resolved: resolved, link_suggestions: suggestions, ...findings },
     errors: errors.slice(0, 10),
     summary: `Audited ${audited} page(s): ${opened} new issue(s), ${resolved} resolved${failed ? `, ${failed} unreachable` : ""}` +
+      (findings.near_duplicates != null ? `; ${findings.near_duplicates} near-duplicate page(s)` : "") +
+      (findings.old_urls_checked != null ? `; ${findings.old_urls_checked} old URL(s) with impressions checked` : "") +
       (suggestions != null ? `; ${suggestions} link suggestion(s)` : ""),
   };
 };
+
+/** Compares the text of every crawled sitemap page with the others in its language and records near_duplicate issues. */
+async function refreshNearDuplicates(ctx: TaskContext): Promise<Record<string, number>> {
+  const [pagesRes, contentRes] = await Promise.all([
+    ctx.db.from("seo_pages").select("id, locale, path").eq("in_sitemap", true).is("removed_at", null).not("last_audited_at", "is", null).limit(5000),
+    ctx.db.from("page_content").select("page_id, text").limit(5000),
+  ]);
+  for (const r of [pagesRes, contentRes]) if (r.error) throw new Error(r.error.message);
+  const text = new Map((contentRes.data ?? []).map((c: { page_id: string; text: string }) => [c.page_id, c.text]));
+  const pages = ((pagesRes.data ?? []) as { id: string; locale: string; path: string }[])
+    .filter((p) => text.has(p.id)).map((p) => ({ ...p, text: text.get(p.id)! }));
+  const dups = nearDuplicates(pages);
+  const issues = dups.map((d) => ({ page_id: d.page_id, code: "near_duplicate", severity: "warning",
+    details: { similar_to: d.similar_to, similarity: `${Math.round(d.similarity * 100)}%`, unique_words: d.unique_words } }));
+  const { data, error } = await ctx.db.rpc("record_findings", { p_codes: [...NEAR_DUPLICATE_CODES], p_page_ids: pages.map((p) => p.id), p_issues: issues });
+  if (error) throw new Error(`record_findings: ${error.message}`);
+  const r = data as { opened: number; resolved: number };
+  return { near_duplicates: dups.length, near_duplicates_opened: r.opened, near_duplicates_resolved: r.resolved };
+}
+
+/**
+ * Fetches old URLs (not in the sitemap) that still had Search Console impressions in the last 28 days, records where
+ * each one ends up and any problem (not redirected, error, chain, temporary redirect). Checked longest ago first.
+ */
+async function checkOldUrls(ctx: TaskContext, site: URL, max: number, concurrency: number): Promise<Record<string, number>> {
+  if (max === 0) return {};
+  const [candRes, liveRes] = await Promise.all([
+    ctx.db.rpc("old_url_candidates", { p_days: 28, p_limit: max }),
+    ctx.db.from("seo_pages").select("url").eq("in_sitemap", true).is("removed_at", null).limit(10000),
+  ]);
+  for (const r of [candRes, liveRes]) if (r.error) throw new Error(r.error.message);
+  const live = new Set(((liveRes.data ?? []) as { url: string }[]).map((p) => urlKey(p.url)));
+  const queue = ((candRes.data ?? []) as { page_id: string; url: string; impressions: number; clicks: number }[])
+    .map((c): OldUrl => ({ id: c.page_id, url: c.url, impressions: Number(c.impressions), clicks: Number(c.clicks) }));
+  const rows: { page_id: string; final_url: string | null; issues: unknown[] }[] = [];
+  const worker = async () => {
+    for (let u = queue.shift(); u && !ctx.signal.aborted; u = queue.shift()) {
+      try {
+        const { info } = await fetchOwnPage(u.url, site.hostname, { fetchImpl: ctx.fetch, signal: ctx.signal });
+        rows.push({ page_id: u.id, final_url: info.redirectChain.length && !info.offsiteRedirect ? info.finalUrl : null, issues: classifyOldUrl(u, info, live) });
+      } catch (e) {
+        if (ctx.signal.aborted) break;
+        rows.push({ page_id: u.id, final_url: null, issues: classifyOldUrl(u, null, live, (e as Error).message) });
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, worker));
+  const { data, error } = await ctx.db.rpc("record_old_url_checks", { p_rows: rows, p_days: 28 });
+  if (error) throw new Error(`record_old_url_checks: ${error.message}`);
+  const r = data as { opened: number; resolved: number; resolved_stale: number };
+  return { old_urls_checked: rows.length, old_url_issues_opened: r.opened, old_url_issues_resolved: r.resolved + r.resolved_stale };
+}
 
 async function auditOne(ctx: TaskContext, p: PageRow, site: URL) {
   let issues: Issue[], audit: Record<string, unknown>, links: unknown[] | null = null, content: unknown = null, failed = false;
