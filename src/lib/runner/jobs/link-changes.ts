@@ -1,7 +1,7 @@
 // Internal-link change requests: opening the pull request and checking the live pages after the merge.
 import {
   AR_FILE, arEntries, checkLiveLink, editArJson, fieldOf, findArabicEntry, findEnglishLiteral, hashText, linkInRaw, linkProblems, linkPullRequestText,
-  contextsAround, isRich, richFields, stringLiterals, visibleMarkup,
+  contextsAround, findInTemplates, isRich, richFields, stringLiterals, TEMPLATE_FOLDERS, templateForKey, templateProblem, visibleMarkup,
   type LinkChange,
 } from "@/lib/changes/links";
 import { analyzePage } from "@/lib/audit/analyze";
@@ -163,6 +163,42 @@ export function placeable(changes: LinkChange[], texts: { files: Record<string, 
   return planLinkEdits(changes, texts.files, texts.ar, alternatives);
 }
 
+/** At most this many template files are read to explain skipped links (one API call each). */
+const MAX_TEMPLATE_FILES = 400;
+
+/** The website's page templates and components (.tsx under src/app and src/components) on `ref`. */
+export async function websiteTemplates(repo: WebsiteRepo, ref = BASE_BRANCH): Promise<Record<string, string>> {
+  const paths = (await repo.listFiles(ref, TEMPLATE_FOLDERS, true)).filter((p) => p.endsWith(".tsx")).slice(0, MAX_TEMPLATE_FILES);
+  const out: Record<string, string> = {};
+  for (const p of paths) out[p] = (await repo.readFile(p, ref))?.text ?? "";
+  return out;
+}
+
+const NOT_IN_DATA = /^the paragraph was not found in the website's data files|^the Arabic text's English source was not found/;
+
+/**
+ * Says which page template holds the text of links that could not be placed because their paragraph is not in a data
+ * file, so the person knows where to add them by hand. Other reasons are kept as they are.
+ */
+export function explainTemplateSkips(skipped: { change: LinkChange; problem: string }[], templates: Record<string, string>, arText: string,
+  alternatives: Map<string, string[]> = new Map()) {
+  const ar = arIndex(arText);
+  return skipped.map((s) => {
+    if (!NOT_IN_DATA.test(s.problem)) return s;
+    const c = s.change;
+    for (const ctx of [c.context, ...(alternatives.get(c.suggestion_id) ?? [])]) {
+      let file: string | null = null;
+      if (c.locale === "en") file = findInTemplates(templates, c.anchor, ctx);
+      else {
+        const entry = findArabicEntry(ar, c.anchor, ctx);
+        if (!("problem" in entry)) file = templateForKey(templates, entry.key);
+      }
+      if (file) return { ...s, problem: templateProblem(file) };
+    }
+    return s;
+  });
+}
+
 /** Suggestions of a link change that did not make it into a pull request go back to the list. */
 export async function releaseSuggestions(ctx: TaskContext, ids: string[]) {
   if (!ids.length || ctx.dryRun) return;
@@ -174,9 +210,14 @@ export async function linkEdits(ctx: TaskContext, cr: LinkCr, repo: WebsiteRepo,
   const texts = await websiteTexts(repo, ref);
   if (!texts) return { error: `The website has no ${AR_FILE}.` } as const;
   const { files } = texts, ar = { text: texts.ar };
-  const plan = planLinkEdits(cr.changes, files, ar.text, await liveAlternatives(ctx, cr.changes));
+  const alternatives = await liveAlternatives(ctx, cr.changes);
+  const plan = planLinkEdits(cr.changes, files, ar.text, alternatives);
+  if (plan.skipped.some((x) => NOT_IN_DATA.test(x.problem))) {
+    try { plan.skipped = explainTemplateSkips(plan.skipped, await websiteTemplates(repo, ref), ar.text, alternatives); }
+    catch (e) { ctx.log("template_scan_failed", { message: (e as Error).message }); }
+  }
   if (!plan.applied.length) {
-    return { error: `None of the links could be placed: ${plan.skipped.map((s) => `"${s.change.anchor}" on ${s.change.source_path}: ${s.problem}`).join("; ")}` } as const;
+    return { error: `None of the links could be placed: ${plan.skipped.map((s) => `"${s.change.anchor}" on ${s.change.source_path}: ${s.problem}`).join("; ")}`, skipped: plan.skipped } as const;
   }
   const writes: [string, string][] = [...Object.entries(plan.fileEdits), ...(plan.arNew ? [[AR_FILE, plan.arNew] as [string, string]] : [])];
   return { plan, writes } as const;
@@ -205,7 +246,14 @@ export async function openLinkPullRequest(ctx: TaskContext, cr: LinkCr, getRepo:
   if ("error" in edits) {
     // the next audit offers them again only where the website can take the link
     await releaseSuggestions(ctx, cr.changes.map((c) => c.suggestion_id));
-    return fail(cr, edits.error!);
+    if (!edits.skipped?.length) return fail(cr, edits.error!);
+    // Nothing to publish (e.g. every phrase is in a page template): close with the reasons instead of failing.
+    counts.closed = (counts.closed ?? 0) + 1;
+    return update(cr, {
+      status: "closed", error: null, last_check: linkCheck({ applied: [], skipped: edits.skipped }),
+      status_note: `No link could be added automatically, so no pull request was opened. Add them by hand or dismiss them: ${
+        edits.skipped.map((x) => `"${x.change.anchor}" on ${x.change.source_path}: ${x.problem}`).join("; ")}`.slice(0, 2000),
+    }, "change_request.closed");
   }
   const { plan, writes } = edits;
   await releaseSuggestions(ctx, plan.skipped.map((s) => s.change.suggestion_id));

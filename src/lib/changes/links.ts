@@ -201,6 +201,34 @@ export function findEnglishLiteral(files: Record<string, string>, anchor: string
   return { hit: best[0] };
 }
 
+/** Folders whose .tsx files are the website's page templates and components (their text is in t("…") strings). */
+export const TEMPLATE_FOLDERS = ["src/app", "src/components"];
+
+export const templateProblem = (file: string) =>
+  `the text is in the page template ${file}, not in a data file (the dashboard only edits data files; add it in the template, English and Arabic)`;
+
+/**
+ * The template or component that shows this paragraph, when it is not in the data files: the anchor inside a string
+ * whose surrounding text matches the suggestion's context (same rule as findEnglishLiteral).
+ */
+export function findInTemplates(templates: Record<string, string>, anchor: string, context: string): string | null {
+  let best: { file: string; score: number } | null = null;
+  for (const [file, src] of Object.entries(templates)) {
+    for (const l of stringLiterals(src)) {
+      if (anchorPosition(l.raw, anchor) < 0) continue;
+      const score = contextScore(stripMarkup(l.value), anchor, context);
+      if (score >= MIN_CONTEXT_MATCH && (!best || score > best.score)) best = { file, score };
+    }
+  }
+  return best?.file ?? null;
+}
+
+/** The template or component that uses the English text with this translations key (an Arabic paragraph's source). */
+export function templateForKey(templates: Record<string, string>, key: string): string | null {
+  for (const [file, src] of Object.entries(templates)) if (stringLiterals(src).some((l) => hashText(l.value) === key)) return file;
+  return null;
+}
+
 /** The raw literal with the anchor wrapped in link markup (the page's own letter case is kept). */
 export function linkInRaw(raw: string, anchor: string, href: string): string | null {
   const i = anchorPosition(raw, anchor);
