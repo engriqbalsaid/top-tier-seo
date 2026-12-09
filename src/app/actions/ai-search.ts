@@ -54,10 +54,11 @@ export async function setVisibilityPromptTarget(_: ActionState, formData: FormDa
   const id = z.uuid().safeParse(formData.get("id"));
   if (!id.success) return { ok: false, message: "Invalid request." };
   const raw = String(formData.get("target") ?? "").trim().slice(0, 500);
-  let update: { target_page_id: string | null; target_method: "manual" | null };
+  // target_path: null, so a starter question's planned page no longer overrides the person's choice
+  let update: { target_page_id: string | null; target_method: "manual" | null; target_path: null };
   let label = raw;
-  if (!raw) update = { target_page_id: null, target_method: null };
-  else if (raw.toLowerCase() === "none") update = { target_page_id: null, target_method: "manual" };
+  if (!raw) update = { target_page_id: null, target_method: null, target_path: null };
+  else if (raw.toLowerCase() === "none") update = { target_page_id: null, target_method: "manual", target_path: null };
   else {
     let path = raw;
     try { path = new URL(raw, "https://x.invalid").pathname; } catch { /* keep */ }
@@ -67,7 +68,7 @@ export async function setVisibilityPromptTarget(_: ActionState, formData: FormDa
     const { data: page } = await ctx.supabase.from("seo_pages").select("id, path, locale").eq("path", path).is("removed_at", null).maybeSingle();
     if (!page) return { ok: false, fieldErrors: { target: `No page with the address ${path}` } };
     if (q && page.locale !== q.locale) return { ok: false, fieldErrors: { target: `Pick a page in the question's language (${q.locale === "ar" ? "Arabic" : "English"})` } };
-    update = { target_page_id: page.id, target_method: "manual" };
+    update = { target_page_id: page.id, target_method: "manual", target_path: null };
     label = page.path;
   }
   const { error } = await ctx.supabase.from("ai_visibility_prompts").update(update).eq("id", id.data);

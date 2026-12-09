@@ -93076,13 +93076,21 @@ function priorityPages(statuses) {
   return out;
 }
 async function assignPromptTargets(db) {
-  const { data: prompts } = await db.from("ai_visibility_prompts").select("id, prompt, locale").is("target_page_id", null).is("target_method", null);
+  const { data: prompts } = await db.from("ai_visibility_prompts").select("id, prompt, locale, target_path").is("target_page_id", null).is("target_method", null);
   const list = prompts ?? [];
   if (!list.length) return { checked: 0, assigned: 0 };
   const { data: pages } = await db.from("seo_pages").select("id, path, locale, page_type, title, h1").is("removed_at", null).eq("in_sitemap", true).limit(5e3);
+  const all = pages ?? [];
   let assigned = 0;
   for (const p of list) {
-    const m = textMatch(p.prompt, p.locale, pages ?? []);
+    if (p.target_path) {
+      const page = all.find((x) => x.path === p.target_path && x.locale === p.locale);
+      if (!page) continue;
+      const { error: error63 } = await db.from("ai_visibility_prompts").update({ target_page_id: page.id, target_method: "manual" }).eq("id", p.id);
+      if (!error63) assigned++;
+      continue;
+    }
+    const m = textMatch(p.prompt, p.locale, all);
     if (!m) continue;
     const { error: error62 } = await db.from("ai_visibility_prompts").update({ target_page_id: m.page_id, target_method: "auto" }).eq("id", p.id);
     if (!error62) assigned++;

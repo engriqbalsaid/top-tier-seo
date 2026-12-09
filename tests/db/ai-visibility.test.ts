@@ -18,7 +18,7 @@ beforeAll(async () => {
 describe("AI visibility", () => {
   it("ships starter questions in English and Arabic", async () => {
     const rows = await q<{ locale: string; n: number }>("select locale, count(*)::int n from public.ai_visibility_prompts group by locale order by locale");
-    expect(rows).toEqual([{ locale: "ar", n: 3 }, { locale: "en", n: 6 }]);
+    expect(rows).toEqual([{ locale: "ar", n: 13 }, { locale: "en", n: 16 }]);
   });
 
   it("lets editors manage questions, admins delete them, and nobody but the server write checks", async () => {

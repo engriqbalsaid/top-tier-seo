@@ -24,7 +24,7 @@ interface Check {
   competitors_mentioned: string[]; answer: string; error: string | null; searches: number; cost_usd: number; cited_urls: string[];
 }
 interface Prompt {
-  id: string; prompt: string; locale: string; topic: string | null; active: boolean; target_method: string | null;
+  id: string; prompt: string; locale: string; topic: string | null; active: boolean; target_method: string | null; target_path: string | null;
   target: { id: string; path: string; url: string } | null;
 }
 const TONE: Record<CitationStatus, "success" | "warning" | "error" | "neutral"> = {
@@ -47,7 +47,7 @@ export default async function AiSearchPage() {
   const canEdit = roleAtLeast(profile?.role, "editor"), isAdmin = roleAtLeast(profile?.role, "admin");
   const [{ data: ov }, { data: prompts }, { data: checks }, { data: ready }, { data: budget }] = await Promise.all([
     supabase.rpc("ai_visibility_overview", { p_days: 90 }),
-    supabase.from("ai_visibility_prompts").select("id, prompt, locale, topic, active, target_method, target:seo_pages(id, path, url)").order("locale").order("created_at"),
+    supabase.from("ai_visibility_prompts").select("id, prompt, locale, topic, active, target_method, target_path, target:seo_pages(id, path, url)").order("locale").order("created_at"),
     supabase.from("ai_visibility_checks").select("prompt_id, checked_at, brand_mentioned, site_cited, cited_domains, cited_urls, competitors_mentioned, answer, error, searches, cost_usd")
       .order("checked_at", { ascending: false }).limit(500),
     supabase.from("ai_readiness_checks").select("checked_at, llms_txt, robots, schema").order("checked_at", { ascending: false }).limit(1).maybeSingle(),
@@ -179,6 +179,7 @@ export default async function AiSearchPage() {
                         <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-ink-600">
                           <span>Page that should answer it:</span>
                           {p.target ? <Link href={`/content/${p.target.id}`} className="font-medium text-ink-800 hover:underline" dir="auto">{p.target.path}</Link>
+                            : p.target_path ? <span className="text-ink-500" dir="auto"><bdi>{p.target_path}</bdi> <span className="text-ink-400">(planned: linked after the next sitemap import)</span></span>
                             : <span className="text-ink-400">{p.target_method === "manual" ? "none" : "not matched yet"}</span>}
                           {p.target && <span className="text-ink-400">({p.target_method === "manual" ? "chosen" : "matched automatically"})</span>}
                           {p.target && <Badge tone={TONE[st]}>{STATUS_LABEL[st]}</Badge>}
