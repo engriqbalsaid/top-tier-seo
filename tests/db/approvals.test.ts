@@ -60,7 +60,7 @@ describe("change requests", () => {
     await expect(setStatus(null, cr.id, "draft")).rejects.toThrow(/not allowed: verified → draft/);
 
     const events = await asUser(viewer, () => q<{ from_status: string | null; to_status: string; actor_type: string; actor_id: string | null; note: string | null }>(
-      "select from_status, to_status, actor_type, actor_id, note from public.approval_events where change_request_id = $1 order by created_at, to_status", [cr.id]));
+      "select from_status, to_status, actor_type, actor_id, note from public.approval_events where change_request_id = $1 order by created_at, array_position(array['draft', 'pending_approval', 'approved', 'pr_opened', 'merged', 'verified'], to_status)", [cr.id]));
     expect(events.map((e) => [e.from_status, e.to_status, e.actor_type])).toEqual([
       [null, "draft", "user"], ["draft", "pending_approval", "user"], ["pending_approval", "approved", "user"],
       ["approved", "pr_opened", "system"], ["pr_opened", "merged", "system"], ["merged", "verified", "system"]]);
