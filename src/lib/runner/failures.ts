@@ -1,7 +1,7 @@
 // Why a scheduled job failed, in plain language, and whether trying again soon can help.
 // Used by the runner (retries, alert emails) and by Settings (failure list). No server-only imports.
 
-export type FailureKind = "retired" | "timeout" | "setup" | "credentials" | "quota" | "network" | "error";
+export type FailureKind = "retired" | "timeout" | "setup" | "api_disabled" | "credentials" | "quota" | "network" | "error";
 
 export const FAILURE_KINDS: Record<FailureKind, { label: string; fix: string }> = {
   retired: {
@@ -15,6 +15,10 @@ export const FAILURE_KINDS: Record<FailureKind, { label: string; fix: string }> 
   setup: {
     label: "Database not up to date",
     fix: "The job needs a database table or function that does not exist yet. Apply the newest migrations in Supabase → SQL editor (oldest first), then run the job again.",
+  },
+  api_disabled: {
+    label: "Google API not enabled",
+    fix: "The credentials work, but the Google Cloud project has this API switched off. Open the link in the message (or Google Cloud → APIs & Services → Library, same project), click Enable, wait about 5 minutes and run the job again. Business Profile APIs also need Google's API access approval first (docs/GOOGLE.md).",
   },
   credentials: {
     label: "Missing or rejected credentials",
@@ -62,6 +66,7 @@ export function redact(s: string): string {
 
 const RULES: [FailureKind, RegExp][] = [
   ["setup", /(relation|function|column|table) [^ ]+ does not exist|could not find the (function|table)|schema cache|PGRST20[0-9]|42883|42P01|42703/i],
+  ["api_disabled", /has not been used in project|SERVICE_DISABLED|accessNotConfigured|API has not been enabled|it is disabled\. Enable it/i],
   ["credentials", /\b(401|403)\b|unauthori[sz]ed|forbidden|invalid_grant|invalid[_ ]client|permission|access denied|not configured|is missing|missing (an? )?(api )?(key|token|secret|credential)|api key|refresh token|_API_KEY|_TOKEN\b|credentials/i],
   ["quota", /\b429\b|quota|rate.?limit|too many requests|budget/i],
   ["network", /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network|timed? ?out|\b50[0234]\b|bad gateway|service unavailable|internal server error/i],
