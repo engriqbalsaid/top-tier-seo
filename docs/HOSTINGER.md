@@ -122,6 +122,21 @@ Implemented so far: `gsc_sync`, `ga4_sync`, `index_inspection` (set up with `doc
 `rank_tracking` (set up with `docs/MOZ.md`), and `technical_audit`, `pagespeed` (phase 4: run `index_inspection` first so the
 audit knows the pages; `pagespeed` uses `PAGESPEED_API_KEY`). `report_daily` and `report_weekly` (phase 5) use `ANTHROPIC_API_KEY` and, for email, `RESEND_API_KEY` and `NOTIFY_EMAIL_FROM`; without a Claude key they still save the figures.
 
+### Failures, retries and alerts
+
+* **Settings → Job failures** lists every failed or timed-out run of the last 7 days, grouped by job and reason
+  (missing credentials, quota, provider/network error, did not finish in time, database not up to date, retired
+  job), with the fix and whether the job has worked since. The dashboard's "failed in 7 days" links there.
+* **Retries:** jobs that only read data or redo the same work (`gsc_sync`, `ga4_sync`, `index_inspection`,
+  `index_submit`, `moz_weekly`, `rank_tracking`, `technical_audit`, `pagespeed`) retry temporary provider and network
+  errors (5xx, 429, connection errors) up to 2 times inside the same run, waiting 30 s and then 2 min, while the
+  25-minute limit allows. Set `max_retries` (0–3) in a job's params to change it. Missing keys are never retried. Jobs that
+  spend AI money, open pull requests or send email are not retried; they run again at their next scheduled time.
+* **Alert email:** when a job fails 3 times in a row (Settings → Site configuration; 2–10), the report recipients get
+  one email with the reason and fix, at most once a day per job. It needs `RESEND_API_KEY` and `NOTIFY_EMAIL_FROM`;
+  without them the alert is still listed under Job failures with the reason it was not emailed.
+* `google_ads_keywords` is retired (keyword data comes from Moz). If its cron line is still in hPanel, delete it.
+
 ## 4. Updates and rollback
 
 * Normal flow: work on a branch → pull request → checks pass → merge to `main` → Hostinger redeploys.

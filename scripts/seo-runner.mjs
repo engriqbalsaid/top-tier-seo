@@ -21182,10 +21182,10 @@ var init_poller = __esm({
                   log2.error("poll failed permanently, stopping poller", { error: String(e) });
                   throw e;
                 }
-                const wait = applyJitter(backoff2(attempt));
-                log2.warn("poll failed, backing off", { error: String(e), backoff_ms: wait });
+                const wait2 = applyJitter(backoff2(attempt));
+                log2.warn("poll failed, backing off", { error: String(e), backoff_ms: wait2 });
                 attempt++;
-                await sleep3(wait, __classPrivateFieldGet2(this, _WorkPoller_controller, "f").signal);
+                await sleep3(wait2, __classPrivateFieldGet2(this, _WorkPoller_controller, "f").signal);
                 continue;
               }
               attempt = 0;
@@ -87198,6 +87198,161 @@ var jsonLog = (event, data2 = {}) => {
   process.stdout.write(JSON.stringify({ ts: (/* @__PURE__ */ new Date()).toISOString(), event, ...data2 }) + "\n");
 };
 
+// src/lib/runner/email.ts
+var emailConfigured = (env) => !!env.RESEND_API_KEY && !!env.NOTIFY_EMAIL_FROM;
+function recipients(fromSettings, env) {
+  return fromSettings?.length ? fromSettings : (env.NOTIFY_EMAIL_TO ?? "").split(/[,\s]+/).filter(Boolean);
+}
+async function sendEmail(fetchImpl, env, to, subject, html3) {
+  const res = await fetchImpl("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
+    body: JSON.stringify({ from: env.NOTIFY_EMAIL_FROM, to, subject, html: html3 }),
+    signal: AbortSignal.timeout(3e4)
+  });
+  if (!res.ok) throw new Error(`Resend ${res.status}: ${(await res.text()).slice(0, 200)}`);
+}
+var esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+// src/lib/runner/failures.ts
+var FAILURE_KINDS = {
+  retired: {
+    label: "Retired job still scheduled",
+    fix: "This job is no longer used (keyword volumes and ideas now come from Moz in moz_weekly). Delete its cron line in hPanel and leave it disabled in Settings."
+  },
+  timeout: {
+    label: "Did not finish in time",
+    fix: "The run was stopped before it finished (Hostinger ends cron jobs after 30 minutes, or the web app restarted). Runs continue where they stopped; if it keeps happening, run the job with the standalone runner (docs/HOSTINGER.md, option B) or lower its batch size in the job's params."
+  },
+  setup: {
+    label: "Database not up to date",
+    fix: "The job needs a database table or function that does not exist yet. Apply the newest migrations in Supabase \u2192 SQL editor (oldest first), then run the job again."
+  },
+  credentials: {
+    label: "Missing or rejected credentials",
+    fix: "An API key, token or permission is missing or was refused. Check Settings \u2192 Integrations and the server's environment variables (and, for Google, that the service account still has access to Search Console / GA4)."
+  },
+  quota: {
+    label: "Quota or budget reached",
+    fix: "A provider's quota, rate limit or the monthly AI budget was reached. It usually clears by itself; raise the limit in Settings or with the provider if it repeats."
+  },
+  network: {
+    label: "Provider unavailable or network error",
+    fix: "The provider did not answer or answered with a server error. This is usually temporary: the job retries a few times by itself and runs again at its next scheduled time."
+  },
+  error: {
+    label: "Unexpected error",
+    fix: "Not a known configuration problem. Open the run's details below; if it repeats, send the message to the developer."
+  }
+};
+function errorMessages(errors2) {
+  if (!Array.isArray(errors2)) return [];
+  return errors2.map((e) => {
+    if (typeof e === "string") return e;
+    if (e && typeof e === "object") {
+      const o = e;
+      const where = [o.step, o.page, o.keyword, o.query].find((v) => typeof v === "string" && v);
+      const msg = typeof o.message === "string" ? o.message : JSON.stringify(o);
+      return where ? `${where}: ${msg}` : msg;
+    }
+    return String(e);
+  }).filter(Boolean);
+}
+function redact(s) {
+  return s.replace(/(bearer\s+)[^\s"']+/gi, "$1[redacted]").replace(/((?:key|token|secret|password|apikey|api_key)["']?\s*[:=]\s*["']?)[^\s"'&,;]+/gi, "$1[redacted]").replace(/\b(?:sk|pk|re|ghp|gho|ghs|eyJ)[A-Za-z0-9_\-.]{16,}/g, "[redacted]").replace(/\b(?=[A-Za-z_]*\d)(?=[\d_]*[A-Za-z])[A-Za-z0-9_]{32,}\b/g, "[redacted]");
+}
+var RULES = [
+  ["setup", /(relation|function|column|table) [^ ]+ does not exist|could not find the (function|table)|schema cache|PGRST20[0-9]|42883|42P01|42703/i],
+  ["credentials", /\b(401|403)\b|unauthori[sz]ed|forbidden|invalid_grant|invalid[_ ]client|permission|access denied|not configured|is missing|missing (an? )?(api )?(key|token|secret|credential)|api key|refresh token|_API_KEY|_TOKEN\b|credentials/i],
+  ["quota", /\b429\b|quota|rate.?limit|too many requests|budget/i],
+  ["network", /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network|timed? ?out|\b50[0234]\b|bad gateway|service unavailable|internal server error/i]
+];
+var TRANSIENT = /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|timed? ?out|\b50[0234]\b|bad gateway|service unavailable|internal server error|\b429\b|rate.?limit|too many requests/i;
+function classifyFailure(run) {
+  const messages = errorMessages(run.errors);
+  const text3 = [...messages, run.summary ?? ""].join(" \n ");
+  const message = redact(messages[0] ?? run.summary ?? "No error message was recorded").slice(0, 300);
+  if (run.mode === "google_ads_keywords") return { kind: "retired", message, transient: false };
+  if (run.status === "timeout") return { kind: "timeout", message, transient: false };
+  const kind = RULES.find(([, re2]) => re2.test(text3))?.[0] ?? "error";
+  return { kind, message, transient: (kind === "network" || kind === "quota") && TRANSIENT.test(text3) };
+}
+
+// src/lib/runner/alerts.ts
+var ALERT_COOLDOWN_HOURS = 24;
+var FAILED = /* @__PURE__ */ new Set(["failed", "timeout"]);
+function failureStreak(runs) {
+  let n = 0;
+  for (const r of runs) {
+    if (!FAILED.has(r.status)) break;
+    n++;
+  }
+  return n;
+}
+function alertEmailHtml(task, runs, kind, appUrl) {
+  const info = FAILURE_KINDS[kind];
+  const rows = runs.map((r) => {
+    const c = classifyFailure(r);
+    return `<li><b>${esc(new Date(r.started_at).toISOString().slice(0, 16).replace("T", " "))} UTC</b> \xB7 ${esc(r.status)} \xB7 ${esc(c.message)}</li>`;
+  }).join("");
+  const link = appUrl ? `<p><a href="${esc(appUrl.replace(/\/$/, ""))}/settings#failures">Open Settings \u2192 Job failures</a></p>` : "";
+  return `<div style="font-family:system-ui,sans-serif;font-size:14px;color:#111">
+<h2 style="font-size:18px">Scheduled job failing: ${esc(task.description ?? task.key)}</h2>
+<p>The job <code>${esc(task.key)}</code> has failed ${runs.length} times in a row.</p>
+<p><b>Likely reason: ${esc(info.label)}.</b> ${esc(info.fix)}</p>
+<ul>${rows}</ul>${link}
+<p style="color:#666;font-size:12px">Sent at most once a day per job. Turn these emails off in Settings \u2192 Site configuration.</p></div>`;
+}
+async function maybeAlert(d, taskKey, runId) {
+  try {
+    const { data: s, error: se } = await d.db.from("seo_settings").select("failure_alerts_enabled, failure_alert_after, report_recipients").maybeSingle();
+    if (se || !s || s.failure_alerts_enabled === false) return "none";
+    const after2 = Math.min(Math.max(Number(s.failure_alert_after) || 3, 2), 10);
+    const { data: runs, error: re2 } = await d.db.from("research_runs").select("id, mode, status, started_at, summary, errors").eq("mode", taskKey).eq("dry_run", false).neq("status", "running").order("started_at", { ascending: false }).limit(after2);
+    if (re2) return "none";
+    const recent = runs ?? [];
+    if (recent.length < after2 || failureStreak(recent) < after2) return "none";
+    const since = new Date((d.now ?? (() => /* @__PURE__ */ new Date()))().getTime() - ALERT_COOLDOWN_HOURS * 36e5).toISOString();
+    const { data: earlier } = await d.db.from("job_alerts").select("id").eq("task_key", taskKey).gte("sent_at", since).limit(1);
+    if (earlier?.length) return "none";
+    const kind = classifyFailure(recent[0]).kind;
+    const to = recipients(s.report_recipients, d.env);
+    const { data: task } = await d.db.from("scheduled_tasks").select("description").eq("task_key", taskKey).maybeSingle();
+    let emailed = false, note = null;
+    if (!emailConfigured(d.env)) note = "Not emailed: Resend is not configured (RESEND_API_KEY, NOTIFY_EMAIL_FROM).";
+    else if (!to.length) note = "Not emailed: no report recipients in Settings.";
+    else {
+      try {
+        await sendEmail(
+          d.fetch,
+          d.env,
+          to,
+          `SEO job failing: ${task?.description ?? taskKey}`.slice(0, 180),
+          alertEmailHtml({ key: taskKey, description: task?.description ?? null }, recent, kind, d.env.APP_URL)
+        );
+        emailed = true;
+      } catch (e) {
+        note = `Not emailed: ${e.message}`.slice(0, 500);
+      }
+    }
+    const { error: ie } = await d.db.from("job_alerts").insert({
+      task_key: taskKey,
+      run_id: runId,
+      failures: recent.length,
+      reason: kind,
+      emailed,
+      recipients: emailed ? to.length : 0,
+      note
+    });
+    if (ie) d.log("alert_not_recorded", { task: taskKey, message: ie.message });
+    d.log("job_alert", { task: taskKey, failures: recent.length, reason: kind, emailed });
+    return emailed ? "sent" : "recorded";
+  } catch (e) {
+    d.log("alert_failed", { task: taskKey, message: e.message });
+    return "none";
+  }
+}
+
 // src/lib/google/auth.ts
 import { createSign } from "node:crypto";
 var SCOPES = {
@@ -93579,7 +93734,7 @@ __export(util_exports, {
   defineLazy: () => defineLazy,
   defineLazyInternal: () => defineLazyInternal,
   derived: () => derived,
-  esc: () => esc,
+  esc: () => esc2,
   escapeRegex: () => escapeRegex,
   explicitlyAborted: () => explicitlyAborted,
   extend: () => extend,
@@ -93810,7 +93965,7 @@ function randomString(length = 10) {
   }
   return str;
 }
-function esc(str) {
+function esc2(str) {
   return JSON.stringify(str);
 }
 function slugify(input2) {
@@ -96610,7 +96765,7 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
       if (key === "__proto__")
         continue;
       const id = ids[key];
-      const k = typeof key === "symbol" ? `syms[${syms.indexOf(key)}]` : esc(key);
+      const k = typeof key === "symbol" ? `syms[${syms.indexOf(key)}]` : esc2(key);
       const isPresent = `${k} in input`;
       const schema = shape[key];
       const optin = schema?._zod?.optin;
@@ -106285,7 +106440,7 @@ function generatePropertiesChecks(doc, ctx, def, accessor) {
   doc.write(`if (${accessor} == null) return INVALID;`);
   const shape = def.shape;
   for (const key of Reflect.ownKeys(shape)) {
-    const keyExpr = typeof key === "symbol" ? addConstant(ctx, key) : esc(key);
+    const keyExpr = typeof key === "symbol" ? addConstant(ctx, key) : esc2(key);
     const inputVar = newVar(ctx);
     doc.write(`const ${inputVar} = ${accessor}[${keyExpr}];`);
     compileChild(doc, ctx, shape[key], inputVar, false);
@@ -106459,16 +106614,16 @@ function generateStringFormatCheck(doc, ctx, def, accessor, needsValue = true) {
       doc.write(`if (${accessor} !== ${accessor}.toUpperCase()) return INVALID;`);
       break;
     case "includes":
-      doc.write(`if (!${accessor}.includes(${esc(def.includes)})) return INVALID;`);
+      doc.write(`if (!${accessor}.includes(${esc2(def.includes)})) return INVALID;`);
       break;
     case "starts_with": {
       const prefix = def.prefix;
-      doc.write(`if (${accessor}.slice(0, ${prefix.length}) !== ${esc(prefix)}) return INVALID;`);
+      doc.write(`if (${accessor}.slice(0, ${prefix.length}) !== ${esc2(prefix)}) return INVALID;`);
       break;
     }
     case "ends_with": {
       const suffix = def.suffix;
-      doc.write(`if (${accessor}.slice(-${suffix.length}) !== ${esc(suffix)}) return INVALID;`);
+      doc.write(`if (${accessor}.slice(-${suffix.length}) !== ${esc2(suffix)}) return INVALID;`);
       break;
     }
     default: {
@@ -106674,8 +106829,8 @@ function generateObjectCheck(doc, ctx, schema, accessor, buildsValue = true) {
   const keys = Object.keys(shape);
   const symbolKeys = Object.getOwnPropertySymbols(shape);
   const allKeys = symbolKeys.length ? [...keys, ...symbolKeys] : keys;
-  const keyExpr = (k) => typeof k === "symbol" ? addConstant(ctx, k) : esc(k);
-  const propKey = (k) => typeof k === "symbol" ? `[${keyExpr(k)}]` : esc(k);
+  const keyExpr = (k) => typeof k === "symbol" ? addConstant(ctx, k) : esc2(k);
+  const propKey = (k) => typeof k === "symbol" ? `[${keyExpr(k)}]` : esc2(k);
   const propShape = shape;
   if (keys.includes("__proto__")) {
     throw new ZodCompileUnsupportedError('object shape key "__proto__"');
@@ -106719,7 +106874,7 @@ function generateObjectCheck(doc, ctx, schema, accessor, buildsValue = true) {
   if (catchall) {
     const catchallType = catchall._zod.def.type;
     if (catchallType === "never") {
-      const condition = keys.map((k) => `k !== ${esc(k)}`).join(" && ") || "true";
+      const condition = keys.map((k) => `k !== ${esc2(k)}`).join(" && ") || "true";
       doc.write(`for (const k in ${accessor}) {`);
       doc.indented((d) => {
         d.write(`if (${condition}) return INVALID;`);
@@ -106990,7 +107145,7 @@ function generateLiteralCheck(doc, ctx, schema, accessor) {
     return accessor;
   }
   if (typeof value === "string") {
-    doc.write(`if (${accessor} !== ${esc(value)}) return INVALID;`);
+    doc.write(`if (${accessor} !== ${esc2(value)}) return INVALID;`);
   } else if (typeof value === "number" || typeof value === "boolean") {
     doc.write(`if (${accessor} !== ${value}) return INVALID;`);
   } else if (value === null) {
@@ -107191,7 +107346,7 @@ function generateDiscriminatedUnionCheck(doc, ctx, def, accessor) {
   }
   const discVar = newVar(ctx);
   const outputVar = newVar(ctx);
-  doc.write(`const ${discVar} = ${accessor}?.[${esc(def.discriminator)}];`);
+  doc.write(`const ${discVar} = ${accessor}?.[${esc2(def.discriminator)}];`);
   doc.write(`let ${outputVar};`);
   let firstBranch = true;
   const claimed = /* @__PURE__ */ new Set();
@@ -107221,7 +107376,7 @@ function generateDiscriminatedUnionCheck(doc, ctx, def, accessor) {
 }
 function literalEquality(ctx, accessor, value) {
   if (typeof value === "string")
-    return `${accessor} === ${esc(value)}`;
+    return `${accessor} === ${esc2(value)}`;
   if (typeof value === "number") {
     if (Number.isNaN(value))
       return `Number.isNaN(${accessor})`;
@@ -107353,7 +107508,7 @@ function emitOwnKeys(doc, ctx, accessor, kVar, body, onSymbol) {
 }
 function literalPropertyKey(ctx, key) {
   if (typeof key === "string")
-    return esc(key);
+    return esc2(key);
   return addConstant(ctx, key);
 }
 function generateMapCheck(doc, ctx, schema, accessor) {
@@ -129566,7 +129721,7 @@ async function verifyLive(ctx, cr, siteHost, update2, fail, counts) {
   if (ctx.now().getTime() - mergedAt > VERIFY_WINDOW_MS3) return fail(cr, "The live pages still do not show the change 48 hours after the merge. Check the deploy on Hostinger.");
   counts.waiting++;
 }
-var FAILED = /* @__PURE__ */ new Set(["failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"]);
+var FAILED2 = /* @__PURE__ */ new Set(["failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"]);
 var SETTLE_MS = 10 * 6e4;
 var NO_CHECKS_MS = 2 * 36e5;
 async function autoMergeIfChecksPass(ctx, repo, cr, pr, update2, fail, counts) {
@@ -129585,7 +129740,7 @@ async function autoMergeIfChecksPass(ctx, repo, cr, pr, update2, fail, counts) {
     }
     throw e;
   }
-  const failed = runs.filter((r) => r.conclusion && FAILED.has(r.conclusion));
+  const failed = runs.filter((r) => r.conclusion && FAILED2.has(r.conclusion));
   if (failed.length) {
     return fail(cr, `The website's checks failed on pull request #${pr.number} (${failed.map((r) => r.name).join(", ")}), so it was not merged. Review it on GitHub.`);
   }
@@ -130029,23 +130184,13 @@ async function gatherReportData(db, kind, now) {
     ai_spend_this_month: ai.data
   };
 }
-async function sendEmail(ctx, to, subject, html3) {
-  const res = await ctx.fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { authorization: `Bearer ${ctx.env.RESEND_API_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify({ from: ctx.env.NOTIFY_EMAIL_FROM, to, subject, html: html3 }),
-    signal: AbortSignal.timeout(3e4)
-  });
-  if (!res.ok) throw new Error(`Resend ${res.status}: ${(await res.text()).slice(0, 200)}`);
-}
-var esc2 = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 function reportEmailHtml(kind, period, s, appUrl) {
-  const list = (title, items, color) => items.length ? `<h3 style="margin:20px 0 6px;font-size:15px;color:${color}">${title}</h3><ul style="margin:0;padding-left:20px">${items.map((i) => `<li style="margin:4px 0">${esc2(i)}</li>`).join("")}</ul>` : "";
+  const list = (title, items, color) => items.length ? `<h3 style="margin:20px 0 6px;font-size:15px;color:${color}">${title}</h3><ul style="margin:0;padding-left:20px">${items.map((i) => `<li style="margin:4px 0">${esc(i)}</li>`).join("")}</ul>` : "";
   return `<div style="font-family:Arial,sans-serif;max-width:620px;margin:auto;color:#1a1819;line-height:1.5">
-<p style="font-size:12px;color:#6e6767;margin:0">Top Tier SEO \xB7 ${kind === "daily" ? "Daily" : "Weekly"} report \xB7 ${esc2(period.start)}${period.start !== period.end ? ` \u2013 ${esc2(period.end)}` : ""}</p>
-<h2 style="font-size:20px;margin:8px 0 12px">${esc2(s.headline)}</h2>
+<p style="font-size:12px;color:#6e6767;margin:0">Top Tier SEO \xB7 ${kind === "daily" ? "Daily" : "Weekly"} report \xB7 ${esc(period.start)}${period.start !== period.end ? ` \u2013 ${esc(period.end)}` : ""}</p>
+<h2 style="font-size:20px;margin:8px 0 12px">${esc(s.headline)}</h2>
 ${list("Highlights", s.highlights, "#15803d")}${list("Concerns", s.concerns, "#b3001a")}${list("Next actions", s.actions, "#1a1819")}
-${appUrl ? `<p style="margin-top:24px"><a href="${esc2(appUrl)}/reports" style="color:#d4001c">Open the dashboard</a></p>` : ""}
+${appUrl ? `<p style="margin-top:24px"><a href="${esc(appUrl)}/reports" style="color:#d4001c">Open the dashboard</a></p>` : ""}
 </div>`;
 }
 function reportJob(kind) {
@@ -130086,11 +130231,11 @@ ${JSON.stringify(data2)}` }]
     if (error62) throw new Error(`Could not save the report: ${error62.message}`);
     const { data: s } = await ctx.db.from("seo_settings").select("report_recipients, daily_report_enabled, weekly_report_enabled").eq("company_id", COMPANY_ID).maybeSingle();
     const enabled = kind === "daily" ? s?.daily_report_enabled : s?.weekly_report_enabled;
-    const to = s?.report_recipients?.length ? s.report_recipients : (ctx.env.NOTIFY_EMAIL_TO ?? "").split(/[,\s]+/).filter(Boolean);
+    const to = recipients(s?.report_recipients, ctx.env);
     let delivery = { emailed: false };
-    if (enabled && to.length && ctx.env.RESEND_API_KEY && ctx.env.NOTIFY_EMAIL_FROM) {
+    if (enabled && to.length && emailConfigured(ctx.env)) {
       try {
-        await sendEmail(ctx, to, `SEO ${kind} report: ${summary.headline}`.slice(0, 180), reportEmailHtml(kind, { start, end: end2 }, summary, ctx.env.APP_URL));
+        await sendEmail(ctx.fetch, ctx.env, to, `SEO ${kind} report: ${summary.headline}`.slice(0, 180), reportEmailHtml(kind, { start, end: end2 }, summary, ctx.env.APP_URL));
         delivery = { emailed: true, to };
       } catch (e) {
         delivery = { emailed: false, error: e.message };
@@ -130432,6 +130577,16 @@ var TASK_HANDLERS = {
 };
 
 // src/lib/runner/run.ts
+var RETRYABLE_TASKS = /* @__PURE__ */ new Set(["gsc_sync", "ga4_sync", "index_inspection", "index_submit", "moz_weekly", "rank_tracking", "technical_audit", "pagespeed"]);
+var RETRY_DELAYS_MS = [3e4, 12e4, 48e4];
+var DEFAULT_RETRIES = 2;
+var wait = (ms, signal) => new Promise((resolve2) => {
+  const t = setTimeout(resolve2, ms);
+  signal.addEventListener("abort", () => {
+    clearTimeout(t);
+    resolve2();
+  }, { once: true });
+});
 async function runTask(db, o) {
   const handlers = o.handlers ?? TASK_HANDLERS;
   const { data: task, error: error62 } = await db.from("scheduled_tasks").select("task_key, module, enabled, params").eq("task_key", o.taskKey).maybeSingle();
@@ -130457,26 +130612,56 @@ async function runTask(db, o) {
     return { status: "locked", runId: null, summary: "Another run of this module is still active" };
   }
   o.log("run_started", { task: o.taskKey, module: task.module, run_id: runId, dry_run: o.dryRun });
+  if (!o.dryRun) await maybeAlert({ db, env: o.env ?? process.env, fetch: o.fetchImpl ?? fetch, log: o.log, now: o.now }, task.task_key, runId);
   const handler = handlers[task.task_key];
   const controller = new AbortController();
+  const deadline = Date.now() + o.maxMinutes * 6e4;
   const timer = setTimeout(() => controller.abort(), o.maxMinutes * 6e4);
+  const params = { ...task.params ?? {}, ...o.params ?? {} };
+  const maxRetries = RETRYABLE_TASKS.has(task.task_key) && !o.dryRun ? Math.min(Math.max(Number(params.max_retries ?? DEFAULT_RETRIES) || 0, 0), 3) : 0;
+  const attempt = async () => {
+    try {
+      const r = handler ? await handler({
+        db,
+        runId,
+        dryRun: o.dryRun,
+        signal: controller.signal,
+        cursor: {},
+        log: o.log,
+        params,
+        env: o.env ?? process.env,
+        fetch: o.fetchImpl ?? fetch,
+        now: o.now ?? (() => /* @__PURE__ */ new Date())
+      }) : { status: "skipped", summary: "Not implemented yet in this phase" };
+      return controller.signal.aborted && r.status === "succeeded" ? { ...r, status: "partial", summary: `${r.summary ?? ""} (time limit reached)`.trim() } : r;
+    } catch (e) {
+      return { status: "failed", errors: [{ message: e.message }], summary: "Run failed" };
+    }
+  };
   let result;
+  const earlier = [];
+  let attempts = 1;
   try {
-    result = handler ? await handler({
-      db,
-      runId,
-      dryRun: o.dryRun,
-      signal: controller.signal,
-      cursor: {},
-      log: o.log,
-      params: { ...task.params ?? {}, ...o.params ?? {} },
-      env: o.env ?? process.env,
-      fetch: o.fetchImpl ?? fetch,
-      now: o.now ?? (() => /* @__PURE__ */ new Date())
-    }) : { status: "skipped", summary: "Not implemented yet in this phase" };
-    if (controller.signal.aborted && result.status === "succeeded") result = { ...result, status: "partial", summary: `${result.summary ?? ""} (time limit reached)`.trim() };
-  } catch (e) {
-    result = { status: "failed", errors: [{ message: e.message }], summary: "Run failed" };
+    result = await attempt();
+    while (result.status === "failed" && attempts <= maxRetries && !controller.signal.aborted) {
+      const c = classifyFailure({ mode: task.task_key, status: result.status, summary: result.summary, errors: result.errors });
+      const delay = RETRY_DELAYS_MS[attempts - 1];
+      if (!c.transient || Date.now() + delay + 6e4 > deadline) break;
+      o.log("run_retry", { task: o.taskKey, run_id: runId, attempt: attempts + 1, wait_ms: delay, reason: c.kind });
+      earlier.push(...(result.errors ?? []).map((e) => e && typeof e === "object" ? { ...e, attempt: attempts } : { message: String(e), attempt: attempts }));
+      await (o.sleep ?? wait)(delay, controller.signal);
+      if (controller.signal.aborted) break;
+      attempts++;
+      result = await attempt();
+    }
+    if (attempts > 1) {
+      result = {
+        ...result,
+        counts: { ...result.counts ?? {}, attempts },
+        errors: [...earlier, ...result.errors ?? []],
+        summary: `${result.summary ?? ""} (${result.status === "failed" ? "failed" : "worked"} after ${attempts} attempts)`.trim()
+      };
+    }
   } finally {
     clearTimeout(timer);
   }
@@ -130491,6 +130676,9 @@ async function runTask(db, o) {
   });
   if (finishErr) throw new Error(`finish_run failed: ${finishErr.message}`);
   o.log("run_finished", { task: o.taskKey, run_id: runId, status: result.status, summary: result.summary, counts: result.counts });
+  if (!o.dryRun && result.status === "failed") {
+    await maybeAlert({ db, env: o.env ?? process.env, fetch: o.fetchImpl ?? fetch, log: o.log, now: o.now }, task.task_key, runId);
+  }
   return { status: result.status, runId, summary: result.summary ?? "" };
 }
 

@@ -16,8 +16,10 @@ describe("settings validation", () => {
     const r = settingsSchema.parse(validSettings);
     expect(r).toMatchObject({
       ai_monthly_budget_usd: 100, moz_monthly_row_limit: null, report_recipients: ["a@toptier.ae", "b@toptier.ae"],
-      daily_report_enabled: true, weekly_report_enabled: false,
+      daily_report_enabled: true, weekly_report_enabled: false, failure_alerts_enabled: false, failure_alert_after: 3,
     });
+    expect(settingsSchema.parse({ ...validSettings, failure_alerts_enabled: "on", failure_alert_after: "5" })).toMatchObject({ failure_alerts_enabled: true, failure_alert_after: 5 });
+    expect(settingsSchema.safeParse({ ...validSettings, failure_alert_after: "1" }).success).toBe(false);
   });
 
   it("turns empty optional fields into null", () => {

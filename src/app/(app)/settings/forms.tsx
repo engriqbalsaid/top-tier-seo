@@ -30,6 +30,8 @@ export interface SettingsValues {
   report_recipients: string[];
   daily_report_enabled: boolean;
   weekly_report_enabled: boolean;
+  failure_alerts_enabled: boolean;
+  failure_alert_after: number;
 }
 
 export function SettingsForm({ values, canEdit }: { values: SettingsValues; canEdit: boolean }) {
@@ -58,6 +60,17 @@ export function SettingsForm({ values, canEdit }: { values: SettingsValues; canE
             <input type="checkbox" name="weekly_report_enabled" defaultChecked={values.weekly_report_enabled} className="size-4 accent-red-600" />
             Weekly report
           </label>
+        </div>
+        <div className="flex flex-wrap items-end gap-3 sm:col-span-2">
+          <label className="flex items-center gap-2 pb-2 text-sm text-ink-700">
+            <input type="checkbox" name="failure_alerts_enabled" defaultChecked={values.failure_alerts_enabled} className="size-4 accent-red-600" />
+            Email the report recipients when a scheduled job fails
+          </label>
+          <div className="w-40">
+            <Field name="failure_alert_after" label="times in a row" type="number" min={2} max={10} step="1"
+              defaultValue={values.failure_alert_after} error={e.failure_alert_after} />
+          </div>
+          <p className="basis-full text-xs text-ink-500">At most one email per job per day. Needs Resend (Settings → Integrations); without it the alert is still listed under Job failures.</p>
         </div>
       </fieldset>
       {canEdit ? (
