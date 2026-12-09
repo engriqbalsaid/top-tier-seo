@@ -87228,6 +87228,10 @@ var FAILURE_KINDS = {
     label: "Database not up to date",
     fix: "The job needs a database table or function that does not exist yet. Apply the newest migrations in Supabase \u2192 SQL editor (oldest first), then run the job again."
   },
+  api_disabled: {
+    label: "Google API not enabled",
+    fix: "The credentials work, but the Google Cloud project has this API switched off. Open the link in the message (or Google Cloud \u2192 APIs & Services \u2192 Library, same project), click Enable, wait about 5 minutes and run the job again. Business Profile APIs also need Google's API access approval first (docs/GOOGLE.md)."
+  },
   credentials: {
     label: "Missing or rejected credentials",
     fix: "An API key, token or permission is missing or was refused. Check Settings \u2192 Integrations and the server's environment variables (and, for Google, that the service account still has access to Search Console / GA4)."
@@ -87263,6 +87267,7 @@ function redact(s) {
 }
 var RULES = [
   ["setup", /(relation|function|column|table) [^ ]+ does not exist|could not find the (function|table)|schema cache|PGRST20[0-9]|42883|42P01|42703/i],
+  ["api_disabled", /has not been used in project|SERVICE_DISABLED|accessNotConfigured|API has not been enabled|it is disabled\. Enable it/i],
   ["credentials", /\b(401|403)\b|unauthori[sz]ed|forbidden|invalid_grant|invalid[_ ]client|permission|access denied|not configured|is missing|missing (an? )?(api )?(key|token|secret|credential)|api key|refresh token|_API_KEY|_TOKEN\b|credentials/i],
   ["quota", /\b429\b|quota|rate.?limit|too many requests|budget/i],
   ["network", /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network|timed? ?out|\b50[0234]\b|bad gateway|service unavailable|internal server error/i]

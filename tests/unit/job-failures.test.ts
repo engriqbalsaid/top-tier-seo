@@ -15,6 +15,7 @@ describe("classifyFailure", () => {
     expect(classifyFailure(run("failed", "Monthly AI budget reached"))).toMatchObject({ kind: "quota", transient: false });
     expect(classifyFailure(run("failed", "GOOGLE_SERVICE_ACCOUNT_JSON is missing"))).toMatchObject({ kind: "credentials", transient: false });
     expect(classifyFailure(run("failed", "Google 403: User does not have sufficient permission for site"))).toMatchObject({ kind: "credentials" });
+    expect(classifyFailure(run("failed", "Google API 403: My Business Account Management API has not been used in project 1056426836327 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/mybusinessaccountmanagement.googleapis.com/overview?project=1056426836327 then retry."))).toMatchObject({ kind: "api_disabled", transient: false });
     expect(classifyFailure(run("failed", "function public.url_cluster_pages(integer) does not exist"))).toMatchObject({ kind: "setup" });
     expect(classifyFailure({ mode: "technical_audit", status: "timeout", summary: "Run did not finish and was closed automatically", errors: [] }))
       .toMatchObject({ kind: "timeout", message: "Run did not finish and was closed automatically" });
