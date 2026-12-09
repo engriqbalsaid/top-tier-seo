@@ -14,7 +14,7 @@ export async function loadSettings(db: SupabaseClient): Promise<SiteSettings> {
   return data;
 }
 
-export interface DataRange { gsc_first: string | null; gsc_last: string | null; ga4_first: string | null; ga4_last: string | null }
+export interface DataRange { gsc_first: string | null; gsc_last: string | null; gsc_latest?: string | null; ga4_first: string | null; ga4_last: string | null }
 
 export async function loadDataRange(db: SupabaseClient): Promise<DataRange> {
   const { data, error } = await db.rpc("google_data_range");
