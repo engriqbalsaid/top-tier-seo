@@ -1,4 +1,4 @@
-import { applyOverrides, checkLive, metaProblems, OVERRIDES_FILE, pullRequestText, type MetaChange } from "@/lib/changes/meta";
+import { applyOverrides, checkLive, metaProblems, OVERRIDES_FILE, parseOverrides, pullRequestText, serializeOverrides, type MetaChange } from "@/lib/changes/meta";
 import { BASE_BRANCH, GitHubApiError, GitHubConfigError, websiteRepo, type WebsiteRepo } from "@/lib/github/app";
 import type { TaskContext, TaskHandler } from "../tasks";
 import { openLinkPullRequest, verifyLinks, type LinkCr } from "./link-changes";
@@ -61,9 +61,11 @@ export const changeRequests: TaskHandler = async (ctx) => {
         const pr = await (await getRepo()).getPull(cr.pr_number);
         if (pr.merged) { counts.merged++; await update(cr, { status: "merged", merged_at: pr.merged_at ?? new Date().toISOString(), status_note: `Pull request #${pr.number} merged` }, "change_request.merged"); }
         else if (pr.state === "closed") { counts.closed++; await update(cr, { status: "closed", status_note: `Pull request #${pr.number} was closed without merging` }, "change_request.closed"); }
-        else if (pr.mergeable === false && !ctx.dryRun) {
+        else if (!ctx.dryRun && (pr.mergeable === false || (cr.kind !== "internal_link" && !(await overridesValid(await getRepo(), pr))))) {
+          // Conflicts, or a merge of main into the branch (GitHub's "Update branch") that left invalid JSON.
           const strict = autoMerge && cr.created_by === AUTOMATION_USER;
-          const outcome = await rebuildConflicted(ctx, await getRepo(), cr, pr, update, fail, strict);
+          const problem = pr.mergeable === false ? CONFLICTS : INVALID_JSON;
+          const outcome = await rebuildConflicted(ctx, await getRepo(), cr, pr, update, fail, strict, problem);
           if (outcome === "rebuilt") counts.rebuilt++;
           else if (outcome !== "failed") counts.waiting++;
         }
@@ -94,6 +96,20 @@ export const changeRequests: TaskHandler = async (ctx) => {
 type Update = (cr: { id: string; title: string }, patch: Record<string, unknown>, action?: string) => Promise<void>;
 type Fail = (cr: { id: string; title: string }, message: string) => Promise<void>;
 
+const CONFLICTS = "has conflicts with main";
+const INVALID_JSON = `has an invalid ${OVERRIDES_FILE} (a merge of main into the branch dropped a closing "},")`;
+
+/**
+ * Whether the pull request's seo-overrides.json is valid JSON as committed (no repair applied). Best effort: if the
+ * file cannot be read this run, the pull request is treated as before (the website's own checks still catch it).
+ */
+async function overridesValid(repo: WebsiteRepo, pr: PullRequest): Promise<boolean> {
+  let file: { text: string } | null;
+  try { file = await repo.readFile(OVERRIDES_FILE, pr.head.sha ?? pr.head.ref); } catch { return true; }
+  if (!file) return true;
+  try { JSON.parse(file.text); return true; } catch { return false; }
+}
+
 async function openPullRequest(ctx: TaskContext, cr: Cr, getRepo: () => Promise<WebsiteRepo>, update: Update, fail: Fail, counts: Record<string, number>) {
   const problems = metaProblems(cr.changes);
   if (problems.length) return fail(cr, problems.join(" "));
@@ -105,7 +121,7 @@ async function openPullRequest(ctx: TaskContext, cr: Cr, getRepo: () => Promise<
   const onMain = await repo.readFile(OVERRIDES_FILE, BASE_BRANCH);
   if (!onMain) return fail(cr, `The website has no ${OVERRIDES_FILE} yet: merge the "SEO title/description overrides" pull request on top-tier first, then move this change back to draft and submit it again.`);
   const next = applyOverrides(onMain.text, cr.changes, cr.id);
-  if (next === onMain.text) return fail(cr, "The website already has exactly these titles and descriptions.");
+  if (next === serializeOverrides(parseOverrides(onMain.text))) return fail(cr, "The website already has exactly these titles and descriptions.");
 
   if (!(await repo.branchSha(text.branch))) await repo.createBranch(text.branch, mainSha);
   const onBranch = await repo.readFile(OVERRIDES_FILE, text.branch);

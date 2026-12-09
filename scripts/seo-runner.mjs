@@ -127627,20 +127627,44 @@ function metaProblems(changes) {
   }
   return out;
 }
-function applyOverrides(currentText, changes, ref) {
-  let table = {};
-  if (currentText?.trim()) {
-    const parsed = JSON.parse(currentText);
+function parseOverrides(text3) {
+  const asTable = (source) => {
+    const parsed = JSON.parse(source);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${OVERRIDES_FILE} is not a JSON object`);
-    table = parsed;
+    return parsed;
+  };
+  try {
+    return asTable(text3);
+  } catch (e) {
+    const out = [];
+    for (const line of text3.split("\n")) {
+      const previous = out[out.length - 1] ?? "";
+      if (/^ {2}"[^"]*": \{\s*$/.test(line) && /^ {4}"[^"]*": .*[^,{]\s*$/.test(previous)) out.push("  },");
+      out.push(line);
+    }
+    try {
+      return asTable(out.join("\n"));
+    } catch {
+      throw e;
+    }
   }
+}
+function serializeOverrides(table) {
+  const keys = Object.keys(table).sort();
+  if (keys.length === 0) return "{}\n";
+  const lines = keys.map((k, i) => `${i === 0 ? "  " : ", "}${JSON.stringify(k)}: ${JSON.stringify(table[k])}`);
+  return `{
+${lines.join("\n")}
+}
+`;
+}
+function applyOverrides(currentText, changes, ref) {
+  const table = currentText?.trim() ? parseOverrides(currentText) : {};
   for (const c of changes) {
     const h1 = c.proposed.h1?.trim() ?? table[overrideKey(c.path)]?.h1;
     table[overrideKey(c.path)] = { title: c.proposed.title.trim(), description: c.proposed.description.trim(), ...h1 ? { h1 } : {}, ref };
   }
-  const sorted = Object.fromEntries(Object.keys(table).sort().map((k) => [k, table[k]]));
-  return `${JSON.stringify(sorted, null, 2)}
-`;
+  return serializeOverrides(table);
 }
 var mdCell2 = (s) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
 function pullRequestText(cr, appUrl) {
@@ -128931,7 +128955,7 @@ async function verifyLinks(ctx, cr, siteHost, update2, fail, counts) {
 
 // src/lib/runner/jobs/rebuild-conflicts.ts
 var DASHBOARD_BRANCH = /^seo\/[a-z0-9-]+$/;
-async function rebuildConflicted(ctx, repo, cr, pr, update2, fail, strict) {
+async function rebuildConflicted(ctx, repo, cr, pr, update2, fail, strict, problem = "has conflicts with main") {
   const branch = cr.branch ?? pr.head.ref;
   const stop = async (message) => {
     if (strict) {
@@ -128941,7 +128965,7 @@ async function rebuildConflicted(ctx, repo, cr, pr, update2, fail, strict) {
     await update2(cr, { status_note: message.slice(0, 2e3) });
     return "blocked";
   };
-  if (!DASHBOARD_BRANCH.test(branch)) return stop(`Pull request #${pr.number} has conflicts with main. Its branch ${branch} was not made by the dashboard, so it was not rebuilt.`);
+  if (!DASHBOARD_BRANCH.test(branch)) return stop(`Pull request #${pr.number} ${problem}. Its branch ${branch} was not made by the dashboard, so it was not rebuilt.`);
   const mainSha = await repo.branchSha(BASE_BRANCH);
   if (!mainSha) throw new Error("The website repository has no main branch");
   const previous = cr.last_check?.rebuilt;
@@ -128951,13 +128975,13 @@ async function rebuildConflicted(ctx, repo, cr, pr, update2, fail, strict) {
   const people = (await repo.branchCommits(BASE_BRANCH, branch)).filter((c) => !c.bot && !c.merge);
   if (people.length) {
     const who = [...new Set(people.map((c) => c.login ?? "someone"))].join(", ");
-    return stop(`Pull request #${pr.number} has conflicts with main and holds ${people.length} commit(s) made by ${who}, so it was not rebuilt automatically (that would discard them). Resolve the conflict on GitHub, keeping every entry and its closing "},", or close the pull request and submit the change again.`);
+    return stop(`Pull request #${pr.number} ${problem} and holds ${people.length} commit(s) made by ${who}, so it was not rebuilt automatically (that would discard them). Resolve the conflict on GitHub, keeping every entry and its closing "},", or close the pull request and submit the change again.`);
   }
   let writes;
   let extra = {};
   if (cr.kind === "internal_link") {
     const edits = await linkEdits(ctx, { ...cr, changes: cr.changes }, repo);
-    if ("error" in edits) return stop(`Pull request #${pr.number} has conflicts with main and could not be rebuilt: ${edits.error}`);
+    if ("error" in edits) return stop(`Pull request #${pr.number} ${problem} and could not be rebuilt: ${edits.error}`);
     writes = edits.writes;
     extra = linkCheck(edits.plan);
   } else {
@@ -128966,9 +128990,9 @@ async function rebuildConflicted(ctx, repo, cr, pr, update2, fail, strict) {
     try {
       next2 = applyOverrides(onMain?.text ?? null, cr.changes, cr.id);
     } catch (e) {
-      return stop(`Pull request #${pr.number} has conflicts with main, and ${OVERRIDES_FILE} on main cannot be read (${e.message}). Fix main first; the change is rebuilt on the next run.`);
+      return stop(`Pull request #${pr.number} ${problem}, and ${OVERRIDES_FILE} on main cannot be read (${e.message}). Fix main first; the change is rebuilt on the next run.`);
     }
-    if (next2 === onMain?.text) return stop(`Pull request #${pr.number} has conflicts with main, but main already has exactly these titles and descriptions. Close the pull request.`);
+    if (onMain && next2 === serializeOverrides(parseOverrides(onMain.text))) return stop(`Pull request #${pr.number} ${problem}, but main already has exactly these titles and descriptions. Close the pull request.`);
     writes = [[OVERRIDES_FILE, next2]];
   }
   await repo.resetBranch(branch, mainSha);
@@ -128976,7 +129000,7 @@ async function rebuildConflicted(ctx, repo, cr, pr, update2, fail, strict) {
   const count2 = (previous?.count ?? 0) + 1;
   await update2(cr, {
     last_check: { ...cr.last_check ?? {}, ...extra, rebuilt: { main_sha: mainSha, from_head: pr.head.sha ?? null, at: (/* @__PURE__ */ new Date()).toISOString(), count: count2 } },
-    status_note: `Pull request #${pr.number} had conflicts with main: rebuilt on the latest main (${mainSha.slice(0, 7)}), waiting for the website's checks`
+    status_note: `Pull request #${pr.number} ${problem.replace(/^has/, "had")}: rebuilt on the latest main (${mainSha.slice(0, 7)}), waiting for the website's checks`
   }, "change_request.rebuilt");
   return "rebuilt";
 }
@@ -129032,9 +129056,10 @@ var changeRequests = async (ctx) => {
         } else if (pr.state === "closed") {
           counts.closed++;
           await update2(cr, { status: "closed", status_note: `Pull request #${pr.number} was closed without merging` }, "change_request.closed");
-        } else if (pr.mergeable === false && !ctx.dryRun) {
+        } else if (!ctx.dryRun && (pr.mergeable === false || cr.kind !== "internal_link" && !await overridesValid(await getRepo(), pr))) {
           const strict = autoMerge && cr.created_by === AUTOMATION_USER;
-          const outcome = await rebuildConflicted(ctx, await getRepo(), cr, pr, update2, fail, strict);
+          const problem = pr.mergeable === false ? CONFLICTS : INVALID_JSON;
+          const outcome = await rebuildConflicted(ctx, await getRepo(), cr, pr, update2, fail, strict, problem);
           if (outcome === "rebuilt") counts.rebuilt++;
           else if (outcome !== "failed") counts.waiting++;
         } else if (autoMerge && cr.created_by === AUTOMATION_USER && !ctx.dryRun) await autoMergeIfChecksPass(ctx, await getRepo(), cr, pr, update2, fail, counts);
@@ -129066,6 +129091,23 @@ var changeRequests = async (ctx) => {
   const progressed = counts.opened + counts.merged + counts.verified + counts.closed + counts.waiting + counts.rebuilt > 0;
   return { status: errors2.length === 0 ? "succeeded" : progressed ? "partial" : "failed", counts, errors: errors2, summary: ctx.dryRun ? `Dry run: ${summary}` : summary };
 };
+var CONFLICTS = "has conflicts with main";
+var INVALID_JSON = `has an invalid ${OVERRIDES_FILE} (a merge of main into the branch dropped a closing "},")`;
+async function overridesValid(repo, pr) {
+  let file2;
+  try {
+    file2 = await repo.readFile(OVERRIDES_FILE, pr.head.sha ?? pr.head.ref);
+  } catch {
+    return true;
+  }
+  if (!file2) return true;
+  try {
+    JSON.parse(file2.text);
+    return true;
+  } catch {
+    return false;
+  }
+}
 async function openPullRequest(ctx, cr, getRepo, update2, fail, counts) {
   const problems = metaProblems(cr.changes);
   if (problems.length) return fail(cr, problems.join(" "));
@@ -129080,7 +129122,7 @@ async function openPullRequest(ctx, cr, getRepo, update2, fail, counts) {
   const onMain = await repo.readFile(OVERRIDES_FILE, BASE_BRANCH);
   if (!onMain) return fail(cr, `The website has no ${OVERRIDES_FILE} yet: merge the "SEO title/description overrides" pull request on top-tier first, then move this change back to draft and submit it again.`);
   const next2 = applyOverrides(onMain.text, cr.changes, cr.id);
-  if (next2 === onMain.text) return fail(cr, "The website already has exactly these titles and descriptions.");
+  if (next2 === serializeOverrides(parseOverrides(onMain.text))) return fail(cr, "The website already has exactly these titles and descriptions.");
   if (!await repo.branchSha(text3.branch)) await repo.createBranch(text3.branch, mainSha);
   const onBranch = await repo.readFile(OVERRIDES_FILE, text3.branch);
   if (onBranch?.text !== next2) await repo.writeFile(OVERRIDES_FILE, text3.branch, next2, text3.commitMessage, onBranch?.sha ?? null);
