@@ -20,6 +20,11 @@ describe("settings validation", () => {
     });
     expect(settingsSchema.parse({ ...validSettings, failure_alerts_enabled: "on", failure_alert_after: "5" })).toMatchObject({ failure_alerts_enabled: true, failure_alert_after: 5 });
     expect(settingsSchema.safeParse({ ...validSettings, failure_alert_after: "1" }).success).toBe(false);
+    // Business Profile name and CID for the map pack: trimmed, empty clears, missing leaves them unchanged
+    expect(settingsSchema.parse({ ...validSettings, business_name: "  Top Tier Technical Services ", business_cid: "" }))
+      .toMatchObject({ business_name: "Top Tier Technical Services", business_cid: null });
+    expect("business_name" in settingsSchema.parse(validSettings)).toBe(false);
+    expect(fieldErrors(settingsSchema.safeParse({ ...validSettings, business_cid: "cid=123" }).error!).business_cid).toMatch(/number after cid=/);
   });
 
   it("turns empty optional fields into null", () => {

@@ -32,6 +32,8 @@ export interface SettingsValues {
   weekly_report_enabled: boolean;
   failure_alerts_enabled: boolean;
   failure_alert_after: number;
+  business_name: string | null;
+  business_cid: string | null;
 }
 
 export function SettingsForm({ values, canEdit }: { values: SettingsValues; canEdit: boolean }) {
@@ -51,6 +53,10 @@ export function SettingsForm({ values, canEdit }: { values: SettingsValues; canE
           defaultValue={values.moz_monthly_row_limit ?? ""} hint="From your Moz API plan; jobs stop before exceeding it" error={e.moz_monthly_row_limit} />
         <Field name="report_recipients" label="Report recipients" defaultValue={values.report_recipients.join(", ")}
           placeholder="you@toptiertechservices.com" hint="Comma-separated emails" error={e.report_recipients} />
+        <Field name="business_name" label="Google Business Profile name" defaultValue={values.business_name ?? ""}
+          placeholder="Exactly as on Google Maps" hint="Used to find your listing in the map pack" error={e.business_name} />
+        <Field name="business_cid" label="Google Maps CID (optional)" defaultValue={values.business_cid ?? ""} inputMode="numeric"
+          placeholder="1234567890123456789" hint="The number after cid= in your Maps link; the most exact match" error={e.business_cid} />
         <div className="flex flex-wrap gap-6 sm:col-span-2">
           <label className="flex items-center gap-2 text-sm text-ink-700">
             <input type="checkbox" name="daily_report_enabled" defaultChecked={values.daily_report_enabled} className="size-4 accent-red-600" />
