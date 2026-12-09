@@ -87669,7 +87669,7 @@ var gscSync = async (ctx) => {
     refreshDays: numParam(ctx.params, "refresh_days", 7, 1, 30),
     chunkDays: numParam(ctx.params, "chunk_days", 30, 1, 90),
     first: range.gsc_first,
-    last: range.gsc_last,
+    last: range.gsc_latest ?? range.gsc_last,
     addDays,
     daysBetween,
     chunk: chunkRange

@@ -56,7 +56,7 @@ export const gscSync: TaskHandler = async (ctx) => {
   const range = await loadDataRange(ctx.db);
   const ranges = planRanges({
     end, earliest, refreshDays: numParam(ctx.params, "refresh_days", 7, 1, 30), chunkDays: numParam(ctx.params, "chunk_days", 30, 1, 90),
-    first: range.gsc_first, last: range.gsc_last, addDays, daysBetween, chunk: chunkRange,
+    first: range.gsc_first, last: range.gsc_latest ?? range.gsc_last, addDays, daysBetween, chunk: chunkRange,
   });
   const maxRanges = numParam(ctx.params, "max_ranges_per_run", 20, 1, 100);
 
