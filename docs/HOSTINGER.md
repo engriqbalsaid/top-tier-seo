@@ -120,7 +120,9 @@ another run of the same job still active.
 
 Implemented so far: `gsc_sync`, `ga4_sync`, `index_inspection` (set up with `docs/GOOGLE.md`), `moz_weekly`,
 `rank_tracking` (set up with `docs/MOZ.md`), and `technical_audit`, `pagespeed` (phase 4: run `index_inspection` first so the
-audit knows the pages; `pagespeed` uses `PAGESPEED_API_KEY`). `report_daily` and `report_weekly` (phase 5) use `ANTHROPIC_API_KEY` and, for email, `RESEND_API_KEY` and `NOTIFY_EMAIL_FROM`; without a Claude key they still save the figures.
+audit knows the pages; `pagespeed` tests the top 50 live pages by Search Console impressions, oldest results first, and keeps real-user Chrome UX Report
+data (actual) apart from the Lighthouse lab test (estimate); set `PAGESPEED_API_KEY`, since without it Google's anonymous limit allows
+only one test at a time and a run may not reach all 50; `max_pages` and `concurrency` params change this). `report_daily` and `report_weekly` (phase 5) use `ANTHROPIC_API_KEY` and, for email, `RESEND_API_KEY` and `NOTIFY_EMAIL_FROM`; without a Claude key they still save the figures.
 
 ### Failures, retries and alerts
 

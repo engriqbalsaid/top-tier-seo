@@ -107,15 +107,24 @@ describe("fetching our own pages", () => {
 });
 
 describe("PageSpeed", () => {
-  it("prefers real-user field data and falls back to lab values", () => {
+  it("prefers real-user field data for the page and keeps the lab test separately", () => {
     expect(parsePsi({
-      loadingExperience: { metrics: { LARGEST_CONTENTFUL_PAINT_MS: { percentile: 2300 }, CUMULATIVE_LAYOUT_SHIFT_SCORE: { percentile: 5 }, INTERACTION_TO_NEXT_PAINT: { percentile: 180 } } },
-      lighthouseResult: { categories: { performance: { score: 0.87 } } },
-    })).toEqual({ performance_score: 87, lcp_ms: 2300, cls: 0.05, inp_ms: 180, source: "field" });
-    expect(parsePsi({
-      loadingExperience: { origin_fallback: true, metrics: { LARGEST_CONTENTFUL_PAINT_MS: { percentile: 9999 } } },
-      lighthouseResult: { categories: { performance: { score: 0.5 } }, audits: { "largest-contentful-paint": { numericValue: 4100.6 }, "cumulative-layout-shift": { numericValue: 0.12 } } },
-    })).toEqual({ performance_score: 50, lcp_ms: 4101, cls: 0.12, inp_ms: null, source: "lab" });
+      loadingExperience: { overall_category: "FAST", metrics: { LARGEST_CONTENTFUL_PAINT_MS: { percentile: 2300 }, CUMULATIVE_LAYOUT_SHIFT_SCORE: { percentile: 5 }, INTERACTION_TO_NEXT_PAINT: { percentile: 180 } } },
+      lighthouseResult: { categories: { performance: { score: 0.87 } }, audits: { "largest-contentful-paint": { numericValue: 3100 }, "total-blocking-time": { numericValue: 240.4 } } },
+    })).toMatchObject({ performance_score: 87, lcp_ms: 2300, cls: 0.05, inp_ms: 180, source: "field",
+      lab: { lcp_ms: 3100, cls: null, tbt_ms: 240 }, field: { scope: "url", lcp_ms: 2300, cls: 0.05, inp_ms: 180, category: "FAST" } });
+  });
+
+  it("labels site-wide real-user data as origin and uses the lab test for the page", () => {
+    const lab = { categories: { performance: { score: 0.5 } }, audits: { "largest-contentful-paint": { numericValue: 4100.6 }, "cumulative-layout-shift": { numericValue: 0.12 } } };
+    // Google fell back to the whole site inside loadingExperience
+    const fallback = parsePsi({ loadingExperience: { origin_fallback: true, metrics: { LARGEST_CONTENTFUL_PAINT_MS: { percentile: 9999 } } }, lighthouseResult: lab });
+    expect(fallback).toMatchObject({ performance_score: 50, lcp_ms: 4101, cls: 0.12, inp_ms: null, source: "lab", field: { scope: "origin", lcp_ms: 9999 } });
+    // no data for the page, but originLoadingExperience is there
+    const origin = parsePsi({ originLoadingExperience: { metrics: { LARGEST_CONTENTFUL_PAINT_MS: { percentile: 2600 } } }, lighthouseResult: lab });
+    expect(origin).toMatchObject({ source: "lab", lcp_ms: 4101, field: { scope: "origin", lcp_ms: 2600 } });
+    // nothing from real users at all
+    expect(parsePsi({ lighthouseResult: lab })).toMatchObject({ source: "lab", field: null, lab: { lcp_ms: 4101, cls: 0.12 } });
   });
 });
 
@@ -195,15 +204,48 @@ describe("technical_audit job", () => {
 });
 
 describe("pagespeed job", () => {
-  it("tests the home pages and top pages once each and records the results", async () => {
-    const { db, calls } = fakeDb({ seo_pages: [{ id: "h", url: `${SITE}/` }] },
-      { gsc_top_pages: [{ page_id: "h", url: `${SITE}/` }, { page_id: "a", url: `${SITE}/services/ac` }] });
+  const psi = (u: string) => new Response(JSON.stringify(u.endsWith("/a") ? {
+    loadingExperience: { metrics: { LARGEST_CONTENTFUL_PAINT_MS: { percentile: 2000 } } }, lighthouseResult: { categories: { performance: { score: 0.9 } }, audits: {} },
+  } : { originLoadingExperience: { metrics: { LARGEST_CONTENTFUL_PAINT_MS: { percentile: 2600 } } }, lighthouseResult: { categories: { performance: { score: 0.7 } }, audits: {} } }), { status: 200 });
+
+  it("tests the top pages by impressions, never-tested and oldest first, and records each result", async () => {
+    const targets = [
+      { page_id: "h", url: `${SITE}/`, impressions: 900, tested_at: "2026-11-20T00:00:00Z" },
+      { page_id: "a", url: `${SITE}/a`, impressions: 500, tested_at: null },
+      { page_id: "b", url: `${SITE}/b`, impressions: 100, tested_at: "2026-11-10T00:00:00Z" },
+    ];
+    const { db, calls } = fakeDb({}, { google_data_range: { gsc_last: "2026-11-26" }, pagespeed_targets: targets });
     const urls: string[] = [];
-    const fetchImpl = (async (u: string) => { urls.push(new URL(u).searchParams.get("url")!);
-      return new Response(JSON.stringify({ lighthouseResult: { categories: { performance: { score: 0.9 } }, audits: {} } }), { status: 200 }); }) as unknown as typeof fetch;
-    const r = await pagespeed(ctx(db, fetchImpl, { env: { PAGESPEED_API_KEY: "k" } }));
-    expect(urls).toEqual([`${SITE}/`, `${SITE}/services/ac`]);
-    expect(calls.filter((c) => c.fn === "record_pagespeed").map((c) => c.args.p_page_id)).toEqual(["h", "a"]);
-    expect(r.status).toBe("succeeded");
+    const fetchImpl = (async (u: string) => { const page = new URL(u).searchParams.get("url")!; urls.push(page); return psi(page); }) as unknown as typeof fetch;
+    const r = await pagespeed(ctx(db, fetchImpl, { params: { concurrency: 1 } }));
+    expect(calls.find((c) => c.fn === "pagespeed_targets")?.args).toEqual({ p_from: "2026-10-30", p_to: "2026-11-26", p_limit: 50 });
+    expect(urls).toEqual([`${SITE}/a`, `${SITE}/b`, `${SITE}/`]);
+    const recorded = calls.filter((c) => c.fn === "record_pagespeed");
+    expect(recorded.map((c) => c.args.p_page_id)).toEqual(["a", "b", "h"]);
+    expect(recorded[0].args.p_result).toMatchObject({ impressions: 500, source: "field", field: { scope: "url" } });
+    expect(recorded[1].args.p_result).toMatchObject({ impressions: 100, source: "lab", field: { scope: "origin" } });
+    expect(r).toMatchObject({ status: "succeeded", counts: { pages: 3, tested: 3, page_field_data: 1, site_field_data_only: 2, lab_only: 0, failed: 0, not_reached: 0 } });
+    expect(r.summary).toMatch(/no PAGESPEED_API_KEY/);
+  });
+
+  it("runs several tests at once with a key and stops early when every test fails", async () => {
+    const targets = Array.from({ length: 10 }, (_, i) => ({ page_id: `p${i}`, url: `${SITE}/p${i}`, impressions: 10 - i, tested_at: null }));
+    const { db } = fakeDb({}, { google_data_range: { gsc_last: "2026-11-26" }, pagespeed_targets: targets });
+    let running = 0, peak = 0;
+    const ok = (async (u: string) => { running++; peak = Math.max(peak, running); await new Promise((res) => setTimeout(res, 5)); running--;
+      return psi(new URL(u).searchParams.get("url")!); }) as unknown as typeof fetch;
+    const r = await pagespeed(ctx(db, ok, { env: { PAGESPEED_API_KEY: "k" } }));
+    expect(peak).toBe(4);
+    expect(r.counts).toMatchObject({ tested: 10, failed: 0 });
+
+    const bad = (async () => new Response(JSON.stringify({ error: { message: "API key not valid" } }), { status: 400 })) as unknown as typeof fetch;
+    const f = await pagespeed(ctx(db, bad, { env: { PAGESPEED_API_KEY: "k" }, params: { concurrency: 1 } }));
+    expect(f.status).toBe("failed");
+    expect(f.counts).toMatchObject({ tested: 0, failed: 3, not_reached: 7 });
+  });
+
+  it("skips when there are no pages", async () => {
+    const { db } = fakeDb({}, { google_data_range: { gsc_last: "2026-11-26" }, pagespeed_targets: [] });
+    expect((await pagespeed(ctx(db, fetch))).status).toBe("skipped");
   });
 });

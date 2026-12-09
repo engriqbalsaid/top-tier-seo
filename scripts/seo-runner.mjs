@@ -129990,24 +129990,34 @@ var indexSubmit = async (ctx) => {
 };
 
 // src/lib/google/pagespeed.ts
+var CATEGORIES = /* @__PURE__ */ new Set(["FAST", "AVERAGE", "SLOW"]);
+function fieldOf2(e, scope) {
+  const m = e?.metrics;
+  if (!m || m.LARGEST_CONTENTFUL_PAINT_MS?.percentile == null) return null;
+  const cls = m.CUMULATIVE_LAYOUT_SHIFT_SCORE?.percentile;
+  return {
+    scope,
+    lcp_ms: m.LARGEST_CONTENTFUL_PAINT_MS.percentile,
+    cls: cls != null ? cls / 100 : null,
+    // CrUX reports CLS × 100
+    inp_ms: m.INTERACTION_TO_NEXT_PAINT?.percentile ?? null,
+    fcp_ms: m.FIRST_CONTENTFUL_PAINT_MS?.percentile ?? null,
+    category: e?.overall_category && CATEGORIES.has(e.overall_category) ? e.overall_category : null
+  };
+}
 function parsePsi(r) {
   const score = r.lighthouseResult?.categories?.performance?.score;
   const audits = r.lighthouseResult?.audits ?? {};
-  const field = r.loadingExperience?.metrics;
-  const fieldOk = !!field && !r.loadingExperience?.origin_fallback && field.LARGEST_CONTENTFUL_PAINT_MS?.percentile != null;
-  return fieldOk ? {
-    performance_score: score == null ? null : Math.round(score * 100),
-    lcp_ms: field.LARGEST_CONTENTFUL_PAINT_MS?.percentile ?? null,
-    cls: field.CUMULATIVE_LAYOUT_SHIFT_SCORE?.percentile != null ? field.CUMULATIVE_LAYOUT_SHIFT_SCORE.percentile / 100 : null,
-    inp_ms: field.INTERACTION_TO_NEXT_PAINT?.percentile ?? null,
-    source: "field"
-  } : {
-    performance_score: score == null ? null : Math.round(score * 100),
-    lcp_ms: audits["largest-contentful-paint"]?.numericValue != null ? Math.round(audits["largest-contentful-paint"].numericValue) : null,
-    cls: audits["cumulative-layout-shift"]?.numericValue ?? null,
-    inp_ms: null,
-    source: "lab"
+  const num = (k) => audits[k]?.numericValue;
+  const lab = {
+    lcp_ms: num("largest-contentful-paint") != null ? Math.round(num("largest-contentful-paint")) : null,
+    cls: num("cumulative-layout-shift") ?? null,
+    tbt_ms: num("total-blocking-time") != null ? Math.round(num("total-blocking-time")) : null
   };
+  const own2 = r.loadingExperience?.origin_fallback ? null : fieldOf2(r.loadingExperience, "url");
+  const field = own2 ?? fieldOf2(r.originLoadingExperience, "origin") ?? (r.loadingExperience?.origin_fallback ? fieldOf2(r.loadingExperience, "origin") : null);
+  const performance_score = score == null ? null : Math.round(score * 100);
+  return own2 ? { performance_score, lcp_ms: own2.lcp_ms, cls: own2.cls, inp_ms: own2.inp_ms, source: "field", lab, field } : { performance_score, lcp_ms: lab.lcp_ms, cls: lab.cls, inp_ms: null, source: "lab", lab, field };
 }
 async function runPagespeed(url2, o) {
   const qs = new URLSearchParams({ url: url2, strategy: "mobile", category: "performance" });
@@ -130023,42 +130033,46 @@ async function runPagespeed(url2, o) {
 // src/lib/runner/jobs/pagespeed.ts
 var pagespeed = async (ctx) => {
   const apiKey = ctx.env.PAGESPEED_API_KEY?.trim() || void 0;
-  const max = numParam(ctx.params, "max_pages", 15, 1, 100);
-  const to = addDays(isoDate(ctx.now()), -2), from = addDays(to, -27);
-  const [{ data: homes }, { data: top }, { data: untested }] = await Promise.all([
-    ctx.db.from("seo_pages").select("id, url").eq("page_type", "home").eq("in_sitemap", true),
-    ctx.db.rpc("gsc_top_pages", { p_from: from, p_to: to, p_locale: null, p_limit: max }),
-    ctx.db.from("seo_pages").select("id, url").eq("in_sitemap", true).is("removed_at", null).is("psi_tested_at", null).limit(max)
-  ]);
-  const list = [];
-  for (const p of [...homes ?? [], ...(top ?? []).map((t) => ({ id: t.page_id, url: t.url })), ...untested ?? []]) {
-    if (list.length >= max) break;
-    if (!list.some((x) => x.id === p.id)) list.push(p);
-  }
-  if (!list.length) return { status: "skipped", summary: "No pages yet: run index_inspection first" };
-  let tested = 0;
+  const max = numParam(ctx.params, "max_pages", 50, 1, 200);
+  const concurrency = numParam(ctx.params, "concurrency", apiKey ? 4 : 1, 1, 8);
+  const { data: range } = await ctx.db.rpc("google_data_range");
+  const last2 = range?.gsc_last ?? addDays(isoDate(ctx.now()), -3);
+  const { data: data2, error: error62 } = await ctx.db.rpc("pagespeed_targets", { p_from: addDays(last2, -27), p_to: last2, p_limit: max });
+  if (error62) throw new Error(`pagespeed_targets: ${error62.message}`);
+  const targets = data2 ?? [];
+  if (!targets.length) return { status: "skipped", summary: "No pages yet: run index_inspection first" };
+  const queue = [...targets].sort((a, b) => (a.tested_at ?? "").localeCompare(b.tested_at ?? ""));
+  let tested = 0, field = 0, origin = 0;
   const errors2 = [];
-  for (const p of list) {
-    if (ctx.signal.aborted) break;
-    try {
-      const r = await runPagespeed(p.url, { apiKey, fetchImpl: ctx.fetch, signal: ctx.signal });
-      if (!ctx.dryRun) {
-        const { error: error62 } = await ctx.db.rpc("record_pagespeed", { p_page_id: p.id, p_result: r });
-        if (error62) throw new Error(error62.message);
+  let stop = false;
+  const worker = async () => {
+    while (!stop && !ctx.signal.aborted) {
+      const p = queue.shift();
+      if (!p) return;
+      try {
+        const r = await runPagespeed(p.url, { apiKey, fetchImpl: ctx.fetch, signal: ctx.signal });
+        if (!ctx.dryRun) {
+          const { error: e } = await ctx.db.rpc("record_pagespeed", { p_page_id: p.page_id, p_result: { ...r, impressions: Number(p.impressions) } });
+          if (e) throw new Error(e.message);
+        }
+        tested++;
+        if (r.field?.scope === "url") field++;
+        else if (r.field?.scope === "origin") origin++;
+      } catch (e) {
+        if (ctx.signal.aborted) return;
+        errors2.push({ page: p.url, message: e.message });
+        if (errors2.length >= 3 && tested === 0) stop = true;
       }
-      tested++;
-    } catch (e) {
-      if (ctx.signal.aborted) break;
-      errors2.push({ page: p.url, message: e.message });
-      if (errors2.length >= 3 && tested === 0) break;
     }
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
   await ctx.db.rpc("record_api_usage", { p_provider: "google_psi", p_operation: "runPagespeed", p_requests: tested + errors2.length, p_units: 0, p_cost_usd: 0 });
+  const left = targets.length - tested - errors2.length;
   return {
     status: ctx.signal.aborted ? "partial" : errors2.length && !tested ? "failed" : errors2.length ? "partial" : "succeeded",
-    counts: { tested, failed: errors2.length },
+    counts: { pages: targets.length, tested, page_field_data: field, site_field_data_only: origin, lab_only: tested - field - origin, failed: errors2.length, not_reached: Math.max(left, 0) },
     errors: errors2,
-    summary: `Tested ${tested} page(s) with PageSpeed (mobile)${apiKey ? "" : "; no PAGESPEED_API_KEY, so Google's low anonymous limit applies"}`
+    summary: `Tested ${tested} of the top ${targets.length} page(s) by impressions (mobile): ${field} with real-user data for the page, ${origin} with site-wide real-user data only, ${tested - field - origin} lab only` + (apiKey ? "" : "; no PAGESPEED_API_KEY, so Google's low anonymous limit applies and pages are tested one at a time")
   };
 };
 
