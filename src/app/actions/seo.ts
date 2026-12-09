@@ -6,6 +6,8 @@ import { requireRole } from "@/lib/auth";
 import {
   addKeywordsSchema, competitorSchema, dismissSchema, fieldErrors, growthStatusSchema, keywordIdeaSchema, opportunitySchema, suggestionStatusSchema, trackQuerySchema, updateKeywordSchema,
 } from "@/lib/schemas";
+import { PERIODS, periodRange, type PeriodKey } from "@/lib/periods";
+import { DUP_REASONS, duplicatePairs, loadDupPages, type DupPage } from "@/lib/seo/duplicates";
 import { assignTargetPages } from "@/lib/seo/target-pages";
 import type { ActionState } from "./types";
 
@@ -127,6 +129,11 @@ export async function dismissCannibalization(_: ActionState, formData: FormData)
   const parsed = dismissSchema.safeParse(Object.fromEntries(formData));
   if (!parsed.success) return { ok: false, message: "Invalid request." };
   const undo = formData.get("undo") === "true";
+  if (!undo) {
+    // pages that are duplicates of each other are not "intended": they should be merged into one page with a 301
+    const blocked = await duplicateCompetitors(ctx.supabase, parsed.data.query_id, String(formData.get("period") ?? "28d"));
+    if (blocked) return { ok: false, message: blocked };
+  }
   const { error } = undo
     ? await ctx.supabase.from("cannibalization_dismissals").delete().eq("query_id", parsed.data.query_id)
     : await ctx.supabase.from("cannibalization_dismissals").insert({ ...parsed.data, dismissed_by: ctx.user.id });
@@ -134,6 +141,28 @@ export async function dismissCannibalization(_: ActionState, formData: FormData)
   await log(ctx, "cannibalization", undo ? "cannibalization.reopened" : "cannibalization.dismissed", "gsc_query", parsed.data.query_id, { note: parsed.data.note });
   revalidatePath("/cannibalization");
   return { ok: true };
+}
+
+/**
+ * Null when the pages competing for the query (in the period the person was looking at) are genuinely different pages;
+ * otherwise why dismissing is not allowed.
+ */
+async function duplicateCompetitors(db: NonNullable<Ctx["supabase"]>, queryId: string, period: string): Promise<string | null> {
+  const key = (PERIODS.some((p) => p.key === period) && period !== "7d" ? period : "28d") as PeriodKey;
+  const { data: range } = await db.rpc("google_data_range");
+  const last = (range as { gsc_last: string | null } | null)?.gsc_last;
+  if (!last) return null;
+  const { from, to } = periodRange(key, last);
+  const { data, error } = await db.rpc("cannibalization_candidates", { p_from: from, p_to: to, p_min_impressions: 50, p_min_share: 0.1 });
+  if (error) return `Could not check the competing pages: ${error.message}`;
+  const row = ((data ?? []) as { query_id: string; pages: { page_id: string }[] }[]).find((r) => r.query_id === queryId);
+  if (!row) return null;
+  let pages: DupPage[];
+  try { pages = await loadDupPages(db, row.pages.map((p) => p.page_id)); } catch (e) { return `Could not check the competing pages: ${(e as Error).message}`; }
+  const pairs = duplicatePairs(pages);
+  if (!pairs.length) return null;
+  const reasons = [...new Set(pairs.flatMap((p) => p.reasons))].map((r) => DUP_REASONS[r]);
+  return `These pages are duplicates of each other (${reasons.join("; ")}), so this cannot be dismissed as intended. Merge them into one page with a 301 redirect instead.`;
 }
 
 // ------------------------------------------------------------ internal links
