@@ -326,8 +326,34 @@ describe("rank_tracking job", () => {
     expect(calls.find((c) => c.fn === "ingest_rankings")?.args.p_rows).toEqual([{
       keyword_id: "k1", checked_on: "2026-11-29", device: "desktop", position: 5,
       ranking_url: "https://www.toptiertechservices.com/services/ac-maintenance-dubai", serp_features: ["answer_box"],
+      local_pack_shown: false, local_pack_position: null, local_pack_top: [],
       competitors: [{ competitor_id: "c1", position: 2, url: "https://rival.ae/ac" }],
     }]);
+  });
+
+  it("records the Dubai map pack and finds the business by name, website or CID", async () => {
+    const places = [
+      { position: 1, title: "Cool Air AC Services", cid: "111" },
+      { position: 2, title: "Top Tier Technical Services LLC", cid: "222" },
+      { position: 3, title: "Rival Maintenance", website: "https://rival.ae/" },
+    ];
+    const kws = [{ id: "k1", keyword: "ac repair dubai", locale: "en" }];
+    const fetchImpl = (async () => json({ organic: [], places })) as unknown as typeof fetch;
+    const run = async (biz: Record<string, unknown>) => {
+      const { db, calls } = fakeDb({ seo_settings: { ...settings, ...biz }, seo_keywords: kws, competitors: [] });
+      const r = await rankTracking(ctx(db, fetchImpl, { params: { pause_ms: 0 } }));
+      return { r, row: (calls.find((c) => c.fn === "ingest_rankings")?.args.p_rows as Record<string, unknown>[])[0] };
+    };
+    const byName = await run({ business_name: "Top Tier Technical Services" });
+    expect(byName.row).toMatchObject({ local_pack_shown: true, local_pack_position: 2,
+      local_pack_top: ["Cool Air AC Services", "Top Tier Technical Services LLC", "Rival Maintenance"] });
+    expect(byName.r.counts).toMatchObject({ map_pack_shown: 1, in_map_pack: 1, in_map_pack_top3: 1 });
+    expect(byName.r.summary).toMatch(/map pack shown for 1, you are in the top 3 for 1/);
+    expect((await run({ business_name: null, business_cid: "111" })).row.local_pack_position).toBe(1);
+    // nothing to recognise the listing by: recorded as not in the pack, and the summary says how to fix it
+    const none = await run({ business_name: null, business_cid: null });
+    expect(none.row).toMatchObject({ local_pack_shown: true, local_pack_position: null });
+    expect(none.r.summary).toMatch(/set the Business Profile name in Settings/);
   });
 
   it("skips without a Serper key or without tracked keywords", async () => {

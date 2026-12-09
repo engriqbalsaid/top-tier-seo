@@ -20,7 +20,7 @@ export default async function SettingsPage() {
   const isAdmin = roleAtLeast(profile?.role, "admin");
 
   const [{ data: settings }, { data: tasks }, { data: runs }, { data: users }] = await Promise.all([
-    supabase.from("seo_settings").select("gsc_site_url, ga4_property_id, target_location, ai_monthly_budget_usd, moz_monthly_row_limit, report_recipients, daily_report_enabled, weekly_report_enabled, failure_alerts_enabled, failure_alert_after, automation_mode, automation_daily_pages, automation_score_threshold, automation_opportunities").maybeSingle(),
+    supabase.from("seo_settings").select("gsc_site_url, ga4_property_id, target_location, ai_monthly_budget_usd, moz_monthly_row_limit, report_recipients, daily_report_enabled, weekly_report_enabled, failure_alerts_enabled, failure_alert_after, business_name, business_cid, automation_mode, automation_daily_pages, automation_score_threshold, automation_opportunities").maybeSingle(),
     supabase.from("scheduled_tasks").select("task_key, description, schedule, enabled, last_run_at, last_status").order("schedule"),
     supabase.from("research_runs").select("mode, status, started_at, summary, errors").not("mode", "is", null)
       .order("started_at", { ascending: false }).limit(100),

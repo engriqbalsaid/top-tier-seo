@@ -1,5 +1,5 @@
 import { bareDomain } from "@/lib/moz/client";
-import { positionOf, RANK_DEPTH_PAGES, serperTopResults } from "@/lib/serp/serper";
+import { localPackPosition, positionOf, RANK_DEPTH_PAGES, serperTopResults } from "@/lib/serp/serper";
 import { isoDate } from "@/lib/seo/dates";
 import { assignTargetPages } from "@/lib/seo/target-pages";
 import { toPageRef } from "@/lib/seo/urls";
@@ -9,6 +9,9 @@ import { loadSettings, numParam } from "./common";
 /**
  * Daily Google (UAE, Dubai) positions for tracked keywords, ours and each active competitor's, from the
  * first `pages` results pages per keyword (default 3 = top 30; one Serper request per page). Without SERPER_API_KEY the job is skipped: Search Console positions still show.
+ * Desktop only (Serper has no device option; mobile positions come from Search Console). The first page also gives
+ * the local (map) pack: whether Google shows one, its top 3, and our position in it (by Business Profile CID,
+ * website or name from Settings).
  */
 export const rankTracking: TaskHandler = async (ctx) => {
   const apiKey = ctx.env.SERPER_API_KEY?.trim();
@@ -20,16 +23,19 @@ export const rankTracking: TaskHandler = async (ctx) => {
   const pause = numParam(ctx.params, "pause_ms", 250, 0, 5000);
   const pages = numParam(ctx.params, "pages", RANK_DEPTH_PAGES, 1, 10);
 
-  const [{ data: kws, error }, { data: comps }] = await Promise.all([
+  const [{ data: kws, error }, { data: comps }, { data: biz }] = await Promise.all([
     ctx.db.from("seo_keywords").select("id, keyword, locale").eq("tracked", true).order("keyword").limit(max),
     ctx.db.from("competitors").select("id, domain").eq("active", true),
+    ctx.db.from("seo_settings").select("business_name, business_cid").maybeSingle(),
   ]);
+  const me = { domain: own, name: (biz as { business_name?: string | null } | null)?.business_name ?? null,
+    cid: (biz as { business_cid?: string | null } | null)?.business_cid ?? null };
   if (error) throw new Error(`Could not list keywords: ${error.message}`);
   if (!kws?.length) return { status: "skipped", summary: "No tracked keywords yet" };
 
   const rows: Record<string, unknown>[] = [];
   const errors: { keyword: string; message: string }[] = [];
-  let requests = 0, ranked = 0;
+  let requests = 0, ranked = 0, packShown = 0, inPack = 0, inTop3 = 0;
   for (const k of kws as { id: string; keyword: string; locale: "en" | "ar" }[]) {
     if (ctx.signal.aborted) break;
     try {
@@ -37,11 +43,17 @@ export const rankTracking: TaskHandler = async (ctx) => {
         k.locale === "ar" ? "ar" : "en", pages, () => { requests++; });
       const ours = positionOf(page.organic, own);
       if (ours) ranked++;
+      const packPos = localPackPosition(page.localPack, me);
+      if (page.localPack) packShown++;
+      if (packPos != null) { inPack++; if (packPos <= 3) inTop3++; }
       rows.push({
         keyword_id: k.id, checked_on: checkedOn, device: "desktop",
         position: ours?.position ?? null,
         ranking_url: ours ? toPageRef(ours.link, settings.site_url)?.url ?? ours.link : null,
         serp_features: page.features,
+        local_pack_shown: page.localPack != null,
+        local_pack_position: packPos,
+        local_pack_top: (page.localPack ?? []).slice(0, 3).map((p) => p.title),
         competitors: ((comps ?? []) as { id: string; domain: string }[])
           .map((c) => ({ c, hit: positionOf(page.organic, c.domain) }))
           .filter((x) => x.hit).map((x) => ({ competitor_id: x.c.id, position: x.hit!.position, url: x.hit!.link })),
@@ -70,8 +82,11 @@ export const rankTracking: TaskHandler = async (ctx) => {
   }
   return {
     status: ctx.signal.aborted ? "partial" : errors.length === 0 ? "succeeded" : rows.length ? "partial" : "failed",
-    counts: { keywords_checked: rows.length, ranked_in_depth: ranked, depth: pages * 10, requests, target_pages_set: targetsSet, ...(targetError ? { target_pages_error: targetError } : {}) },
+    counts: { keywords_checked: rows.length, ranked_in_depth: ranked, depth: pages * 10, requests, map_pack_shown: packShown, in_map_pack: inPack, in_map_pack_top3: inTop3,
+      target_pages_set: targetsSet, ...(targetError ? { target_pages_error: targetError } : {}) },
     errors: errors.slice(0, 10),
-    summary: `Checked ${rows.length} keyword(s): ${ranked} in Google's top ${pages * 10} for Dubai${targetsSet ? `; set ${targetsSet} target page(s)` : ""}`,
+    summary: `Checked ${rows.length} keyword(s): ${ranked} in Google's top ${pages * 10} for Dubai; map pack shown for ${packShown}, you are in the top 3 for ${inTop3}` +
+      (packShown && !me.name && !me.cid ? " (set the Business Profile name in Settings so the listing is recognised even without a website link)" : "") +
+      (targetsSet ? `; set ${targetsSet} target page(s)` : ""),
   };
 };

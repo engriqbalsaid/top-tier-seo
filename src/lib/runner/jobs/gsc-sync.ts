@@ -1,8 +1,8 @@
 import { SCOPES, serviceAccountFromEnv, tokenProvider } from "@/lib/google/auth";
-import { searchAnalytics, type GscDimension, type GscRow } from "@/lib/google/gsc";
+import { searchAnalytics, type GscClientOptions, type GscDimension, type GscRow } from "@/lib/google/gsc";
 import { addDays, addMonths, chunkRange, daysBetween, isoDate } from "@/lib/seo/dates";
 import { classifyPath, queryLocale, toPageRef } from "@/lib/seo/urls";
-import type { TaskHandler } from "../tasks";
+import type { TaskContext, TaskHandler } from "../tasks";
 import { ingestInBatches, loadDataRange, loadSettings, numParam, planRanges, recordUsage } from "./common";
 
 type Kind = "site" | "page" | "query" | "query_page";
@@ -28,6 +28,29 @@ export function gscRowsFor(kind: Kind, rows: GscRow[], siteOrigin: string): Reco
     out.push(row);
   }
   return out;
+}
+
+const keyKey = (q: string) => q.trim().replace(/\s+/g, " ").toLowerCase();
+
+/** Search Console rows (date, query, device) for queries that are in the keyword library, shaped for ingest_gsc_keyword_devices. */
+export function keywordDeviceRows(rows: GscRow[], keywords: Set<string>): Record<string, unknown>[] {
+  return rows.filter((r) => keywords.has(keyKey(r.keys[1])))
+    .map((r) => ({ date: r.keys[0], query: r.keys[1], device: r.keys[2], clicks: r.clicks, impressions: r.impressions, position: r.position }));
+}
+
+/**
+ * Average position per device (desktop / mobile / tablet) for the keywords in the library, over the last `days`
+ * days through `end`. Search Console's query report is not split by device, and Serper has no mobile results, so
+ * this is where mobile positions come from. Re-read every run, so preliminary days are replaced.
+ */
+async function syncKeywordDevices(ctx: TaskContext, client: GscClientOptions, end: string, days: number): Promise<number> {
+  const { data, error } = await ctx.db.from("seo_keywords").select("normalized").limit(5000);
+  if (error) throw new Error(`Could not list keywords: ${error.message}`);
+  const keywords = new Set(((data ?? []) as { normalized: string }[]).map((k) => k.normalized));
+  if (!keywords.size) return 0;
+  const rows = keywordDeviceRows(await searchAnalytics(client, addDays(end, -(days - 1)), end, ["date", "query", "device"]), keywords);
+  if (ctx.dryRun) return rows.length;
+  return ingestInBatches(ctx.db, "ingest_gsc_keyword_devices", rows, (b) => ({ p_rows: b }));
 }
 
 /**
@@ -64,21 +87,31 @@ export const gscSync: TaskHandler = async (ctx) => {
   let done = 0;
   let refreshed = false;
   let stopped = false;
+  let keywordDevices: number | null = null, deviceError: string | null = null;
   try {
-    for (const r of ranges.slice(0, maxRanges)) {
-      if (ctx.signal.aborted) { stopped = true; break; }
-      for (const kind of Object.keys(DIMENSIONS) as Kind[]) {
-        const rows = gscRowsFor(kind, await searchAnalytics(client, r.start, r.end, DIMENSIONS[kind]), settings.site_url);
-        if (!ctx.dryRun) counts[kind] += await ingestInBatches(ctx.db, "ingest_gsc", rows, (b) => ({ p_kind: kind, p_rows: b }));
-        else counts[kind] += rows.length;
+    try {
+      for (const r of ranges.slice(0, maxRanges)) {
+        if (ctx.signal.aborted) { stopped = true; break; }
+        for (const kind of Object.keys(DIMENSIONS) as Kind[]) {
+          const rows = gscRowsFor(kind, await searchAnalytics(client, r.start, r.end, DIMENSIONS[kind]), settings.site_url);
+          if (!ctx.dryRun) counts[kind] += await ingestInBatches(ctx.db, "ingest_gsc", rows, (b) => ({ p_kind: kind, p_rows: b }));
+          else counts[kind] += rows.length;
+        }
+        done++;
+        if (r.kind === "refresh") refreshed = true;
+        ctx.log("gsc_range_done", { start: r.start, end: r.end, kind: r.kind });
       }
-      done++;
-      if (r.kind === "refresh") refreshed = true;
-      ctx.log("gsc_range_done", { start: r.start, end: r.end, kind: r.kind });
+    } catch (e) {
+      if (!ctx.signal.aborted) throw e;
+      stopped = true;
     }
-  } catch (e) {
-    if (!ctx.signal.aborted) throw e;
-    stopped = true;
+    const deviceDays = numParam(ctx.params, "device_days", 28, 0, 90);
+    if (deviceDays > 0 && !stopped && !ctx.signal.aborted) {
+      try { keywordDevices = await syncKeywordDevices(ctx, { ...client, onIncompleteFrom: undefined }, end, deviceDays); }
+      catch (e) {
+        if (!ctx.signal.aborted) { deviceError = (e as Error).message; ctx.log("keyword_devices_failed", { message: deviceError }); }
+      }
+    }
   } finally {
     await recordUsage(ctx.db, "google_gsc", "search_analytics", requests);
   }
@@ -91,7 +124,8 @@ export const gscSync: TaskHandler = async (ctx) => {
   const remaining = Math.max(ranges.length - done, 0);
   return {
     status: stopped ? "partial" : "succeeded",
-    counts: { ...counts, ranges_done: done, ranges_remaining: remaining, requests, through: end, preliminary_from: incompleteFrom },
+    counts: { ...counts, ranges_done: done, ranges_remaining: remaining, requests, through: end, preliminary_from: incompleteFrom,
+      ...(keywordDevices != null ? { keyword_device_rows: keywordDevices } : {}), ...(deviceError ? { keyword_devices_error: deviceError } : {}) },
     summary: `Imported ${done} date range(s) through ${end}${incompleteFrom ? ` (preliminary from ${incompleteFrom})` : ""}` + (remaining ? `; ${remaining} older range(s) continue next run` : "; history complete"),
   };
 };

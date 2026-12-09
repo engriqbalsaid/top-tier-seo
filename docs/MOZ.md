@@ -68,8 +68,18 @@ you also get the exact daily Google position in Dubai, competitors' positions an
 
 1. Create an account at https://serper.dev and copy the API key. Add it as `SERPER_API_KEY` (see above).
 2. Test it: `… --task rank_tracking --dry-run --force`
-3. Enable `rank_tracking` and add its cron line. Each tracked keyword costs one search a day
-   (100 keywords ≈ 3,000 searches a month). Keep `tracked` on for the keywords that matter.
+3. Enable `rank_tracking` and add its cron line. Each tracked keyword costs one search per results page a day
+   (default 3 pages = top 30, so 100 keywords ≈ 9,000 searches a month). Keep `tracked` on for the keywords that matter.
+4. Map pack: the first results page also shows whether Google has a local (map) pack for the search in Dubai, its
+   top 3 and your place in it, at no extra cost. Set **Google Business Profile name** (and, for an exact match, the
+   **Google Maps CID**, the number after `cid=` in your Maps link) in Settings; a listing that links to the website is
+   recognised without them.
+
+**Mobile:** Serper's Google search has no device option (it accepts `q`, `location`, `gl`, `hl`, `num`, `autocorrect`,
+`tbs`, `page`), so the daily Dubai check is desktop. Mobile positions come from Search Console: `gsc_sync` imports each
+library keyword's average position per device for the last 28 days (param `device_days`, 0 = off). These are actual
+searches from every location, not a Dubai snapshot. The Keywords page shows both and flags keywords where the Dubai
+check and Search Console differ by 10 places or more.
 
 ## 3. Using the pages
 

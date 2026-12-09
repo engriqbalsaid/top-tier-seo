@@ -30,12 +30,16 @@ export default async function KeywordPage({ params }: { params: Promise<{ id: st
 
   const to = isoDate(new Date());
   const from = addDays(to, -89);
-  const [{ data: series }, { data: pages }, { data: comp }] = await Promise.all([
+  const [{ data: series }, { data: pages }, { data: comp }, { data: devSeries }] = await Promise.all([
     supabase.rpc("keyword_rank_series", { p_keyword_id: id, p_from: from, p_to: to }),
     supabase.from("seo_pages").select("id, path").eq("locale", k.locale).eq("in_sitemap", true).is("removed_at", null).order("path").limit(1000),
     supabase.from("competitor_keyword_positions").select("checked_on, position, url, competitors(domain, name)")
       .eq("keyword_id", id).order("checked_on", { ascending: false }).limit(50),
+    supabase.rpc("keyword_device_series", { p_keyword_id: id, p_from: from, p_to: to }),
   ]);
+  const dev = (devSeries ?? []) as { date: string; gsc_desktop_position: number | null; gsc_mobile_position: number | null; local_pack_shown: boolean | null; local_pack_position: number | null }[];
+  const latestPack = [...dev].reverse().find((d) => d.local_pack_shown != null);
+  const hasDevice = dev.some((d) => d.gsc_desktop_position != null || d.gsc_mobile_position != null);
   const days = (series ?? []) as { date: string; serp_position: number | null; gsc_position: number | null; gsc_clicks: number | null; gsc_impressions: number | null }[];
   const serpDays = days.filter((d) => d.serp_position != null);
   const latestSerp = [...days].reverse().find((d) => d.serp_position != null);
@@ -48,9 +52,11 @@ export default async function KeywordPage({ params }: { params: Promise<{ id: st
       <p className="mb-2 text-sm"><Link href="/keywords" className="text-red-700 hover:underline">← Keywords</Link></p>
       <PageHeader title={k.keyword} description={`${k.locale === "ar" ? "Arabic" : "English"} keyword · ${SOURCES[k.source] ?? "added"} · last 90 days`} />
 
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
         <Stat label="Google rank (Dubai)" value={latestSerp ? `#${latestSerp.serp_position}` : serpDays.length ? `not in top ${RANK_DEPTH_PAGES * 10}` : "–"}
           hint={k.tracked ? (latestSerp ? `checked ${latestSerp.date}` : "no check yet") : "not tracked"} />
+        <Stat label="Map pack (Dubai)" value={!latestPack ? "–" : !latestPack.local_pack_shown ? "no pack" : latestPack.local_pack_position == null ? "not in top 3" : `#${latestPack.local_pack_position}`}
+          hint={latestPack ? `Google's local pack, checked ${latestPack.date}` : "no check yet"} />
         <Stat label="Search Console clicks" value={fmtInt(gscClicks)} hint={`${fmtInt(gscImpr)} impressions`} />
         <Stat label="Search volume" value={k.search_volume == null ? "–" : fmtInt(k.search_volume)}
           hint={!k.metrics_source ? "Moz, weekly" : `${String(k.metrics_source).startsWith("google_ads") ? "Google Ads Keyword Planner, UAE" : `Moz${String(k.metrics_source).includes(":") ? ` (${String(k.metrics_source).split(":")[1]} market)` : ""}`}${k.metrics_updated_at ? `, ${String(k.metrics_updated_at).slice(0, 10)}` : ""}`} />
@@ -73,6 +79,20 @@ export default async function KeywordPage({ params }: { params: Promise<{ id: st
           </CardBody>
         </Card>
       </div>
+
+      <Card className="mt-6">
+        <CardHeader title="Search Console position by device" description="Actual searches from every location, average position per day. Serper has no mobile results, so this is the mobile view. Higher on the chart is better." />
+        <CardBody>
+          {!hasDevice ? <EmptyState title="No device data yet">It arrives with the next gsc_sync run (Search Console needs impressions for this exact query).</EmptyState> : (
+            <div className="grid gap-6 xl:grid-cols-2">
+              <div><p className="mb-2 text-xs font-medium uppercase tracking-wide text-ink-500">Desktop</p>
+                <LineChart invert label="Desktop position" valueFormat="decimal" data={dev.map((d) => ({ date: d.date, value: d.gsc_desktop_position == null ? null : Number(d.gsc_desktop_position) }))} /></div>
+              <div><p className="mb-2 text-xs font-medium uppercase tracking-wide text-ink-500">Mobile</p>
+                <LineChart invert label="Mobile position" valueFormat="decimal" data={dev.map((d) => ({ date: d.date, value: d.gsc_mobile_position == null ? null : Number(d.gsc_mobile_position) }))} /></div>
+            </div>
+          )}
+        </CardBody>
+      </Card>
 
       <div className="mt-6 grid gap-6 xl:grid-cols-2">
         <Card>

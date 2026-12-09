@@ -30,6 +30,9 @@ export const settingsSchema = z.object({
   failure_alerts_enabled: checkbox,
   failure_alert_after: z.preprocess((v) => (v === "" || v == null ? 3 : v),
     z.coerce.number({ error: "Enter a number" }).int("Whole number").min(2, "At least 2").max(10, "At most 10")),
+  // optional: a form without these fields leaves them unchanged (an empty field clears them)
+  business_name: optionalText(z.string().min(2, "At least 2 characters").max(120, "At most 120 characters")).optional(),
+  business_cid: optionalText(z.string().regex(/^[0-9]{5,25}$/, "The CID is the number after cid= in your Google Maps link")).optional(),
 });
 export type SettingsInput = z.infer<typeof settingsSchema>;
 

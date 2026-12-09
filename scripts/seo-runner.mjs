@@ -87795,6 +87795,19 @@ function gscRowsFor(kind, rows, siteOrigin) {
   }
   return out;
 }
+var keyKey = (q) => q.trim().replace(/\s+/g, " ").toLowerCase();
+function keywordDeviceRows(rows, keywords) {
+  return rows.filter((r) => keywords.has(keyKey(r.keys[1]))).map((r) => ({ date: r.keys[0], query: r.keys[1], device: r.keys[2], clicks: r.clicks, impressions: r.impressions, position: r.position }));
+}
+async function syncKeywordDevices(ctx, client, end2, days) {
+  const { data: data2, error: error62 } = await ctx.db.from("seo_keywords").select("normalized").limit(5e3);
+  if (error62) throw new Error(`Could not list keywords: ${error62.message}`);
+  const keywords = new Set((data2 ?? []).map((k) => k.normalized));
+  if (!keywords.size) return 0;
+  const rows = keywordDeviceRows(await searchAnalytics(client, addDays(end2, -(days - 1)), end2, ["date", "query", "device"]), keywords);
+  if (ctx.dryRun) return rows.length;
+  return ingestInBatches(ctx.db, "ingest_gsc_keyword_devices", rows, (b) => ({ p_rows: b }));
+}
 var gscSync = async (ctx) => {
   const settings = await loadSettings(ctx.db);
   if (!settings.gsc_site_url) return { status: "skipped", summary: "Search Console property is not set in Settings" };
@@ -87834,24 +87847,38 @@ var gscSync = async (ctx) => {
   let done = 0;
   let refreshed = false;
   let stopped = false;
+  let keywordDevices = null, deviceError = null;
   try {
-    for (const r of ranges.slice(0, maxRanges)) {
-      if (ctx.signal.aborted) {
-        stopped = true;
-        break;
+    try {
+      for (const r of ranges.slice(0, maxRanges)) {
+        if (ctx.signal.aborted) {
+          stopped = true;
+          break;
+        }
+        for (const kind of Object.keys(DIMENSIONS2)) {
+          const rows = gscRowsFor(kind, await searchAnalytics(client, r.start, r.end, DIMENSIONS2[kind]), settings.site_url);
+          if (!ctx.dryRun) counts[kind] += await ingestInBatches(ctx.db, "ingest_gsc", rows, (b) => ({ p_kind: kind, p_rows: b }));
+          else counts[kind] += rows.length;
+        }
+        done++;
+        if (r.kind === "refresh") refreshed = true;
+        ctx.log("gsc_range_done", { start: r.start, end: r.end, kind: r.kind });
       }
-      for (const kind of Object.keys(DIMENSIONS2)) {
-        const rows = gscRowsFor(kind, await searchAnalytics(client, r.start, r.end, DIMENSIONS2[kind]), settings.site_url);
-        if (!ctx.dryRun) counts[kind] += await ingestInBatches(ctx.db, "ingest_gsc", rows, (b) => ({ p_kind: kind, p_rows: b }));
-        else counts[kind] += rows.length;
-      }
-      done++;
-      if (r.kind === "refresh") refreshed = true;
-      ctx.log("gsc_range_done", { start: r.start, end: r.end, kind: r.kind });
+    } catch (e) {
+      if (!ctx.signal.aborted) throw e;
+      stopped = true;
     }
-  } catch (e) {
-    if (!ctx.signal.aborted) throw e;
-    stopped = true;
+    const deviceDays = numParam(ctx.params, "device_days", 28, 0, 90);
+    if (deviceDays > 0 && !stopped && !ctx.signal.aborted) {
+      try {
+        keywordDevices = await syncKeywordDevices(ctx, { ...client, onIncompleteFrom: void 0 }, end2, deviceDays);
+      } catch (e) {
+        if (!ctx.signal.aborted) {
+          deviceError = e.message;
+          ctx.log("keyword_devices_failed", { message: deviceError });
+        }
+      }
+    }
   } finally {
     await recordUsage(ctx.db, "google_gsc", "search_analytics", requests);
   }
@@ -87862,7 +87889,16 @@ var gscSync = async (ctx) => {
   const remaining = Math.max(ranges.length - done, 0);
   return {
     status: stopped ? "partial" : "succeeded",
-    counts: { ...counts, ranges_done: done, ranges_remaining: remaining, requests, through: end2, preliminary_from: incompleteFrom },
+    counts: {
+      ...counts,
+      ranges_done: done,
+      ranges_remaining: remaining,
+      requests,
+      through: end2,
+      preliminary_from: incompleteFrom,
+      ...keywordDevices != null ? { keyword_device_rows: keywordDevices } : {},
+      ...deviceError ? { keyword_devices_error: deviceError } : {}
+    },
     summary: `Imported ${done} date range(s) through ${end2}${incompleteFrom ? ` (preliminary from ${incompleteFrom})` : ""}` + (remaining ? `; ${remaining} older range(s) continue next run` : "; history complete")
   };
 };
@@ -130077,6 +130113,29 @@ var pagespeed = async (ctx) => {
 };
 
 // src/lib/serp/serper.ts
+function parseLocalPack(body) {
+  const raw = Array.isArray(body.places) ? body.places : Array.isArray(body.localResults) ? body.localResults : null;
+  if (!raw?.length) return null;
+  const out = [];
+  raw.forEach((x, i) => {
+    const r = x;
+    if (typeof r.title !== "string" || !r.title.trim()) return;
+    out.push({
+      position: typeof r.position === "number" ? r.position : i + 1,
+      title: r.title.trim(),
+      cid: r.cid == null ? null : String(r.cid),
+      website: typeof r.website === "string" ? r.website : null
+    });
+  });
+  return out.length ? out.sort((a, b) => a.position - b.position) : null;
+}
+var nameKey = (s) => s.toLowerCase().normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+function localPackPosition(pack, me) {
+  if (!pack) return null;
+  const name = me.name ? nameKey(me.name) : "";
+  const hit = pack.find((p) => me.cid && p.cid === me.cid || p.website && hostMatches(p.website, bareDomain(me.domain)) || name.length >= 4 && ` ${nameKey(p.title)} `.includes(` ${name} `));
+  return hit?.position ?? null;
+}
 var FEATURES = {
   answerBox: "answer_box",
   knowledgeGraph: "knowledge_graph",
@@ -130100,21 +130159,25 @@ async function serperSearch(o, q, hl, location2 = "Dubai,Dubai,United Arab Emira
   if (!res.ok || !body) throw new Error(`Serper HTTP ${res.status}: ${String(body?.message ?? "no response")}`);
   const organic = (Array.isArray(body.organic) ? body.organic : []).map((r) => r).filter((r) => typeof r.position === "number" && typeof r.link === "string");
   const features = [...new Set(Object.keys(body).filter((k) => FEATURES[k] && (Array.isArray(body[k]) ? body[k].length > 0 : !!body[k])).map((k) => FEATURES[k]))];
-  return { organic, features };
+  return { organic, features, localPack: parseLocalPack(body) };
 }
 var RANK_DEPTH_PAGES = 3;
 async function serperTopResults(o, q, hl, pages = RANK_DEPTH_PAGES, onRequest) {
   const organic = [];
   let features = [];
+  let localPack = null;
   for (let p = 1; p <= pages; p++) {
     onRequest?.();
     const res = await serperSearch(o, q, hl, void 0, p);
-    if (p === 1) features = res.features;
+    if (p === 1) {
+      features = res.features;
+      localPack = res.localPack;
+    }
     const offset = p > 1 && res.organic.every((r) => r.position <= 10) ? (p - 1) * 10 : 0;
     for (const r of res.organic) organic.push({ position: r.position + offset, link: r.link });
     if (res.organic.length < 10 || o.signal?.aborted) break;
   }
-  return { organic, features };
+  return { organic, features, localPack };
 }
 var hostMatches = (link, domain2) => {
   try {
@@ -130139,15 +130202,21 @@ var rankTracking = async (ctx) => {
   const max = numParam(ctx.params, "max_keywords", 200, 1, 2e3);
   const pause = numParam(ctx.params, "pause_ms", 250, 0, 5e3);
   const pages = numParam(ctx.params, "pages", RANK_DEPTH_PAGES, 1, 10);
-  const [{ data: kws, error: error62 }, { data: comps }] = await Promise.all([
+  const [{ data: kws, error: error62 }, { data: comps }, { data: biz }] = await Promise.all([
     ctx.db.from("seo_keywords").select("id, keyword, locale").eq("tracked", true).order("keyword").limit(max),
-    ctx.db.from("competitors").select("id, domain").eq("active", true)
+    ctx.db.from("competitors").select("id, domain").eq("active", true),
+    ctx.db.from("seo_settings").select("business_name, business_cid").maybeSingle()
   ]);
+  const me = {
+    domain: own2,
+    name: biz?.business_name ?? null,
+    cid: biz?.business_cid ?? null
+  };
   if (error62) throw new Error(`Could not list keywords: ${error62.message}`);
   if (!kws?.length) return { status: "skipped", summary: "No tracked keywords yet" };
   const rows = [];
   const errors2 = [];
-  let requests = 0, ranked = 0;
+  let requests = 0, ranked = 0, packShown = 0, inPack = 0, inTop3 = 0;
   for (const k of kws) {
     if (ctx.signal.aborted) break;
     try {
@@ -130162,6 +130231,12 @@ var rankTracking = async (ctx) => {
       );
       const ours = positionOf(page.organic, own2);
       if (ours) ranked++;
+      const packPos = localPackPosition(page.localPack, me);
+      if (page.localPack) packShown++;
+      if (packPos != null) {
+        inPack++;
+        if (packPos <= 3) inTop3++;
+      }
       rows.push({
         keyword_id: k.id,
         checked_on: checkedOn,
@@ -130169,6 +130244,9 @@ var rankTracking = async (ctx) => {
         position: ours?.position ?? null,
         ranking_url: ours ? toPageRef(ours.link, settings.site_url)?.url ?? ours.link : null,
         serp_features: page.features,
+        local_pack_shown: page.localPack != null,
+        local_pack_position: packPos,
+        local_pack_top: (page.localPack ?? []).slice(0, 3).map((p) => p.title),
         competitors: (comps ?? []).map((c) => ({ c, hit: positionOf(page.organic, c.domain) })).filter((x) => x.hit).map((x) => ({ competitor_id: x.c.id, position: x.hit.position, url: x.hit.link }))
       });
     } catch (e) {
@@ -130196,9 +130274,19 @@ var rankTracking = async (ctx) => {
   }
   return {
     status: ctx.signal.aborted ? "partial" : errors2.length === 0 ? "succeeded" : rows.length ? "partial" : "failed",
-    counts: { keywords_checked: rows.length, ranked_in_depth: ranked, depth: pages * 10, requests, target_pages_set: targetsSet, ...targetError ? { target_pages_error: targetError } : {} },
+    counts: {
+      keywords_checked: rows.length,
+      ranked_in_depth: ranked,
+      depth: pages * 10,
+      requests,
+      map_pack_shown: packShown,
+      in_map_pack: inPack,
+      in_map_pack_top3: inTop3,
+      target_pages_set: targetsSet,
+      ...targetError ? { target_pages_error: targetError } : {}
+    },
     errors: errors2.slice(0, 10),
-    summary: `Checked ${rows.length} keyword(s): ${ranked} in Google's top ${pages * 10} for Dubai${targetsSet ? `; set ${targetsSet} target page(s)` : ""}`
+    summary: `Checked ${rows.length} keyword(s): ${ranked} in Google's top ${pages * 10} for Dubai; map pack shown for ${packShown}, you are in the top 3 for ${inTop3}` + (packShown && !me.name && !me.cid ? " (set the Business Profile name in Settings so the listing is recognised even without a website link)" : "") + (targetsSet ? `; set ${targetsSet} target page(s)` : "")
   };
 };
 

@@ -9,7 +9,7 @@ import { addDays, chunkRange, daysBetween, ga4Date } from "@/lib/seo/dates";
 import { parseSitemap, sitemapEntries } from "@/lib/seo/sitemap";
 import { classifyPath, normalizePath, queryLocale, toPageRef } from "@/lib/seo/urls";
 import { ga4RowsFor, ga4Sync } from "@/lib/runner/jobs/ga4-sync";
-import { gscRowsFor, gscSync } from "@/lib/runner/jobs/gsc-sync";
+import { gscRowsFor, gscSync, keywordDeviceRows } from "@/lib/runner/jobs/gsc-sync";
 import { indexInspection } from "@/lib/runner/jobs/index-inspection";
 import { planRanges } from "@/lib/runner/jobs/common";
 import type { TaskContext } from "@/lib/runner/tasks";
@@ -285,6 +285,46 @@ describe("gsc_sync job", () => {
     expect(r.counts).toMatchObject({ ranges_done: 2, through: "2026-11-23" });
     expect(Number(r.counts!.ranges_remaining)).toBeGreaterThan(0);
     expect(calls.find((c) => c.fn === "record_api_usage")?.args).toMatchObject({ p_provider: "google_gsc", p_requests: 8 });
+  });
+
+  it("imports desktop and mobile positions for the keyword library, and a failure there does not fail the import", async () => {
+    const { db, calls } = fakeDb({ seo_settings: settings, seo_keywords: [{ normalized: "ac repair dubai" }] }, {
+      google_data_range: { gsc_first: "2025-01-01", gsc_last: "2026-11-20" },
+      ingest_gsc: (a: { p_rows: unknown[] }) => a.p_rows.length,
+      ingest_gsc_keyword_devices: (a: { p_rows: unknown[] }) => a.p_rows.length,
+    });
+    const requested: { startDate: string; endDate: string; dimensions: string[] }[] = [];
+    let failDevices = false;
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const t = tokenOk(String(input)); if (t) return t;
+      const body = JSON.parse(String(init!.body));
+      requested.push(body);
+      if (body.dimensions.join("+") !== "date+query+device") return json({ rows: [] });
+      if (failDevices) return json({ error: { message: "Quota exceeded" } }, 429);
+      return json({ rows: [
+        { keys: ["2026-11-20", "AC  Repair Dubai", "MOBILE"], clicks: 2, impressions: 40, ctr: 0.05, position: 9.4 },
+        { keys: ["2026-11-20", "ac repair dubai", "DESKTOP"], clicks: 3, impressions: 30, ctr: 0.1, position: 4.2 },
+        { keys: ["2026-11-20", "something else", "MOBILE"], clicks: 0, impressions: 5, ctr: 0, position: 30 },
+      ] });
+    }) as typeof fetch;
+    const r = await gscSync(ctx(db, fetchImpl, { params: { max_ranges_per_run: 1 } }));
+    const dev = requested.find((b) => b.dimensions.join("+") === "date+query+device")!;
+    expect([dev.startDate, dev.endDate]).toEqual(["2026-10-28", "2026-11-24"]);   // the last 28 days
+    expect(calls.find((c) => c.fn === "ingest_gsc_keyword_devices")?.args.p_rows).toEqual([
+      { date: "2026-11-20", query: "AC  Repair Dubai", device: "MOBILE", clicks: 2, impressions: 40, position: 9.4 },
+      { date: "2026-11-20", query: "ac repair dubai", device: "DESKTOP", clicks: 3, impressions: 30, position: 4.2 },
+    ]);
+    expect(r).toMatchObject({ status: "succeeded", counts: { keyword_device_rows: 2 } });
+
+    failDevices = true;
+    const f = await gscSync(ctx(db, fetchImpl, { params: { max_ranges_per_run: 1 } }));
+    expect(f.status).toBe("succeeded");
+    expect(String(f.counts!.keyword_devices_error)).toMatch(/Quota/);
+    // device_days 0 turns the step off
+    requested.length = 0;
+    await gscSync(ctx(db, fetchImpl, { params: { max_ranges_per_run: 1, device_days: 0 } }));
+    expect(requested.some((b) => b.dimensions.includes("device") && b.dimensions.includes("query"))).toBe(false);
+    expect(keywordDeviceRows([], new Set(["x"]))).toEqual([]);
   });
 
   it("by default includes Google's preliminary days up to yesterday and records where they start", async () => {
