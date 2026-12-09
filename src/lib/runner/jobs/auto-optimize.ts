@@ -7,6 +7,8 @@
 // With "Work through SEO opportunities" on (the default), up to half of the night's pages go first to the best open
 // SEO opportunities (band A: page 1 without clicks; band B: page 2), with the search given to Claude, and strong
 // band B/C searches get internal-link suggestions that use their words, which step 2 then bundles.
+// Pages whose old URLs still need consolidating (duplicate-pattern clusters) are skipped, and while a consolidation
+// change is open the automation works in draft mode.
 // In "draft" mode the changes wait in the Approval center for an admin. In "auto" mode the automation approves them
 // itself (the database allows that only for changes it wrote); the change_requests job then opens the pull request and
 // merges it once every check on it has passed, and verifies the live pages.
@@ -21,6 +23,8 @@ import { COMPANY_ID } from "@/lib/constants";
 import { periodRange } from "@/lib/periods";
 import { findAnchor, hasQueryWords } from "@/lib/seo/cannibalization";
 import { buildCtrCurve, buildOpportunities, type Opportunity, type OpportunityRow } from "@/lib/seo/opportunities";
+import { pagesNeedingConsolidation } from "@/lib/seo/url-clusters";
+import { loadClusters } from "@/lib/seo/url-clusters-data";
 import type { TaskContext, TaskHandler } from "../tasks";
 
 /** Checks a new title, description and H1 can fix (the others need body text changes, which stay with people). */
@@ -93,14 +97,25 @@ async function advance(ctx: TaskContext, id: string, mode: string, note: string)
 const log = (ctx: TaskContext, action: string, id: string | null, details: Record<string, unknown>) =>
   ctx.db.from("activity_logs").insert({ actor_type: "system", actor_label: "Automation", module: "automation", action, entity_type: "change_request", entity_id: id, details });
 
+/** Pages in clusters that need consolidating, and whether a consolidation change is open (it puts automation in draft mode). */
+export async function clusterGuard(ctx: TaskContext): Promise<{ pages: Set<string>; open: boolean }> {
+  const [{ clusters }, { data: openCons, error }] = await Promise.all([
+    loadClusters(ctx.db),
+    ctx.db.from("change_requests").select("id").eq("kind", "consolidate").in("status", OPEN).limit(1),
+  ]);
+  if (error) throw new Error(error.message);
+  return { pages: pagesNeedingConsolidation(clusters), open: (openCons ?? []).length > 0 };
+}
+
 export const autoOptimize: TaskHandler = async (ctx) => {
   const { data: s } = await ctx.db.from("seo_settings").select("automation_mode, automation_daily_pages, automation_score_threshold, automation_opportunities")
     .eq("company_id", COMPANY_ID).maybeSingle();
-  const mode = (s?.automation_mode as string | undefined) ?? "off";
-  if (mode === "off") return { status: "skipped", summary: "Automation is off (Settings → Automation)" };
+  const setting = (s?.automation_mode as string | undefined) ?? "off";
+  if (setting === "off") return { status: "skipped", summary: "Automation is off (Settings → Automation)" };
+  let mode = setting;
   const daily = Number(s?.automation_daily_pages ?? 5), threshold = Number(s?.automation_score_threshold ?? 85);
   const errors: { step: string; message: string }[] = [];
-  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, opportunity_titles: 0, opportunity_link_suggestions: 0, skipped: 0, links: 0, cost_usd: 0 };
+  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, opportunity_titles: 0, opportunity_link_suggestions: 0, skipped: 0, links: 0, cost_usd: 0, cluster_pages_skipped: 0 };
   const opportunitiesOn = s?.automation_opportunities !== false;
   let aiPriority = new Map<string, string[]>();
   try { aiPriority = priorityPages(await promptStatuses(ctx.db)); } catch (e) { errors.push({ step: "ai_questions", message: (e as Error).message }); }
@@ -116,6 +131,17 @@ export const autoOptimize: TaskHandler = async (ctx) => {
     if (r.page_id) exclude.add(r.page_id);
     for (const c of r.changes ?? []) if (c.page_id) exclude.add(c.page_id);
   }
+
+  // Duplicate-pattern clusters: pages whose old URLs still need consolidating are left alone (their impressions are
+  // still moving between URLs), and while a consolidation is open the night's changes wait for a person.
+  let consolidating = false;
+  try {
+    const guard = await clusterGuard(ctx);
+    for (const id of guard.pages) exclude.add(id);
+    counts.cluster_pages_skipped = guard.pages.size;
+    consolidating = guard.open;
+    if (consolidating && mode === "auto") mode = "draft";
+  } catch (e) { errors.push({ step: "clusters", message: (e as Error).message }); }
 
   let client: ReturnType<typeof claudeClient> | null = null;
   try { client = claudeClient(ctx.env, ctx.fetch); } catch (e) {
@@ -327,7 +353,8 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   }
 
   counts.cost_usd = Math.round(counts.cost_usd * 10000) / 10000;
-  const what = mode === "auto" ? "approved automatically; pull requests open and merge once the website's checks pass" : "waiting for approval";
+  const what = mode === "auto" ? "approved automatically; pull requests open and merge once the website's checks pass"
+    : consolidating && setting === "auto" ? "waiting for approval (draft mode while a URL consolidation is open)" : "waiting for approval";
   const summary = `${counts.title_changes} title/description change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities)` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""} and ${counts.links} link(s) ${what}` +
     `${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last ? "; no Search Console data yet" : ""}`;
   const did = counts.title_changes + counts.links > 0;

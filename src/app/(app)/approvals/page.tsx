@@ -6,6 +6,7 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, Card, CardBody, CardHeader, EmptyState, Input, Label, PageHeader } from "@/components/ui";
 import { requireUser, roleAtLeast } from "@/lib/auth";
 import type { LinkChange } from "@/lib/changes/links";
+import type { ConsolidateChange } from "@/lib/seo/url-clusters";
 import { DESC_MAX, metaWarnings, TITLE_MAX, type MetaChange } from "@/lib/changes/meta";
 import { AUTOMATION_USER } from "@/lib/automation/constants";
 import { changeProblems } from "@/lib/changes/problems";
@@ -222,7 +223,9 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                 <CardBody className="space-y-4">
                   {selected.reason && <p className="rounded-lg bg-ink-50 px-3 py-2 text-sm text-ink-700" dir="auto">{selected.reason}</p>}
                   {selected.error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-error">{selected.error}</p>}
-                  {selected.kind === "internal_link" ? (
+                  {selected.kind === "consolidate" ? (
+                    <ConsolidateTable changes={selected.changes as unknown as ConsolidateChange[]} skipped={(selected.last_check?.skipped ?? []) as unknown as { from_path: string; problem: string }[]} />
+                  ) : selected.kind === "internal_link" ? (
                     <LinkTable changes={selected.changes as unknown as LinkChange[]} skipped={selected.last_check?.skipped ?? []} />
                   ) : (
                   <div className="overflow-x-auto">
@@ -314,7 +317,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                 </CardBody>
               </Card>
 
-              {selected.status === "draft" && canEdit && selected.page_id && (
+              {selected.status === "draft" && canEdit && selected.page_id && selected.kind === "meta" && (
                 <Card>
                   <CardHeader title="Edit draft" />
                   <CardBody>
@@ -387,4 +390,34 @@ async function loadNewContext(db: Db, pageId: string, draftId: string | null, on
     }
   }
   return { en, ar, proposed, reason, fromDraft };
+}
+
+function ConsolidateTable({ changes, skipped }: { changes: ConsolidateChange[]; skipped: { from_path: string; problem: string }[] }) {
+  const skip = new Map(skipped.map((s) => [s.from_path, s.problem]));
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[640px] text-sm">
+        <thead className="border-b border-ink-100 text-xs uppercase tracking-wide text-ink-500">
+          <tr><th className="px-3 py-2 text-start font-medium">Change</th><th className="px-3 py-2 text-start font-medium">Old URL</th><th className="px-3 py-2 text-start font-medium">Now goes to</th></tr>
+        </thead>
+        <tbody className="divide-y divide-ink-100 align-top">
+          {changes.map((c) => (
+            <tr key={`${c.type}-${c.page_id}`}>
+              <td className="px-3 py-2 text-xs text-ink-600">
+                <Badge className="me-1">{c.locale.toUpperCase()}</Badge>
+                {c.type === "redirect" ? "One-hop 301" : `Update links on ${c.linked_from.length} page(s)`}
+              </td>
+              <td className="px-3 py-2 text-ink-500" dir="auto">
+                <bdi>{c.from_path}</bdi>
+                {c.type === "redirect" && c.impressions > 0 && <span className="ms-1 text-xs text-ink-400">({c.impressions} impressions, 28 days)</span>}
+                {c.type === "link" && <p className="text-xs text-ink-400" dir="auto">linked from {c.linked_from.join(", ")}</p>}
+                {skip.has(c.from_path) && c.type === "link" && <p className="text-xs text-warning">{skip.get(c.from_path)}</p>}
+              </td>
+              <td className="px-3 py-2 text-ink-950" dir="auto"><bdi>{c.to_path}</bdi></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 }
