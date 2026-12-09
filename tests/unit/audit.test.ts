@@ -47,7 +47,7 @@ describe("page analysis", () => {
     const codes = Object.fromEntries(r.issues.map((i) => [i.code, i.severity]));
     expect(codes).toEqual({
       redirected: "warning", redirect_chain: "warning", noindex: "critical", canonical_other: "warning", title_missing: "critical",
-      meta_missing: "warning", h1_multiple: "info", hreflang_missing: "warning", lang_mismatch: "warning", thin_content: "info",
+      meta_missing: "warning", h1_multiple: "info", hreflang_missing: "warning", lang_mismatch: "warning", thin_content: "warning",
       images_missing_alt: "info", schema_invalid: "warning", slow_response: "info",
     });
     expect(r.audit.indexable).toBe(false);
@@ -168,9 +168,12 @@ describe("technical_audit job", () => {
       seo_settings: { site_url: `${SITE}/`, gsc_site_url: null, ga4_property_id: null },
       seo_pages: [{ id: "p1", url: `${SITE}/services/ac`, locale: "en", page_type: "service" }, { id: "p2", url: `${SITE}/gone`, locale: "en", page_type: "static" }],
       page_content: [], page_links: [], seo_keywords: [],
-    }, { record_page_audit: { opened: 1, resolved: 0 }, content_scores: [], replace_link_suggestions: 0 });
+    }, { record_page_audit: { opened: 1, resolved: 0 }, content_scores: [], replace_link_suggestions: 0,
+      record_findings: { opened: 0, resolved: 0 }, old_url_candidates: [{ page_id: "o1", url: `${SITE}/old-ac`, impressions: 30, clicks: 2 }],
+      record_old_url_checks: { opened: 1, resolved: 0, resolved_stale: 0 } });
     const fetchImpl = (async (u: URL) => u.pathname === "/gone"
       ? new Response("", { status: 404, headers: { "content-type": "text/html" } })
+      : u.pathname === "/old-ac" ? new Response(null, { status: 301, headers: { location: "/services/ac" } })
       : new Response(goodPage, { status: 200, headers: { "content-type": "text/html" } })) as unknown as typeof fetch;
     const r = await technicalAudit(ctx(db, fetchImpl));
     expect(r.status).toBe("succeeded");
@@ -178,7 +181,11 @@ describe("technical_audit job", () => {
     expect(audits.find((c) => c.args.p_page_id === "p1")?.args).toMatchObject({ p_issues: [], p_audit: { http_status: 200 } });
     expect(audits.find((c) => c.args.p_page_id === "p2")?.args).toMatchObject({ p_issues: [{ code: "http_error", severity: "critical" }], p_links: null, p_content: null });
     expect(calls.some((c) => c.fn === "replace_link_suggestions")).toBe(true);
-    expect(r.counts).toMatchObject({ audited: 2, unreachable: 1 });
+    expect(r.counts).toMatchObject({ audited: 2, unreachable: 1, near_duplicates: 0, old_urls_checked: 1 });
+    // the old URL is followed to its sitemap page: a correct single 301 is info, with the impressions it still gets
+    expect(calls.find((c) => c.fn === "record_old_url_checks")?.args).toEqual({ p_days: 28, p_rows: [{ page_id: "o1", final_url: `${SITE}/services/ac`,
+      issues: [{ code: "old_url_impressions", severity: "info", details: { impressions: 30, clicks: 2, to: `${SITE}/services/ac` } }] }] });
+    expect(calls.find((c) => c.fn === "record_findings")?.args).toMatchObject({ p_codes: ["near_duplicate"], p_issues: [] });
   });
 
   it("asks for the sitemap first when there are no pages", async () => {
