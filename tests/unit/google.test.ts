@@ -8,7 +8,7 @@ import { googleJson, GoogleApiError } from "@/lib/google/http";
 import { addDays, chunkRange, daysBetween, ga4Date } from "@/lib/seo/dates";
 import { parseSitemap, sitemapEntries } from "@/lib/seo/sitemap";
 import { classifyPath, normalizePath, queryLocale, toPageRef } from "@/lib/seo/urls";
-import { ga4RowsFor, ga4Sync } from "@/lib/runner/jobs/ga4-sync";
+import { ga4EventRowsFor, ga4NotSetRowsFor, ga4RowsFor, ga4Sync, KEY_EVENT_NAMES } from "@/lib/runner/jobs/ga4-sync";
 import { gscRowsFor, gscSync, keywordDeviceRows } from "@/lib/runner/jobs/gsc-sync";
 import { indexInspection } from "@/lib/runner/jobs/index-inspection";
 import { planRanges } from "@/lib/runner/jobs/common";
@@ -383,11 +383,81 @@ describe("ga4_sync job", () => {
         rowCount: 1, rows: [{ dimensionValues: [{ value: "20261124" }, { value: "/" }, { value: "Organic Search" }], metricValues: [{ value: "5" }, { value: "4" }, { value: "5" }, { value: "1" }] }],
       });
     }) as typeof fetch;
-    const r = await ga4Sync(ctx(db, fetchImpl, { params: { max_ranges_per_run: 1 } }));
+    const r = await ga4Sync(ctx(db, fetchImpl, { params: { max_ranges_per_run: 1, key_events: false } }));
     expect(r.status).toBe("succeeded");
     expect(calls.find((c) => c.fn === "ingest_ga4")?.args.p_rows).toEqual([
       { date: "2026-11-24", landing_path: "/", channel_group: "Organic Search", sessions: 5, engaged_sessions: 4, total_users: 5, key_events: 1 },
     ]);
+  });
+
+  const landingReply = () => json({
+    dimensionHeaders: [{ name: "date" }, { name: "landingPage" }, { name: "sessionDefaultChannelGroup" }],
+    metricHeaders: [{ name: "sessions" }, { name: "engagedSessions" }, { name: "totalUsers" }, { name: "keyEvents" }], rowCount: 0, rows: [],
+  });
+
+  it("imports conversion events by landing page and event page, and what starts (not set) sessions", async () => {
+    const { db, calls } = fakeDb({ seo_settings: settings }, {
+      google_data_range: { ga4_first: "2026-01-01", ga4_last: "2026-11-24" },
+      ga4_events_range: { first: "2025-07-25", last: "2026-11-24" },   // history complete: only the refresh range
+      ingest_ga4: 0, ingest_ga4_events: (a: { p_rows: unknown[] }) => a.p_rows.length, ingest_ga4_notset: (a: { p_rows: unknown[] }) => a.p_rows.length,
+    });
+    const bodies: Record<string, unknown>[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const t = tokenOk(String(input)); if (t) return t;
+      const body = JSON.parse(String(init!.body));
+      bodies.push(body);
+      const dims = body.dimensions.map((d: { name: string }) => d.name);
+      if (dims.includes("sessionDefaultChannelGroup")) return landingReply();
+      if (dims.includes("pagePath")) return json({
+        dimensionHeaders: dims.map((name: string) => ({ name })), metricHeaders: [{ name: "eventCount" }], rowCount: 2,
+        rows: [
+          { dimensionValues: [{ value: "20261124" }, { value: "whatsapp_click" }, { value: "/services/ac-cleaning/" }, { value: "/services/ac-cleaning" }, { value: "true" }], metricValues: [{ value: "3" }] },
+          { dimensionValues: [{ value: "20261124" }, { value: "phone_click" }, { value: "(not set)" }, { value: "/ar/%D8%AE%D8%AF%D9%85%D8%A7%D8%AA" }, { value: "false" }], metricValues: [{ value: "1" }] },
+        ],
+      });
+      return json({
+        dimensionHeaders: [{ name: "date" }, { name: "eventName" }], metricHeaders: [{ name: "eventCount" }, { name: "sessions" }], rowCount: 1,
+        rows: [{ dimensionValues: [{ value: "20261124" }, { value: "user_engagement" }], metricValues: [{ value: "9" }, { value: "7" }] }],
+      });
+    }) as typeof fetch;
+    const r = await ga4Sync(ctx(db, fetchImpl, { params: { max_ranges_per_run: 1 } }));
+    expect(r.status).toBe("succeeded");
+    expect(r.counts).toMatchObject({ key_event_rows: 3, key_event_ranges_done: 1, key_event_ranges_remaining: 0 });
+    expect(calls.find((c) => c.fn === "ingest_ga4_events")?.args.p_rows).toEqual([
+      { date: "2026-11-24", event_name: "whatsapp_click", landing_path: "/services/ac-cleaning", page_path: "/services/ac-cleaning", is_key_event: true, events: 3 },
+      { date: "2026-11-24", event_name: "phone_click", landing_path: "(not set)", page_path: "/ar/خدمات", is_key_event: false, events: 1 },
+    ]);
+    expect(calls.find((c) => c.fn === "ingest_ga4_notset")?.args.p_rows).toEqual([{ date: "2026-11-24", event_name: "user_engagement", events: 9, sessions: 7 }]);
+    const events = bodies.find((b) => (b.dimensions as { name: string }[]).some((d) => d.name === "pagePath"))!;
+    expect(events.dimensionFilter).toEqual({ filter: { fieldName: "eventName", inListFilter: { values: KEY_EVENT_NAMES } } });
+    expect(events.dateRanges).toEqual([{ startDate: "2026-11-22", endDate: "2026-11-24" }]);
+    const notSet = bodies.find((b) => (b.dimensions as { name: string }[]).length === 2)!;
+    expect(notSet.dimensionFilter).toEqual({ filter: { fieldName: "landingPage", stringFilter: { matchType: "EXACT", value: "(not set)" } } });
+  });
+
+  it("keeps the landing-page import when the key-event report fails", async () => {
+    const { db, calls } = fakeDb({ seo_settings: settings }, {
+      google_data_range: { ga4_first: "2026-01-01", ga4_last: "2026-11-24" }, ga4_events_range: { first: null, last: null }, ingest_ga4: 0,
+    });
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const t = tokenOk(String(input)); if (t) return t;
+      const body = JSON.parse(String(init!.body));
+      if (body.dimensionFilter) return json({ error: { code: 400, message: "Field isKeyEvent is not a valid dimension." } }, 400);
+      return landingReply();
+    }) as typeof fetch;
+    const r = await ga4Sync(ctx(db, fetchImpl, { params: { max_ranges_per_run: 1 } }));
+    expect(r.status).toBe("succeeded");
+    expect(r.counts?.key_events_error).toMatch(/isKeyEvent/);
+    expect(r.summary).toMatch(/key events failed/);
+    expect(calls.some((c) => c.fn === "ingest_ga4_events")).toBe(false);
+    expect(calls.some((c) => c.fn === "record_api_usage")).toBe(true);
+  });
+
+  it("maps event rows and (not set) rows", () => {
+    expect(ga4EventRowsFor([{ date: "20261101", eventName: "form_submit", landingPage: "", pagePath: "/contact?x=1", isKeyEvent: "true", eventCount: "2" }]))
+      .toEqual([{ date: "2026-11-01", event_name: "form_submit", landing_path: "(not set)", page_path: "/contact", is_key_event: true, events: 2 }]);
+    expect(ga4NotSetRowsFor([{ date: "20261101", eventName: "session_start", eventCount: "4", sessions: "4" }]))
+      .toEqual([{ date: "2026-11-01", event_name: "session_start", events: 4, sessions: 4 }]);
   });
 });
 
