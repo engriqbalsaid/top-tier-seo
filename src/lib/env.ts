@@ -12,7 +12,7 @@ export function serviceRoleConfigured(): boolean {
   return supabaseConfigured() && !!process.env.SUPABASE_SERVICE_ROLE_KEY;
 }
 
-export type IntegrationKey = "supabase" | "service_role" | "anthropic" | "google" | "pagespeed" | "moz" | "serper" | "indexnow" | "github" | "email" | "cron";
+export type IntegrationKey = "supabase" | "service_role" | "anthropic" | "google" | "pagespeed" | "moz" | "serper" | "indexnow" | "github" | "email" | "cron" | "gbp";
 
 export interface IntegrationStatus {
   key: IntegrationKey;
@@ -30,7 +30,7 @@ const has = (...names: string[]) => names.every((n) => !!process.env[n] && proce
  * the web app's environment. For those, a successful job run also counts as "configured". Pass the task keys that succeeded.
  */
 const RUNNER_TASKS: Partial<Record<IntegrationKey, string[]>> = {
-  google: ["gsc_sync", "ga4_sync", "index_inspection"], moz: ["moz_weekly"], serper: ["rank_tracking"],
+  google: ["gsc_sync", "ga4_sync", "index_inspection"], moz: ["moz_weekly"], serper: ["rank_tracking"], gbp: ["gbp_sync"],
 };
 
 export function integrationStatus(succeededTasks: string[] = []): IntegrationStatus[] {
@@ -47,6 +47,7 @@ function integrationList(): IntegrationStatus[] {
     { key: "google", label: "Google Search Console & GA4", configured: has("GOOGLE_SERVICE_ACCOUNT_JSON_B64"), required: true, phase: 2, hint: "GOOGLE_SERVICE_ACCOUNT_JSON_B64" },
     { key: "pagespeed", label: "PageSpeed Insights", configured: has("PAGESPEED_API_KEY"), required: false, phase: 4, hint: "PAGESPEED_API_KEY" },
     { key: "moz", label: "Moz API (backlinks, Domain Authority, keyword volumes and ideas)", configured: has("MOZ_API_TOKEN"), required: true, phase: 3, hint: "MOZ_API_TOKEN" },
+    { key: "gbp", label: "Google Business Profile (calls, directions, reviews, posts)", configured: has("GBP_OAUTH_CLIENT_ID", "GBP_OAUTH_CLIENT_SECRET", "GBP_OAUTH_REFRESH_TOKEN"), required: false, phase: 7, hint: "GBP_OAUTH_CLIENT_ID, GBP_OAUTH_CLIENT_SECRET, GBP_OAUTH_REFRESH_TOKEN" },
     { key: "indexnow", label: "IndexNow (Bing and others; key file on the website)", configured: has("INDEXNOW_KEY"), required: false, phase: 2, hint: "INDEXNOW_KEY" },
     { key: "serper", label: "Serper (daily rank tracking)", configured: has("SERPER_API_KEY"), required: false, phase: 3, hint: "SERPER_API_KEY" },
     { key: "anthropic", label: "Claude API", configured: has("ANTHROPIC_API_KEY"), required: true, phase: 5, hint: "ANTHROPIC_API_KEY" },

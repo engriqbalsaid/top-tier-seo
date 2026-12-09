@@ -34,7 +34,7 @@ interface Options {
  * read data or redo the same work. Jobs that spend AI money, open pull requests or send email are not retried here;
  * they run again at their next scheduled time.
  */
-export const RETRYABLE_TASKS = new Set(["gsc_sync", "ga4_sync", "index_inspection", "index_submit", "moz_weekly", "rank_tracking", "technical_audit", "pagespeed"]);
+export const RETRYABLE_TASKS = new Set(["gsc_sync", "ga4_sync", "index_inspection", "index_submit", "moz_weekly", "rank_tracking", "technical_audit", "pagespeed", "gbp_sync", "nap_check"]);
 /** Waits before retry 1, 2, 3: 30 s, 2 min, 8 min (only while the run's time limit allows). */
 export const RETRY_DELAYS_MS = [30_000, 120_000, 480_000];
 const DEFAULT_RETRIES = 2;

@@ -8,6 +8,8 @@ import { aiVisibility } from "./jobs/ai-visibility";
 import { autoOptimize } from "./jobs/auto-optimize";
 import { changeRequests } from "./jobs/change-requests";
 import { indexSubmit } from "./jobs/index-submit";
+import { gbpSync } from "./jobs/gbp-sync";
+import { napCheck } from "./jobs/nap-check";
 import { pagespeed } from "./jobs/pagespeed";
 import { rankTracking } from "./jobs/rank-tracking";
 import { reportDaily, reportWeekly } from "./jobs/reports";
@@ -55,4 +57,6 @@ export const TASK_HANDLERS: Record<string, TaskHandler> = {
   change_requests: changeRequests,
   ai_visibility: aiVisibility,
   auto_optimize: autoOptimize,
+  gbp_sync: gbpSync,
+  nap_check: napCheck,
 };

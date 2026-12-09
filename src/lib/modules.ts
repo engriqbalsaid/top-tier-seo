@@ -27,6 +27,7 @@ export const MODULES: ModuleDef[] = [
   { slug: "indexing", label: "Sitemap & indexing", group: "Optimisation", phase: 2, description: "Sitemap coverage and Google index status for every page." },
   { slug: "ai-search", label: "AI search visibility", group: "Optimisation", phase: 7, description: "How AI assistants answer questions about your services, and whether they cite you." },
   { slug: "backlinks", label: "Backlinks", group: "Authority", phase: 3, description: "Domain Authority, linking domains, new and lost links, and link opportunities (Moz)." },
+  { slug: "local-seo", label: "Local SEO", group: "Authority", phase: 7, description: "Google Business Profile calls, directions, reviews and posts, and NAP consistency across UAE directories." },
   { slug: "competitors", label: "Competitors", group: "Authority", phase: 3, description: "Competitor authority, keyword overlap and content gaps." },
   { slug: "approvals", label: "Approval center", group: "Workflow", phase: 6, description: "Review and approve changes before they become a pull request on the website." },
   { slug: "reports", label: "Reports", group: "Workflow", phase: 5, description: "Daily and weekly SEO reports, emailed and archived." },
