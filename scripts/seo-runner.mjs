@@ -16436,7 +16436,7 @@ function recordAttempt(call, method, url2, recordsContent = false) {
   }
   call.span.setAttribute(ATTR_HTTP_REQUEST_METHOD, method);
   try {
-    const { protocol, host, pathname, search } = new URL(url2);
+    const { protocol, host: host2, pathname, search } = new URL(url2);
     const query = definedQuery(search.slice(1), call.queryParams, call.contentQueryParams);
     call.span.setAttributes({
       [ATTR_URL_SCHEME]: protocol.slice(0, -1),
@@ -16448,7 +16448,7 @@ function recordAttempt(call, method, url2, recordsContent = false) {
     call.span.setAttributes({
       ...query !== void 0 ? { [ATTR_URL_QUERY]: query.value } : void 0,
       // With the recorded query, not the one sent.
-      [ATTR_URL_FULL]: `${protocol}//${host}${pathname}${query !== void 0 ? `?${query.value}` : ""}`
+      [ATTR_URL_FULL]: `${protocol}//${host2}${pathname}${query !== void 0 ? `?${query.value}` : ""}`
     });
   } catch {
   }
@@ -21095,8 +21095,8 @@ function backoff2(attempt) {
 }
 function defaultWorkerId() {
   const env = globalThis.process?.env;
-  const host = env?.["HOSTNAME"];
-  return host ? `${host}-${uuid4()}` : uuid4();
+  const host2 = env?.["HOSTNAME"];
+  return host2 ? `${host2}-${uuid4()}` : uuid4();
 }
 var _WorkPoller_runnerClient, _WorkPoller_consumed, _WorkPoller_controller, _WorkPoller_detachExternal, _WorkPoller_autoStop, _WorkPoller_drain, _WorkPoller_blockMs, _WorkPoller_reclaimOlderThanMs, _WorkPoller_requestOpts, _IdleLog_log, _IdleLog_environmentId, _IdleLog_idleSince, _IdleLog_lastReport, POLL_BLOCK_MS, POLL_BACKOFF_BASE_MS, POLL_BACKOFF_CAP_MS, IDLE_REPORT_INTERVAL_MS, WorkPoller, IdleLog;
 var init_poller = __esm({
@@ -45042,8 +45042,8 @@ function requireSecureTokenEndpoint(baseURL) {
   }
   if (u.protocol === "https:")
     return;
-  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (u.protocol === "http:" && (host === "localhost" || host === "127.0.0.1" || host === "::1")) {
+  const host2 = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (u.protocol === "http:" && (host2 === "localhost" || host2 === "127.0.0.1" || host2 === "::1")) {
     return;
   }
   throw new WorkloadIdentityError(`Refusing to send credential over non-https token endpoint "${baseURL}"`);
@@ -52774,22 +52774,22 @@ var require_util = __commonJS({
       }
       return url2;
     }
-    function getHostname(host) {
-      if (host[0] === "[") {
-        const idx2 = host.indexOf("]");
+    function getHostname(host2) {
+      if (host2[0] === "[") {
+        const idx2 = host2.indexOf("]");
         assert2(idx2 !== -1);
-        return host.substring(1, idx2);
+        return host2.substring(1, idx2);
       }
-      const idx = host.indexOf(":");
-      if (idx === -1) return host;
-      return host.substring(0, idx);
+      const idx = host2.indexOf(":");
+      if (idx === -1) return host2;
+      return host2.substring(0, idx);
     }
-    function getServerName(host) {
-      if (!host) {
+    function getServerName(host2) {
+      if (!host2) {
         return null;
       }
-      assert2(typeof host === "string");
-      const servername = getHostname(host);
+      assert2(typeof host2 === "string");
+      const servername = getHostname(host2);
       if (net.isIP(servername)) {
         return "";
       }
@@ -53548,11 +53548,11 @@ var require_diagnostics = __commonJS({
         "undici:client:beforeConnect",
         (evt) => {
           const {
-            connectParams: { version: version4, protocol, port, host }
+            connectParams: { version: version4, protocol, port, host: host2 }
           } = evt;
           debugLog(
             "connecting to %s%s using %s%s",
-            host,
+            host2,
             port ? `:${port}` : "",
             protocol,
             version4
@@ -53563,11 +53563,11 @@ var require_diagnostics = __commonJS({
         "undici:client:connected",
         (evt) => {
           const {
-            connectParams: { version: version4, protocol, port, host }
+            connectParams: { version: version4, protocol, port, host: host2 }
           } = evt;
           debugLog(
             "connected to %s%s using %s%s",
-            host,
+            host2,
             port ? `:${port}` : "",
             protocol,
             version4
@@ -53578,12 +53578,12 @@ var require_diagnostics = __commonJS({
         "undici:client:connectError",
         (evt) => {
           const {
-            connectParams: { version: version4, protocol, port, host },
+            connectParams: { version: version4, protocol, port, host: host2 },
             error: error62
           } = evt;
           debugLog(
             "connection to %s%s using %s%s errored - %s",
-            host,
+            host2,
             port ? `:${port}` : "",
             protocol,
             version4,
@@ -54563,13 +54563,13 @@ var require_connect = __commonJS({
       const sessionCache = new SessionCache(maxCachedSessions == null ? 100 : maxCachedSessions);
       timeout = timeout == null ? 1e4 : timeout;
       allowH2 = allowH2 != null ? allowH2 : false;
-      return function connect({ hostname: hostname3, host, protocol, port, servername, localAddress, httpSocket }, callback) {
+      return function connect({ hostname: hostname3, host: host2, protocol, port, servername, localAddress, httpSocket }, callback) {
         let socket;
         if (protocol === "https:") {
           if (!tls) {
             tls = __require("node:tls");
           }
-          servername = servername || options.servername || util2.getServerName(host) || null;
+          servername = servername || options.servername || util2.getServerName(host2) || null;
           const sessionKey = servername || hostname3;
           assert2(sessionKey);
           const session = customSession || sessionCache.get(sessionKey) || null;
@@ -59127,7 +59127,7 @@ var require_client_h1 = __commonJS({
       }
     }
     function writeH1(client, request) {
-      const { method, path: path5, host, upgrade, blocking, reset } = request;
+      const { method, path: path5, host: host2, upgrade, blocking, reset } = request;
       let { body, headers, contentLength } = request;
       const expectsPayload = method === "PUT" || method === "POST" || method === "PATCH" || method === "QUERY" || method === "PROPFIND" || method === "PROPPATCH";
       if (util2.isFormDataLike(body)) {
@@ -59205,8 +59205,8 @@ var require_client_h1 = __commonJS({
       setTypeOfService(socket, request);
       let header = `${method} ${path5} HTTP/1.1\r
 `;
-      if (typeof host === "string") {
-        header += `host: ${host}\r
+      if (typeof host2 === "string") {
+        header += `host: ${host2}\r
 `;
       } else {
         header += client[kHostHeader];
@@ -59908,7 +59908,7 @@ var require_client_h2 = __commonJS({
       const headersTimeout = request.headersTimeout ?? client[kHeadersTimeout];
       const bodyTimeout = request.bodyTimeout ?? client[kBodyTimeout];
       const session = client[kHTTP2Session];
-      const { method, path: path5, host, upgrade, expectContinue, signal, protocol, headers: reqHeaders } = request;
+      const { method, path: path5, host: host2, upgrade, expectContinue, signal, protocol, headers: reqHeaders } = request;
       let { body } = request;
       if (upgrade != null && upgrade !== "websocket") {
         util2.errorRequest(client, request, new InvalidArgumentError(`Custom upgrade "${upgrade}" not supported over HTTP/2`));
@@ -59942,7 +59942,7 @@ var require_client_h2 = __commonJS({
       }
       let stream2 = null;
       const { hostname: hostname3, port } = client[kUrl];
-      headers[HTTP2_HEADER_AUTHORITY] = host || `${hostname3}${port ? `:${port}` : ""}`;
+      headers[HTTP2_HEADER_AUTHORITY] = host2 || `${hostname3}${port ? `:${port}` : ""}`;
       headers[HTTP2_HEADER_METHOD] = method;
       const abort = (err) => {
         if (request.aborted || request.completed) {
@@ -60679,7 +60679,7 @@ var require_client = __commonJS({
     function connect(client) {
       assert2(!client[kConnecting]);
       assert2(!client[kHTTPContext]);
-      let { host, hostname: hostname3, protocol, port } = client[kUrl];
+      let { host: host2, hostname: hostname3, protocol, port } = client[kUrl];
       if (hostname3[0] === "[") {
         const idx = hostname3.indexOf("]");
         assert2(idx !== -1);
@@ -60691,7 +60691,7 @@ var require_client = __commonJS({
       if (channels.beforeConnect.hasSubscribers) {
         channels.beforeConnect.publish({
           connectParams: {
-            host,
+            host: host2,
             hostname: hostname3,
             protocol,
             port,
@@ -60704,7 +60704,7 @@ var require_client = __commonJS({
       }
       try {
         client[kConnector]({
-          host,
+          host: host2,
           hostname: hostname3,
           protocol,
           port,
@@ -60712,7 +60712,7 @@ var require_client = __commonJS({
           localAddress: client[kLocalAddress]
         }, (err, socket) => {
           if (err) {
-            handleConnectError(client, err, { host, hostname: hostname3, protocol, port });
+            handleConnectError(client, err, { host: host2, hostname: hostname3, protocol, port });
             client[kResume]();
             return;
           }
@@ -60726,7 +60726,7 @@ var require_client = __commonJS({
             client[kHTTPContext] = socket.alpnProtocol === "h2" ? connectH2(client, socket) : connectH1(client, socket);
           } catch (err2) {
             socket.destroy().on("error", noop2);
-            handleConnectError(client, err2, { host, hostname: hostname3, protocol, port });
+            handleConnectError(client, err2, { host: host2, hostname: hostname3, protocol, port });
             client[kResume]();
             return;
           }
@@ -60738,7 +60738,7 @@ var require_client = __commonJS({
           if (channels.connected.hasSubscribers) {
             channels.connected.publish({
               connectParams: {
-                host,
+                host: host2,
                 hostname: hostname3,
                 protocol,
                 port,
@@ -60754,11 +60754,11 @@ var require_client = __commonJS({
           client[kResume]();
         });
       } catch (err) {
-        handleConnectError(client, err, { host, hostname: hostname3, protocol, port });
+        handleConnectError(client, err, { host: host2, hostname: hostname3, protocol, port });
         client[kResume]();
       }
     }
-    function handleConnectError(client, err, { host, hostname: hostname3, protocol, port }) {
+    function handleConnectError(client, err, { host: host2, hostname: hostname3, protocol, port }) {
       if (client.destroyed) {
         return;
       }
@@ -60766,7 +60766,7 @@ var require_client = __commonJS({
       if (channels.connectError.hasSubscribers) {
         channels.connectError.publish({
           connectParams: {
-            host,
+            host: host2,
             hostname: hostname3,
             protocol,
             port,
@@ -62394,8 +62394,8 @@ var require_proxy_agent = __commonJS({
         } = opts;
         opts.path = origin + path5;
         if (!("host" in headers) && !("Host" in headers)) {
-          const { host } = new URL(origin);
-          headers.host = host;
+          const { host: host2 } = new URL(origin);
+          headers.host = host2;
         }
         opts.headers = { ...this[kProxyHeaders], ...headers };
         return this.#client[kDispatch](opts, handler);
@@ -62528,8 +62528,8 @@ var require_proxy_agent = __commonJS({
         const headers = buildHeaders2(opts.headers);
         throwIfProxyAuthIsSent(headers);
         if (headers && !("host" in headers) && !("Host" in headers)) {
-          const { host } = new URL(opts.origin);
-          headers.host = host;
+          const { host: host2 } = new URL(opts.origin);
+          headers.host = host2;
         }
         return this[kAgent].dispatch(
           {
@@ -66809,7 +66809,7 @@ var require_dump = __commonJS({
 var require_dns = __commonJS({
   "node_modules/undici/lib/interceptor/dns.js"(exports2, module) {
     "use strict";
-    var { isIP } = __require("node:net");
+    var { isIP: isIP2 } = __require("node:net");
     var { lookup } = __require("node:dns");
     var DecoratorHandler = require_decorator_handler();
     var { InvalidArgumentError, InformationalError } = require_errors2();
@@ -66877,21 +66877,21 @@ var require_dns = __commonJS({
       }
       return false;
     }
-    function withHostHeader(host, headers) {
+    function withHostHeader(host2, headers) {
       const normalizedHeaders = normalizeHeaders2(headers);
       if (hasHostHeader(normalizedHeaders)) {
         return normalizedHeaders;
       }
       if (Array.isArray(normalizedHeaders)) {
-        return ["host", host, ...normalizedHeaders];
+        return ["host", host2, ...normalizedHeaders];
       }
       if (normalizedHeaders && typeof normalizedHeaders === "object") {
         return {
-          host,
+          host: host2,
           ...normalizedHeaders
         };
       }
-      return { host };
+      return { host: host2 };
     }
     var DNSStorage = class {
       #maxItems = 0;
@@ -67215,7 +67215,7 @@ var require_dns = __commonJS({
       return (dispatch) => {
         return function dnsInterceptor(origDispatchOpts, handler) {
           const origin = origDispatchOpts.origin.constructor === URL ? origDispatchOpts.origin : new URL(origDispatchOpts.origin);
-          if (isIP(origin.hostname) !== 0) {
+          if (isIP2(origin.hostname) !== 0) {
             return dispatch(origDispatchOpts, handler);
           }
           instance.runLookup(origin, origDispatchOpts, (err, newOrigin) => {
@@ -69502,8 +69502,8 @@ var require_cache2 = __commonJS({
       if (!Object.hasOwn(headers, "host")) {
         return true;
       }
-      const host = headers.host;
-      if (typeof host !== "string") {
+      const host2 = headers.host;
+      if (typeof host2 !== "string") {
         return false;
       }
       let url2;
@@ -69512,7 +69512,7 @@ var require_cache2 = __commonJS({
       } catch {
         return false;
       }
-      const value = host.toLowerCase();
+      const value = host2.toLowerCase();
       if (value === url2.host) {
         return true;
       }
@@ -82750,7 +82750,7 @@ var PostgrestClient = class PostgrestClient2 {
   * }
   * ```
   */
-  rpc(fn, args = {}, { head: head3 = false, get: get3 = false, count: count2 } = {}) {
+  rpc(fn, args = {}, { head: head3 = false, get: get4 = false, count: count2 } = {}) {
     var _this$fetch2;
     let method;
     const url2 = new URL(`${this.url}/rpc/${fn}`);
@@ -82760,7 +82760,7 @@ var PostgrestClient = class PostgrestClient2 {
     if (_hasObjectArg) {
       method = "POST";
       body = args;
-    } else if (head3 || get3) {
+    } else if (head3 || get4) {
       method = head3 ? "HEAD" : "GET";
       Object.entries(args).filter(([_, value]) => value !== void 0).map(([name, value]) => [name, Array.isArray(value) ? `{${value.join(",")}}` : `${value}`]).forEach(([name, value]) => {
         url2.searchParams.append(name, value);
@@ -87498,16 +87498,16 @@ async function runReport(o, startDate, endDate, dimensions, metrics, dimensionFi
 function isoDate(d) {
   return d.toISOString().slice(0, 10);
 }
-function addDays(iso, days) {
-  const d = /* @__PURE__ */ new Date(`${iso}T00:00:00Z`);
+function addDays(iso2, days) {
+  const d = /* @__PURE__ */ new Date(`${iso2}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);
   return isoDate(d);
 }
 function daysBetween(fromIso, toIso) {
   return Math.round((Date.parse(`${toIso}T00:00:00Z`) - Date.parse(`${fromIso}T00:00:00Z`)) / 864e5);
 }
-function addMonths(iso, months) {
-  const d = /* @__PURE__ */ new Date(`${iso}T00:00:00Z`);
+function addMonths(iso2, months) {
+  const d = /* @__PURE__ */ new Date(`${iso2}T00:00:00Z`);
   d.setUTCMonth(d.getUTCMonth() + months);
   return isoDate(d);
 }
@@ -93101,7 +93101,7 @@ async function assignPromptTargets(db) {
 // src/lib/runner/jobs/ai-visibility.ts
 var BRAND_NAMES = ["Top Tier Technical Services", "Top Tier Technical", "TopTier", "Top Tier", "\u062A\u0648\u0628 \u062A\u064A\u0631"];
 async function readiness(ctx, origin) {
-  const get3 = async (path5) => {
+  const get4 = async (path5) => {
     try {
       const res = await ctx.fetch(new URL(path5, origin), {
         redirect: "follow",
@@ -93113,7 +93113,7 @@ async function readiness(ctx, origin) {
       return { status: 0, text: "", error: e.message };
     }
   };
-  const [llms, robots] = await Promise.all([get3("/llms.txt"), get3("/robots.txt")]);
+  const [llms, robots] = await Promise.all([get4("/llms.txt"), get4("/robots.txt")]);
   const { data: homes } = await ctx.db.from("seo_pages").select("id, path").in("path", ["/", "/ar"]);
   const homeTypes = {};
   for (const h of homes ?? []) {
@@ -96783,14 +96783,14 @@ var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
   const desc = Object.getOwnPropertyDescriptor(def, "shape");
   const sh = desc?.get ? desc.get.raw : def.shape ?? {};
   if (sh) {
-    const get3 = () => {
+    const get4 = () => {
       const newSh = { ...sh };
       Object.defineProperty(def, "shape", { value: newSh });
-      get3.raw = newSh;
+      get4.raw = newSh;
       return newSh;
     };
-    get3.raw = sh;
-    Object.defineProperty(def, "shape", { get: get3 });
+    get4.raw = sh;
+    Object.defineProperty(def, "shape", { get: get4 });
   }
   const _normalized = cached(() => normalizeDef(def));
   defineLazyInternal(inst, "propValues", (zod) => {
@@ -129279,7 +129279,7 @@ function planLinkEdits(changes, files, arText, alternatives = /* @__PURE__ */ ne
 }
 async function liveAlternatives(ctx, changes) {
   const settings = await loadSettings(ctx.db);
-  const host = new URL(settings.site_url).hostname, origin = new URL(settings.site_url).origin;
+  const host2 = new URL(settings.site_url).hostname, origin = new URL(settings.site_url).origin;
   const texts = /* @__PURE__ */ new Map();
   const out = /* @__PURE__ */ new Map();
   for (const c of changes) {
@@ -129287,7 +129287,7 @@ async function liveAlternatives(ctx, changes) {
       let text4 = null;
       try {
         const u = new URL(c.source_url);
-        if (u.hostname === host && u.protocol === "https:") {
+        if (u.hostname === host2 && u.protocol === "https:") {
           const res = await ctx.fetch(u, { headers: { "user-agent": "TopTierSEO-Dashboard/1.0" }, redirect: "manual", signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(3e4)]) });
           if (res.status === 200) {
             const html3 = await res.text();
@@ -130113,6 +130113,485 @@ var indexSubmit = async (ctx) => {
   return { status: errors2.length === 0 ? "succeeded" : worked ? "partial" : "failed", counts, errors: errors2, summary };
 };
 
+// src/lib/google/gbp.ts
+var GBP_ENV = ["GBP_OAUTH_CLIENT_ID", "GBP_OAUTH_CLIENT_SECRET", "GBP_OAUTH_REFRESH_TOKEN"];
+var GBP_METRICS = [
+  "CALL_CLICKS",
+  "BUSINESS_DIRECTION_REQUESTS",
+  "WEBSITE_CLICKS",
+  "BUSINESS_CONVERSATIONS",
+  "BUSINESS_IMPRESSIONS_DESKTOP_MAPS",
+  "BUSINESS_IMPRESSIONS_DESKTOP_SEARCH",
+  "BUSINESS_IMPRESSIONS_MOBILE_MAPS",
+  "BUSINESS_IMPRESSIONS_MOBILE_SEARCH"
+];
+function missingGbpEnv(env) {
+  return GBP_ENV.filter((k) => !env[k]?.trim());
+}
+function gbpTokenProvider(env, fetchImpl = fetch) {
+  let cached2 = null;
+  return async () => {
+    if (cached2 && cached2.expiresAt - 6e4 > Date.now()) return cached2.token;
+    const res = await fetchImpl("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: env.GBP_OAUTH_CLIENT_ID.trim(),
+        client_secret: env.GBP_OAUTH_CLIENT_SECRET.trim(),
+        refresh_token: env.GBP_OAUTH_REFRESH_TOKEN.trim()
+      }),
+      signal: AbortSignal.timeout(3e4)
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body.access_token) {
+      const hint = body.error === "invalid_grant" ? " The refresh token was revoked or has expired: create a new one (docs/GOOGLE.md, Business Profile)." : "";
+      throw new Error(`Business Profile sign-in failed (${res.status} ${body.error ?? "no access token"}).${hint}`);
+    }
+    cached2 = { token: body.access_token, expiresAt: Date.now() + (body.expires_in ?? 3600) * 1e3 };
+    return cached2.token;
+  };
+}
+var get3 = (c, url2) => googleJson({ url: url2, token: c.token, fetchImpl: c.fetchImpl, signal: c.signal, onRequest: c.onRequest, method: "GET" });
+function formatAddress(a) {
+  if (!a) return null;
+  const parts = [...a.addressLines ?? [], a.sublocality, a.locality, a.administrativeArea, a.postalCode].map((p) => p?.trim()).filter((p) => !!p);
+  const unique = parts.filter((p, i) => parts.findIndex((q) => q.toLowerCase() === p.toLowerCase()) === i);
+  return unique.length ? unique.join(", ") : null;
+}
+async function listLocations(c) {
+  const accounts = [];
+  let token = "";
+  for (let i = 0; i < 10; i++) {
+    const r = await get3(
+      c,
+      `https://mybusinessaccountmanagement.googleapis.com/v1/accounts?pageSize=20${token ? `&pageToken=${encodeURIComponent(token)}` : ""}`
+    );
+    accounts.push(...(r.accounts ?? []).map((a) => a.name));
+    if (!r.nextPageToken) break;
+    token = r.nextPageToken;
+  }
+  const out = [];
+  const readMask = "name,title,phoneNumbers,storefrontAddress,websiteUri,metadata";
+  for (const account of accounts) {
+    let page = "";
+    for (let i = 0; i < 10; i++) {
+      const r = await get3(
+        c,
+        `https://mybusinessbusinessinformation.googleapis.com/v1/${account}/locations?readMask=${readMask}&pageSize=100${page ? `&pageToken=${encodeURIComponent(page)}` : ""}`
+      );
+      for (const l of r.locations ?? []) {
+        if (!l.name) continue;
+        out.push({
+          account_name: account,
+          location_name: l.name,
+          title: l.title ?? null,
+          primary_phone: l.phoneNumbers?.primaryPhone ?? null,
+          address: formatAddress(l.storefrontAddress),
+          website_uri: l.websiteUri ?? null,
+          maps_uri: l.metadata?.mapsUri ?? null,
+          place_id: l.metadata?.placeId ?? null
+        });
+      }
+      if (!r.nextPageToken) break;
+      page = r.nextPageToken;
+    }
+  }
+  return out;
+}
+var host = (u) => {
+  try {
+    return new URL(u ?? "").hostname.replace(/^www\./, "");
+  } catch {
+    return null;
+  }
+};
+function pickLocation(all, locationId, siteUrl) {
+  if (locationId) {
+    const hit = all.find((l) => l.location_name === `locations/${locationId}`);
+    if (!hit) throw new Error(`Business Profile location ${locationId} (Settings) is not managed by the signed-in Google account. It manages: ${describe4(all)}`);
+    return hit;
+  }
+  if (all.length === 1) return all[0];
+  const mine = all.filter((l) => host(l.website_uri) && host(l.website_uri) === host(siteUrl));
+  if (mine.length === 1) return mine[0];
+  if (!all.length) throw new Error("The signed-in Google account manages no Business Profile locations.");
+  throw new Error(`Several Business Profile locations found; set the location ID in Settings. Locations: ${describe4(all)}`);
+}
+var describe4 = (all) => all.slice(0, 10).map((l) => `${l.title ?? "untitled"} (${l.location_name.replace("locations/", "")})`).join(", ") || "none";
+var ymd = (iso2) => {
+  const [y, m, d] = iso2.split("-").map(Number);
+  return { y, m, d };
+};
+var iso = (d) => d.year && d.month && d.day ? `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}` : null;
+function metricRows(res) {
+  const out = [];
+  for (const m of res.multiDailyMetricTimeSeries ?? []) {
+    for (const s of m.dailyMetricTimeSeries ?? []) {
+      if (!s.dailyMetric || !GBP_METRICS.includes(s.dailyMetric)) continue;
+      for (const v of s.timeSeries?.datedValues ?? []) {
+        const date5 = v.date ? iso(v.date) : null;
+        if (date5) out.push({ date: date5, metric: s.dailyMetric, value: Number(v.value ?? 0) || 0 });
+      }
+    }
+  }
+  return out;
+}
+async function fetchMetrics(c, locationName, start, end2) {
+  const a = ymd(start), b = ymd(end2);
+  const q = new URLSearchParams();
+  for (const m of GBP_METRICS) q.append("dailyMetrics", m);
+  q.set("dailyRange.startDate.year", String(a.y));
+  q.set("dailyRange.startDate.month", String(a.m));
+  q.set("dailyRange.startDate.day", String(a.d));
+  q.set("dailyRange.endDate.year", String(b.y));
+  q.set("dailyRange.endDate.month", String(b.m));
+  q.set("dailyRange.endDate.day", String(b.d));
+  return metricRows(await get3(c, `https://businessprofileperformance.googleapis.com/v1/${locationName}:fetchMultiDailyMetricsTimeSeries?${q}`));
+}
+var STARS = { ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5 };
+function reviewRow(r) {
+  const id = r.reviewId ?? r.name?.split("/").pop();
+  if (!id || !r.createTime) return null;
+  return {
+    review_id: id,
+    star_rating: STARS[r.starRating ?? ""] ?? null,
+    comment: r.comment?.slice(0, 1e4) ?? null,
+    reviewer_name: r.reviewer?.isAnonymous ? null : r.reviewer?.displayName?.slice(0, 200) ?? null,
+    create_time: r.createTime,
+    update_time: r.updateTime ?? null,
+    reply_comment: r.reviewReply?.comment?.slice(0, 1e4) ?? null,
+    reply_time: r.reviewReply?.updateTime ?? null
+  };
+}
+async function fetchReviews(c, loc, maxPages = 40) {
+  const rows = [];
+  let token = "", average = null, total = null, complete = false;
+  for (let i = 0; i < maxPages; i++) {
+    const r = await get3(
+      c,
+      `https://mybusiness.googleapis.com/v4/${loc.account_name}/${loc.location_name}/reviews?pageSize=50${token ? `&pageToken=${encodeURIComponent(token)}` : ""}`
+    );
+    if (i === 0) {
+      average = typeof r.averageRating === "number" ? r.averageRating : null;
+      total = typeof r.totalReviewCount === "number" ? r.totalReviewCount : null;
+    }
+    for (const x of r.reviews ?? []) {
+      const row = reviewRow(x);
+      if (row) rows.push(row);
+    }
+    if (!r.nextPageToken) {
+      complete = true;
+      break;
+    }
+    token = r.nextPageToken;
+  }
+  return { rows, average, total, complete };
+}
+async function fetchPosts(c, loc, maxPages = 10) {
+  const rows = [];
+  let token = "", complete = false;
+  for (let i = 0; i < maxPages; i++) {
+    const r = await get3(
+      c,
+      `https://mybusiness.googleapis.com/v4/${loc.account_name}/${loc.location_name}/localPosts?pageSize=100${token ? `&pageToken=${encodeURIComponent(token)}` : ""}`
+    );
+    for (const p of r.localPosts ?? []) {
+      if (!p.name) continue;
+      rows.push({
+        post_name: p.name,
+        summary: p.summary?.slice(0, 3e3) ?? null,
+        topic_type: p.topicType ?? null,
+        state: p.state ?? null,
+        create_time: p.createTime ?? null,
+        update_time: p.updateTime ?? null,
+        search_url: p.searchUrl ?? null
+      });
+    }
+    if (!r.nextPageToken) {
+      complete = true;
+      break;
+    }
+    token = r.nextPageToken;
+  }
+  return { rows, complete };
+}
+
+// src/lib/runner/jobs/gbp-sync.ts
+var gbpSync = async (ctx) => {
+  const missing = missingGbpEnv(ctx.env);
+  if (missing.length) return { status: "skipped", summary: `Business Profile access is not configured: set ${missing.join(", ")} (docs/GOOGLE.md)` };
+  const { data: settings, error: sErr } = await ctx.db.from("seo_settings").select("site_url, gbp_location_id").eq("company_id", COMPANY_ID).maybeSingle();
+  if (sErr) throw new Error(`Could not read settings: ${sErr.message}`);
+  const s = settings ?? {};
+  let requests = 0;
+  const client = { token: gbpTokenProvider(ctx.env, ctx.fetch), fetchImpl: ctx.fetch, signal: ctx.signal, onRequest: () => {
+    requests++;
+  } };
+  const counts = {};
+  const errors2 = [];
+  const step = async (name, fn) => {
+    if (ctx.signal.aborted) return;
+    try {
+      await fn();
+    } catch (e) {
+      if (ctx.signal.aborted) return;
+      errors2.push({ step: name, message: e.message });
+      ctx.log("gbp_step_failed", { step: name, message: e.message });
+    }
+  };
+  try {
+    const loc = pickLocation(await listLocations(client), s.gbp_location_id ?? null, s.site_url ?? null);
+    counts.location = loc.title;
+    let average = null, total = null;
+    await step("metrics", async () => {
+      const end2 = addDays(isoDate(ctx.now()), -1);
+      const { data: range } = await ctx.db.rpc("gbp_metrics_range");
+      const last2 = range?.last ?? null;
+      const backfill = numParam(ctx.params, "history_days", 540, 30, 540);
+      const start = last2 ? addDays(end2, -(numParam(ctx.params, "refresh_days", 14, 3, 60) - 1)) : addDays(end2, -(backfill - 1));
+      let rows = 0;
+      for (const r of chunkRange(start, end2, 180)) {
+        if (ctx.signal.aborted) break;
+        const m = await fetchMetrics(client, loc.location_name, r.start, r.end);
+        rows += ctx.dryRun ? m.length : await ingestInBatches(ctx.db, "ingest_gbp_metrics", m, (b) => ({ p_rows: b }));
+      }
+      counts.metric_rows = rows;
+      counts.metrics_from = start;
+    });
+    await step("reviews", async () => {
+      const r = await fetchReviews(client, loc);
+      average = r.average;
+      total = r.total;
+      counts.reviews = r.rows.length;
+      if (ctx.dryRun) return;
+      const { error: error62 } = await ctx.db.rpc("ingest_gbp_reviews", { p_rows: r.rows, p_complete: r.complete });
+      if (error62) throw new Error(`ingest_gbp_reviews failed: ${error62.message}`);
+    });
+    await step("posts", async () => {
+      const p = await fetchPosts(client, loc);
+      counts.posts = p.rows.length;
+      if (ctx.dryRun) return;
+      const { error: error62 } = await ctx.db.rpc("ingest_gbp_posts", { p_rows: p.rows, p_complete: p.complete });
+      if (error62) throw new Error(`ingest_gbp_posts failed: ${error62.message}`);
+    });
+    if (!ctx.dryRun) {
+      const { error: error62 } = await ctx.db.rpc("record_gbp_profile", { p: { ...loc, average_rating: average, total_reviews: total } });
+      if (error62) throw new Error(`record_gbp_profile failed: ${error62.message}`);
+    }
+  } finally {
+    await recordUsage(ctx.db, "google_gbp", "business_profile", requests);
+  }
+  const stopped = ctx.signal.aborted;
+  return {
+    status: stopped ? "partial" : errors2.length === 3 ? "failed" : "succeeded",
+    counts: { ...counts, requests, failed_steps: errors2.length },
+    errors: errors2,
+    summary: `Business Profile "${counts.location ?? ""}": ${counts.metric_rows ?? 0} daily values, ${counts.reviews ?? "no"} reviews, ${counts.posts ?? "no"} posts` + (errors2.length ? `; failed: ${errors2.map((e) => e.step).join(", ")}` : "")
+  };
+};
+
+// src/lib/runner/jobs/nap-check.ts
+import { lookup as dnsLookup } from "node:dns/promises";
+import { isIP } from "node:net";
+
+// src/lib/seo/nap.ts
+function normPhone(raw) {
+  if (!raw) return null;
+  let d = raw.replace(/\D/g, "");
+  if (d.startsWith("00971")) d = d.slice(5);
+  else if (d.startsWith("971") && d.length >= 11) d = d.slice(3);
+  if (d.startsWith("0")) d = d.slice(1);
+  return d.length >= 7 && d.length <= 12 ? d : null;
+}
+var LEGAL = /* @__PURE__ */ new Set(["llc", "l", "fze", "fzco", "fz", "co", "company", "est", "establishment", "the", "and", "ltd", "dmcc"]);
+function normName(raw) {
+  return (raw ?? "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/&/g, " and ").replace(/[^a-z0-9؀-ۿ]+/g, " ").split(" ").filter((w) => w && !LEGAL.has(w)).join(" ");
+}
+var ADDRESS_NOISE = /* @__PURE__ */ new Set([
+  "dubai",
+  "uae",
+  "united",
+  "arab",
+  "emirates",
+  "street",
+  "st",
+  "road",
+  "rd",
+  "building",
+  "bldg",
+  "office",
+  "shop",
+  "no",
+  "floor",
+  "unit",
+  "po",
+  "box",
+  "p",
+  "o",
+  "near",
+  "the",
+  "of",
+  "al",
+  "ae",
+  "and"
+]);
+function addressKeys(raw) {
+  return [...new Set(normName(raw).split(" ").filter((w) => w.length > 1 && !ADDRESS_NOISE.has(w) && !/^\d{1,2}$/.test(w)))];
+}
+function addressMatches(canonical, other) {
+  const keys = addressKeys(canonical);
+  if (!keys.length || !other) return null;
+  const words4 = new Set(normName(other).split(" "));
+  const hit = keys.filter((k) => words4.has(k)).length;
+  return hit >= 1 && hit / keys.length >= 0.6;
+}
+function phonesInText(text3) {
+  const out = /* @__PURE__ */ new Set();
+  for (const m of text3.matchAll(/\+?\(?\d[\d\s().-]{6,22}\d/g)) {
+    const n = normPhone(m[0]);
+    if (n) out.add(n);
+  }
+  for (const m of text3.matchAll(/tel:([+\d%\s().-]{7,30})/gi)) {
+    const n = normPhone(decodeURIComponent(m[1]));
+    if (n) out.add(n);
+  }
+  return [...out];
+}
+function findNapInText(canonical, text3) {
+  const plain = text3.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&nbsp;/g, " ").replace(/&#39;|&apos;/g, "'");
+  const phone = normPhone(canonical.phone);
+  const name = normName(canonical.name);
+  return {
+    name: name ? ` ${normName(plain)} `.includes(` ${name} `) : null,
+    // tel: links live in attributes, so phones are read from the raw HTML as well as the text
+    phone: phone ? phonesInText(plain).includes(phone) || phonesInText(text3).includes(phone) : null,
+    address: addressMatches(canonical.address, plain)
+  };
+}
+function napStatus(f) {
+  const known = [f.name, f.phone, f.address].filter((v) => v !== null);
+  if (!known.length) return null;
+  const ok = known.filter(Boolean).length;
+  return ok === known.length ? "match" : ok > 0 ? "partial" : "not_found";
+}
+function canonicalNap(settings, gbp) {
+  const pick3 = (a, b) => a?.trim() ? [a.trim(), "settings"] : b?.trim() ? [b.trim(), "gbp"] : [null, null];
+  const [name, ns] = pick3(settings?.business_name, gbp?.title);
+  const [phone, ps] = pick3(settings?.business_phone, gbp?.primary_phone);
+  const [address, as] = pick3(settings?.business_address, gbp?.address);
+  return { name, phone, address, source: { name: ns, phone: ps, address: as } };
+}
+
+// src/lib/runner/jobs/nap-check.ts
+var defaultLookup = async (h) => (await dnsLookup(h, { all: true })).map((a) => a.address);
+function isPrivateAddress(ip) {
+  if (isIP(ip) === 4) {
+    const [a, b] = ip.split(".").map(Number);
+    return a === 0 || a === 10 || a === 127 || a === 169 && b === 254 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168 || a === 100 && b >= 64 && b <= 127 || a >= 224;
+  }
+  const v = ip.toLowerCase();
+  if (v.startsWith("::ffff:")) return isPrivateAddress(v.slice(7));
+  return v === "::" || v === "::1" || v.startsWith("fc") || v.startsWith("fd") || v.startsWith("fe8") || v.startsWith("fe9") || v.startsWith("fea") || v.startsWith("feb");
+}
+var FetchRefused = class extends Error {
+};
+async function fetchListing(url2, ctx, lookup) {
+  let current = url2;
+  for (let hop = 0; hop <= 3; hop++) {
+    let u;
+    try {
+      u = new URL(current);
+    } catch {
+      throw new FetchRefused("not a valid address");
+    }
+    if (u.protocol !== "https:") throw new FetchRefused("only https addresses are checked");
+    const hostname3 = u.hostname.replace(/^\[|\]$/g, "");
+    if (hostname3 === "localhost" || hostname3.endsWith(".local") || hostname3.endsWith(".internal")) throw new FetchRefused("not a public address");
+    const ips = isIP(hostname3) ? [hostname3] : await lookup(hostname3).catch(() => {
+      throw new FetchRefused("the address does not resolve");
+    });
+    if (!ips.length || ips.some(isPrivateAddress)) throw new FetchRefused("not a public address");
+    const res = await ctx.fetch(u.toString(), {
+      redirect: "manual",
+      headers: { "user-agent": "Mozilla/5.0 (compatible; TopTierSEO-NAPCheck/1.0)", accept: "text/html,application/xhtml+xml" },
+      signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(2e4)])
+    });
+    if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
+      current = new URL(res.headers.get("location"), u).toString();
+      continue;
+    }
+    const reader = res.body?.getReader();
+    let html3 = "", size = 0;
+    if (reader) {
+      const dec = new TextDecoder();
+      for (; ; ) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        html3 += dec.decode(value, { stream: true });
+        if (size > 2e6) {
+          await reader.cancel();
+          break;
+        }
+      }
+    }
+    return { status: res.status, html: html3 };
+  }
+  throw new FetchRefused("too many redirects");
+}
+function makeNapCheck(lookup = defaultLookup) {
+  return async (ctx) => {
+    const [{ data: settings, error: sErr }, { data: gbp }, { data: list, error: cErr }] = await Promise.all([
+      ctx.db.from("seo_settings").select("business_name, business_phone, business_address").eq("company_id", COMPANY_ID).maybeSingle(),
+      ctx.db.from("gbp_profile").select("title, primary_phone, address").maybeSingle(),
+      ctx.db.from("citation_sources").select("id, name, listing_url, status").not("listing_url", "is", null).neq("status", "not_suitable").order("nap_checked_at", { ascending: true, nullsFirst: true }).limit(numParam(ctx.params, "max_listings", 40, 1, 200))
+    ]);
+    if (sErr) throw new Error(`Could not read settings: ${sErr.message}`);
+    if (cErr) throw new Error(`Could not read citations: ${cErr.message}`);
+    const nap = canonicalNap(settings, gbp);
+    if (!nap.name && !nap.phone) {
+      return { status: "skipped", summary: "Set the business name and phone in Settings (or connect the Business Profile) to check listings" };
+    }
+    const counts = { checked: 0, match: 0, partial: 0, not_found: 0, blocked: 0, unreachable: 0 };
+    for (const c of list ?? []) {
+      if (ctx.signal.aborted) break;
+      let status, found = null, error62 = null;
+      try {
+        const r = await fetchListing(c.listing_url, ctx, lookup);
+        if (r.status === 401 || r.status === 403 || r.status === 429) {
+          status = "blocked";
+          error62 = `the directory refused automated access (HTTP ${r.status})`;
+        } else if (r.status >= 400) {
+          status = "unreachable";
+          error62 = `HTTP ${r.status}`;
+        } else {
+          found = findNapInText(nap, r.html);
+          status = napStatus(found) ?? "not_found";
+          if (status === "not_found" && r.html.length < 5e3) error62 = "the page has almost no text: it may need JavaScript, so check it by hand";
+        }
+      } catch (e) {
+        if (ctx.signal.aborted) break;
+        status = "unreachable";
+        error62 = e instanceof FetchRefused ? e.message : `could not load the page (${e.name === "TimeoutError" ? "timeout" : e.message.slice(0, 120)})`;
+      }
+      counts.checked++;
+      counts[status]++;
+      if (!ctx.dryRun) {
+        const { error: dbErr } = await ctx.db.rpc("record_nap_check", { p_id: c.id, p_status: status, p_found: found, p_error: error62 });
+        if (dbErr) throw new Error(`record_nap_check failed: ${dbErr.message}`);
+      }
+      ctx.log("nap_checked", { citation: c.name, status });
+    }
+    return {
+      status: ctx.signal.aborted ? "partial" : "succeeded",
+      counts,
+      summary: `Checked ${counts.checked} listing(s): ${counts.match} match, ${counts.partial} partly, ${counts.not_found} not found, ${counts.blocked + counts.unreachable} could not be read`
+    };
+  };
+}
+var napCheck = makeNapCheck();
+
 // src/lib/google/pagespeed.ts
 var CATEGORIES = /* @__PURE__ */ new Set(["FAST", "AVERAGE", "SLOW"]);
 function fieldOf2(e, scope) {
@@ -130820,11 +131299,13 @@ var TASK_HANDLERS = {
   report_weekly: reportWeekly,
   change_requests: changeRequests,
   ai_visibility: aiVisibility,
-  auto_optimize: autoOptimize
+  auto_optimize: autoOptimize,
+  gbp_sync: gbpSync,
+  nap_check: napCheck
 };
 
 // src/lib/runner/run.ts
-var RETRYABLE_TASKS = /* @__PURE__ */ new Set(["gsc_sync", "ga4_sync", "index_inspection", "index_submit", "moz_weekly", "rank_tracking", "technical_audit", "pagespeed"]);
+var RETRYABLE_TASKS = /* @__PURE__ */ new Set(["gsc_sync", "ga4_sync", "index_inspection", "index_submit", "moz_weekly", "rank_tracking", "technical_audit", "pagespeed", "gbp_sync", "nap_check"]);
 var RETRY_DELAYS_MS = [3e4, 12e4, 48e4];
 var DEFAULT_RETRIES = 2;
 var wait = (ms, signal) => new Promise((resolve2) => {

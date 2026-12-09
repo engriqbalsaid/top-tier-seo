@@ -82,11 +82,13 @@ curl -fsS -X POST -H "Authorization: Bearer YOUR_CRON_SECRET" "https://seo.topti
 | `gsc_sync` | `30 1 * * *` | 05:30 daily |
 | `ga4_sync` | `45 1 * * *` | 05:45 daily |
 | `rank_tracking` | `0 2 * * *` | 06:00 daily |
+| `gbp_sync` | `15 2 * * *` | 06:15 daily (Business Profile metrics, reviews, posts; `docs/GOOGLE.md`) |
 | `index_inspection` | `0 3 * * *` | 07:00 daily |
 | `index_submit` | `30 3 * * *` | 07:30 daily (sitemap to Google, unindexed pages to IndexNow) |
 | `moz_weekly` | `0 5 * * 0` | Sun 09:00 (backlinks, Domain Authority, keyword volumes and keyword ideas) |
 | `technical_audit` | `0 */2 * * 6,0` | every 2 h at weekends (re-checks the pages audited longest ago) |
 | `pagespeed` | `0 6 * * 6` | Sat 10:00 |
+| `nap_check` | `0 6 * * 2` | Tue 10:00 (NAP check of directory listings) |
 | `report_daily` | `0 17 * * *` | 21:00 daily (AI summary + email) |
 | `report_weekly` | `0 4 * * 1` | Mon 08:00 (AI summary + email) |
 | `change_requests` | `*/15 * * * *` | every 15 min (pull requests for approved changes, merge tracking, live check) |
@@ -130,7 +132,7 @@ only one test at a time and a run may not reach all 50; `max_pages` and `concurr
   (missing credentials, quota, provider/network error, did not finish in time, database not up to date, retired
   job), with the fix and whether the job has worked since. The dashboard's "failed in 7 days" links there.
 * **Retries:** jobs that only read data or redo the same work (`gsc_sync`, `ga4_sync`, `index_inspection`,
-  `index_submit`, `moz_weekly`, `rank_tracking`, `technical_audit`, `pagespeed`) retry temporary provider and network
+  `index_submit`, `moz_weekly`, `rank_tracking`, `technical_audit`, `pagespeed`, `gbp_sync`, `nap_check`) retry temporary provider and network
   errors (5xx, 429, connection errors) up to 2 times inside the same run, waiting 30 s and then 2 min, while the
   25-minute limit allows. Set `max_retries` (0–3) in a job's params to change it. Missing keys are never retried. Jobs that
   spend AI money, open pull requests or send email are not retried; they run again at their next scheduled time.

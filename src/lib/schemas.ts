@@ -33,6 +33,9 @@ export const settingsSchema = z.object({
   // optional: a form without these fields leaves them unchanged (an empty field clears them)
   business_name: optionalText(z.string().min(2, "At least 2 characters").max(120, "At most 120 characters")).optional(),
   business_cid: optionalText(z.string().regex(/^[0-9]{5,25}$/, "The CID is the number after cid= in your Google Maps link")).optional(),
+  business_phone: optionalText(z.string().regex(/^\+?[0-9 ()-]{7,25}$/, "Digits, spaces, + ( ) - only, e.g. +971 4 123 4567")).optional(),
+  business_address: optionalText(z.string().min(5, "At least 5 characters").max(300, "At most 300 characters")).optional(),
+  gbp_location_id: optionalText(z.string().regex(/^[0-9]{5,30}$/, "The number only, from locations/<number>")).optional(),
 });
 export type SettingsInput = z.infer<typeof settingsSchema>;
 
@@ -102,6 +105,14 @@ export const citationUpdateSchema = z.object({
   status: z.enum(["todo", "submitted", "live", "not_suitable"]),
   listing_url: optionalText(httpsUrl),
   notes: optionalText(z.string().max(1000)),
+});
+
+export const citationNapSchema = z.object({
+  id: z.uuid(),
+  listed_name: optionalText(z.string().max(200, "At most 200 characters")).optional(),
+  listed_address: optionalText(z.string().max(400, "At most 400 characters")).optional(),
+  listed_phone: optionalText(z.string().max(40, "At most 40 characters")
+    .refine((v) => (v.match(/\d/g) ?? []).length >= 7, "Enter the phone number the listing shows (at least 7 digits)")).optional(),
 });
 
 export const citationAddSchema = z.object({

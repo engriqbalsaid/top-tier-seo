@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireRole } from "@/lib/auth";
 import {
-  addKeywordsSchema, citationAddSchema, citationUpdateSchema, competitorSchema, dismissSchema, domainReviewSchema, fieldErrors, growthStatusSchema, keywordIdeaSchema, opportunitySchema, suggestionStatusSchema, trackQuerySchema, updateKeywordSchema,
+  addKeywordsSchema, citationAddSchema, citationNapSchema, citationUpdateSchema, competitorSchema, dismissSchema, domainReviewSchema, fieldErrors, growthStatusSchema, keywordIdeaSchema, opportunitySchema, suggestionStatusSchema, trackQuerySchema, updateKeywordSchema,
 } from "@/lib/schemas";
 import { PERIODS, periodRange, type PeriodKey } from "@/lib/periods";
 import { DUP_REASONS, duplicatePairs, loadDupPages, type DupPage } from "@/lib/seo/duplicates";
@@ -148,6 +148,21 @@ export async function updateCitation(_: ActionState, formData: FormData): Promis
   if (error || !count) return { ok: false, message: error ? dbError(error) : "Citation not found." };
   await log(ctx, "backlinks", "citation.updated", "citation_source", id, changes);
   revalidatePath("/backlinks");
+  return { ok: true, message: "Saved." };
+}
+
+/** The name, address and phone exactly as a directory shows them (Local SEO → NAP consistency). */
+export async function updateCitationNap(_: ActionState, formData: FormData): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const parsed = citationNapSchema.safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return { ok: false, message: "Please correct the form.", fieldErrors: fieldErrors(parsed.error) };
+  const { id, ...listed } = parsed.data;
+  const changes = { listed_name: listed.listed_name ?? null, listed_address: listed.listed_address ?? null, listed_phone: listed.listed_phone ?? null };
+  const { error, count } = await ctx.supabase.from("citation_sources").update({ ...changes, updated_by: ctx.user.id }, { count: "exact" }).eq("id", id);
+  if (error || !count) return { ok: false, message: error ? dbError(error) : "Citation not found." };
+  await log(ctx, "local_seo", "citation.nap_updated", "citation_source", id, changes);
+  revalidatePath("/local-seo");
   return { ok: true, message: "Saved." };
 }
 

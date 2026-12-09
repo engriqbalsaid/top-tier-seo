@@ -34,6 +34,9 @@ export interface SettingsValues {
   failure_alert_after: number;
   business_name: string | null;
   business_cid: string | null;
+  business_phone: string | null;
+  business_address: string | null;
+  gbp_location_id: string | null;
 }
 
 export function SettingsForm({ values, canEdit }: { values: SettingsValues; canEdit: boolean }) {
@@ -57,6 +60,12 @@ export function SettingsForm({ values, canEdit }: { values: SettingsValues; canE
           placeholder="Exactly as on Google Maps" hint="Used to find your listing in the map pack" error={e.business_name} />
         <Field name="business_cid" label="Google Maps CID (optional)" defaultValue={values.business_cid ?? ""} inputMode="numeric"
           placeholder="1234567890123456789" hint="The number after cid= in your Maps link; the most exact match" error={e.business_cid} />
+        <Field name="business_phone" label="Business phone" defaultValue={values.business_phone ?? ""} inputMode="tel"
+          placeholder="+971 4 123 4567" hint="As on Google Maps; directory listings are checked against it" error={e.business_phone} />
+        <Field name="business_address" label="Business address" defaultValue={values.business_address ?? ""}
+          placeholder="Office 12, Al Quoz Industrial Area 3, Dubai" hint="As on Google Maps; used for the NAP check" error={e.business_address} />
+        <Field name="gbp_location_id" label="Business Profile location ID (optional)" defaultValue={values.gbp_location_id ?? ""} inputMode="numeric"
+          placeholder="Only needed if the account manages several" hint="The number from locations/<number>; found automatically when there is one" error={e.gbp_location_id} />
         <div className="flex flex-wrap gap-6 sm:col-span-2">
           <label className="flex items-center gap-2 text-sm text-ink-700">
             <input type="checkbox" name="daily_report_enabled" defaultChecked={values.daily_report_enabled} className="size-4 accent-red-600" />
