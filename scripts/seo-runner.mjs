@@ -17532,12 +17532,12 @@ function withoutFirstParts(attributes2, excess) {
 }
 function startThatFits(part, content, limit2) {
   const room = limit2 - utf8Length(JSON.stringify({ ...part, content: "" }));
-  const head2 = content.slice(0, Math.max(room, 0));
-  const escaped = JSON.stringify(head2);
+  const head3 = content.slice(0, Math.max(room, 0));
+  const escaped = JSON.stringify(head3);
   let length = 0;
   let escapedLength = 0;
   let size = 0;
-  while (length < head2.length) {
+  while (length < head3.length) {
     const point = escaped.codePointAt(1 + escapedLength);
     const units = point > 65535 ? 2 : 1;
     const escapedUnits = point !== 92 ? units : escaped[2 + escapedLength] === "u" ? 6 : 2;
@@ -22662,8 +22662,8 @@ async function extractArchive(resp, dest, toolsNotInside) {
     const tmp = path2.join(work, "archive");
     const stage = path2.join(work, "stage");
     await stream.promises.pipeline(stream.Readable.fromWeb(resp.body), fs.createWriteStream(tmp, { flags: "wx", mode: FILE_CREATE_MODE }));
-    const head2 = await readHead(tmp, 4);
-    const isZip = head2.length >= 4 && head2[0] === 80 && head2[1] === 75 && head2[2] === 3 && head2[3] === 4;
+    const head3 = await readHead(tmp, 4);
+    const isZip = head3.length >= 4 && head3[0] === 80 && head3[1] === 75 && head3[2] === 3 && head3[3] === 4;
     const archiveCmd = isZip ? "unzip" : "tar";
     const names = await runArchiveTool(archiveCmd, isZip ? ["-Z1", tmp] : ["-tf", tmp], toolsNotInside);
     const typed = await runArchiveTool(archiveCmd, isZip ? ["-Z", "--h", "--t", tmp] : ["-tvf", tmp], toolsNotInside);
@@ -58684,7 +58684,7 @@ var require_client_h1 = __commonJS({
       /**
        * @param {Buffer} head
        */
-      onUpgrade(head2) {
+      onUpgrade(head3) {
         const { upgrade, client, socket, headers, statusCode, statusText } = this;
         assert2(upgrade);
         assert2(client[kSocket] === socket);
@@ -58699,7 +58699,7 @@ var require_client_h1 = __commonJS({
         this.shouldKeepAlive = false;
         this.headers = [];
         this.headersSize = 0;
-        socket.unshift(head2);
+        socket.unshift(head3);
         socket[kParser].destroy();
         socket[kParser] = null;
         socket[kClient] = null;
@@ -75949,20 +75949,20 @@ var require_frame = __commonJS({
           offset += 2;
           payloadLength = 126;
         }
-        const head2 = Buffer.allocUnsafeSlow(offset);
-        head2[0] = 128 | opcodes.TEXT;
-        head2[1] = payloadLength | 128;
-        head2[offset - 4] = maskKey[0];
-        head2[offset - 3] = maskKey[1];
-        head2[offset - 2] = maskKey[2];
-        head2[offset - 1] = maskKey[3];
+        const head3 = Buffer.allocUnsafeSlow(offset);
+        head3[0] = 128 | opcodes.TEXT;
+        head3[1] = payloadLength | 128;
+        head3[offset - 4] = maskKey[0];
+        head3[offset - 3] = maskKey[1];
+        head3[offset - 2] = maskKey[2];
+        head3[offset - 1] = maskKey[3];
         if (payloadLength === 126) {
-          head2.writeUInt16BE(bodyLength, 2);
+          head3.writeUInt16BE(bodyLength, 2);
         } else if (payloadLength === 127) {
-          head2[2] = head2[3] = 0;
-          head2.writeUIntBE(bodyLength, 4, 6);
+          head3[2] = head3[3] = 0;
+          head3.writeUIntBE(bodyLength, 4, 6);
         }
-        return [head2, buffer2];
+        return [head3, buffer2];
       }
     };
     module.exports = {
@@ -76610,9 +76610,9 @@ var require_sender = __commonJS({
         if (hint !== sendHints.blob) {
           if (!this.#running) {
             if (hint === sendHints.text) {
-              const { 0: head2, 1: body } = WebsocketFrameSend.createFastTextFrame(item);
+              const { 0: head3, 1: body } = WebsocketFrameSend.createFastTextFrame(item);
               this.#socket.cork();
-              this.#socket.write(head2);
+              this.#socket.write(head3);
               this.#socket.write(body, cb);
               this.#socket.uncork();
             } else {
@@ -81645,8 +81645,8 @@ var PostgrestQueryBuilder = class {
   * ```
   */
   select(columns, options) {
-    const { head: head2 = false, count: count2 } = options !== null && options !== void 0 ? options : {};
-    const method = head2 ? "HEAD" : "GET";
+    const { head: head3 = false, count: count2 } = options !== null && options !== void 0 ? options : {};
+    const method = head3 ? "HEAD" : "GET";
     let quoted = false;
     const cleanedColumns = (columns !== null && columns !== void 0 ? columns : "*").split("").map((c) => {
       if (/\s/.test(c) && !quoted) return "";
@@ -82750,18 +82750,18 @@ var PostgrestClient = class PostgrestClient2 {
   * }
   * ```
   */
-  rpc(fn, args = {}, { head: head2 = false, get: get3 = false, count: count2 } = {}) {
+  rpc(fn, args = {}, { head: head3 = false, get: get3 = false, count: count2 } = {}) {
     var _this$fetch2;
     let method;
     const url2 = new URL(`${this.url}/rpc/${fn}`);
     let body;
     const _isObject = (v) => v !== null && typeof v === "object" && (!Array.isArray(v) || v.some(_isObject));
-    const _hasObjectArg = head2 && Object.values(args).some(_isObject);
+    const _hasObjectArg = head3 && Object.values(args).some(_isObject);
     if (_hasObjectArg) {
       method = "POST";
       body = args;
-    } else if (head2 || get3) {
-      method = head2 ? "HEAD" : "GET";
+    } else if (head3 || get3) {
+      method = head3 ? "HEAD" : "GET";
       Object.entries(args).filter(([_, value]) => value !== void 0).map(([name, value]) => [name, Array.isArray(value) ? `{${value.join(",")}}` : `${value}`]).forEach(([name, value]) => {
         url2.searchParams.append(name, value);
       });
@@ -128050,6 +128050,169 @@ function buildOpportunities(rows, curve, periodDays) {
   return out.sort((a, b) => b.priority - a.priority || b.impressions - a.impressions || a.query.localeCompare(b.query));
 }
 
+// src/lib/seo/url-clusters.ts
+var NO_DESTINATION = /* @__PURE__ */ new Set(["old_url_not_redirected", "old_url_error"]);
+var PROBLEM_TEXT = {
+  old_url_redirect_chain: "redirects through more than one hop",
+  old_url_temporary_redirect: "uses a temporary redirect (302/307)",
+  old_url_not_redirected: "still loads (HTTP 200) instead of redirecting",
+  old_url_error: "returns an error"
+};
+function problemsOf(m) {
+  const out = m.issues.filter((i) => PROBLEM_TEXT[i.code]).map((i) => PROBLEM_TEXT[i.code]);
+  if (m.inbound > 0) out.push(`linked from ${m.inbound} page(s) on the website`);
+  return out;
+}
+function buildClusters(input2) {
+  const targets = new Map(input2.targets.map((t) => [t.id, t]));
+  const clusterIdOf = (t) => t.locale === "en" || !t.alternate_id || !targets.has(t.alternate_id) ? t.id : t.alternate_id;
+  const byId = /* @__PURE__ */ new Map();
+  const unassigned = [];
+  for (const m of input2.members) {
+    const view = { ...m, problems: problemsOf(m) };
+    const t = m.target_id ? targets.get(m.target_id) : void 0;
+    if (!t || !t.live || m.issues.some((i) => NO_DESTINATION.has(i.code))) {
+      if (view.problems.length || m.impressions > 0) unassigned.push(view);
+      continue;
+    }
+    const id = clusterIdOf(t);
+    let c = byId.get(id);
+    if (!c) {
+      const main2 = targets.get(id);
+      const alt = main2.alternate_id ? targets.get(main2.alternate_id) : void 0;
+      const pages = [main2, ...alt && alt.live ? [alt] : []].sort((a, b) => (a.locale === "en" ? -1 : 1) - (b.locale === "en" ? -1 : 1));
+      c = { id, pages, members: [], impressions: 0, needsConsolidation: false, notes: [] };
+      for (const p of pages) {
+        if (p.google_duplicate) c.notes.push(`Google ${p.google_canonical ? `picks ${p.google_canonical} as canonical for` : "files as a duplicate"} ${p.path}`);
+        if (p.near_duplicate) c.notes.push(`${p.path} is a near-duplicate of another page`);
+      }
+      byId.set(id, c);
+    }
+    c.members.push(view);
+    c.impressions += Number(m.impressions) || 0;
+    if (view.problems.length) c.needsConsolidation = true;
+  }
+  const clusters = [...byId.values()];
+  for (const c of clusters) c.members.sort((a, b) => b.impressions - a.impressions || a.path.localeCompare(b.path));
+  clusters.sort((a, b) => Number(b.needsConsolidation) - Number(a.needsConsolidation) || b.impressions - a.impressions || a.id.localeCompare(b.id));
+  unassigned.sort((a, b) => b.impressions - a.impressions || a.path.localeCompare(b.path));
+  return { clusters, unassigned };
+}
+function pagesNeedingConsolidation(clusters) {
+  return new Set(clusters.filter((c) => c.needsConsolidation).flatMap((c) => c.pages.map((p) => p.id)));
+}
+function consolidateProblems(changes) {
+  const out = [];
+  if (!changes.length) out.push("The change has no redirects or link updates.");
+  const froms = /* @__PURE__ */ new Set();
+  for (const c of changes) {
+    if (!c.from_path.startsWith("/") || !c.to_path.startsWith("/")) out.push(`${c.from_path} \u2192 ${c.to_path}: paths must start with "/".`);
+    if (c.from_path === c.to_path) out.push(`${c.from_path} cannot point to itself.`);
+    if (c.from_path === "/" || c.from_path === "/ar") out.push("The home pages cannot be redirected.");
+    if (/[?#]/.test(c.from_path)) out.push(`${c.from_path}: a redirect is for a path, without ? or #.`);
+    if (c.type === "redirect") {
+      if (froms.has(c.from_path)) out.push(`${c.from_path} is redirected twice.`);
+      froms.add(c.from_path);
+    }
+  }
+  return [...new Set(out)];
+}
+var PROXY_FILE = "src/proxy.ts";
+var LEGACY_START = /const legacyPaths: Record<string, string> = \{\n/;
+function addLegacyRedirects(source, redirects) {
+  const start = source.match(LEGACY_START);
+  if (!start || start.index === void 0) return null;
+  const bodyStart = start.index + start[0].length;
+  const end2 = source.indexOf("\n};", bodyStart);
+  if (end2 < 0) return null;
+  let body = source.slice(bodyStart, end2 + 1);
+  for (const r of redirects) {
+    const key = JSON.stringify(r.from);
+    const line = `  ${key}: ${JSON.stringify(r.to)},
+`;
+    const existing = body.split("\n").findIndex((l) => l.trimStart().startsWith(`${key}:`));
+    if (existing >= 0) {
+      const lines = body.split("\n");
+      lines[existing] = line.slice(0, -1);
+      body = lines.join("\n");
+    } else body += line;
+  }
+  return source.slice(0, bodyStart) + body + source.slice(end2 + 1);
+}
+function replaceLinkTarget(text3, from, to) {
+  let count2 = 0;
+  const esc3 = from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const next2 = text3.replace(new RegExp(`\\|${esc3}(?=[\\]#])`, "g"), () => {
+    count2++;
+    return `|${to}`;
+  });
+  return { text: next2, count: count2 };
+}
+function planConsolidation(changes, proxySource, files) {
+  const redirects = changes.filter((c) => c.type === "redirect");
+  const writes = {};
+  const skipped = [];
+  if (redirects.length) {
+    const next2 = addLegacyRedirects(proxySource, redirects.map((r) => ({ from: r.from_path, to: r.to_path })));
+    if (next2 === null) return { error: `The legacyPaths map was not found in ${PROXY_FILE}.` };
+    if (next2 !== proxySource) writes[PROXY_FILE] = next2;
+  }
+  const edited = {};
+  const linkCounts = /* @__PURE__ */ new Map();
+  for (const c of changes.filter((x) => x.type === "link")) {
+    let n = 0;
+    for (const [path5, original] of Object.entries(files)) {
+      const r = replaceLinkTarget(edited[path5] ?? original, c.from_path, c.to_path);
+      if (r.count) {
+        edited[path5] = r.text;
+        n += r.count;
+      }
+    }
+    linkCounts.set(c, n);
+    if (!n) skipped.push({ change: c, problem: "no [[text|link]] markup points there: the link is in a page template or component, so it needs changing by hand" });
+  }
+  Object.assign(writes, edited);
+  return { writes, skipped, linkCounts };
+}
+function consolidatePullRequestText(cr, changes, skipped, appUrl) {
+  const redirects = changes.filter((c) => c.type === "redirect");
+  const links = changes.filter((c) => c.type === "link" && !skipped.some((s) => s.change === c));
+  const body = [
+    "Consolidates old URLs that Google still shows onto their current page. Proposed in the Top Tier SEO dashboard and approved there.",
+    cr.reason ? `
+**Why:** ${cr.reason}` : "",
+    redirects.length ? `
+### One-hop 301 redirects (\`${PROXY_FILE}\`, \`legacyPaths\`)
+
+${redirects.map((r) => `- \`${r.from_path}\` \u2192 \`${r.to_path}\``).join("\n")}` : "",
+    links.length ? `
+### Links updated to the current URL
+
+${links.map((l) => `- \`${l.from_path}\` \u2192 \`${l.to_path}\``).join("\n")}` : "",
+    skipped.length ? `
+### Needs changing by hand
+
+${skipped.map((s) => `- \`${s.change.from_path}\` (linked from ${s.change.linked_from?.join(", ") || "?"}): ${s.problem}`).join("\n")}` : "",
+    "\nEnglish and Arabic URLs are handled together. After merging and deploying, run `npm run seo:redirect-test` against the live site: every old URL should return a single 301 to a 200 page.",
+    appUrl ? `
+[Open in the dashboard](${appUrl.replace(/\/$/, "")}/approvals?cr=${cr.id})` : ""
+  ].filter(Boolean).join("\n");
+  return {
+    branch: `seo/consolidate-${cr.id.slice(0, 8)}`,
+    title: `SEO: ${cr.title}`.slice(0, 120),
+    body,
+    commitMessage: `SEO: ${cr.title}`.slice(0, 200)
+  };
+}
+
+// src/lib/seo/url-clusters-data.ts
+async function loadClusters(db, days = 28) {
+  const { data: data2, error: error62 } = await db.rpc("url_cluster_pages", { p_days: days });
+  if (error62) throw new Error(`url_cluster_pages: ${error62.message}`);
+  const input2 = data2 ?? { members: [], targets: [] };
+  return { ...buildClusters(input2), input: input2 };
+}
+
 // src/lib/runner/jobs/auto-optimize.ts
 var META_FIXABLE = /* @__PURE__ */ new Set(["focus_not_in_title", "focus_not_in_meta", "focus_not_in_h1", "title_length", "meta_length", "low_ctr"]);
 var RECENT_DAYS = 30;
@@ -128095,13 +128258,22 @@ async function advance(ctx, id, mode, note) {
   }
 }
 var log = (ctx, action, id, details) => ctx.db.from("activity_logs").insert({ actor_type: "system", actor_label: "Automation", module: "automation", action, entity_type: "change_request", entity_id: id, details });
+async function clusterGuard(ctx) {
+  const [{ clusters }, { data: openCons, error: error62 }] = await Promise.all([
+    loadClusters(ctx.db),
+    ctx.db.from("change_requests").select("id").eq("kind", "consolidate").in("status", OPEN).limit(1)
+  ]);
+  if (error62) throw new Error(error62.message);
+  return { pages: pagesNeedingConsolidation(clusters), open: (openCons ?? []).length > 0 };
+}
 var autoOptimize = async (ctx) => {
   const { data: s } = await ctx.db.from("seo_settings").select("automation_mode, automation_daily_pages, automation_score_threshold, automation_opportunities").eq("company_id", COMPANY_ID).maybeSingle();
-  const mode = s?.automation_mode ?? "off";
-  if (mode === "off") return { status: "skipped", summary: "Automation is off (Settings \u2192 Automation)" };
+  const setting = s?.automation_mode ?? "off";
+  if (setting === "off") return { status: "skipped", summary: "Automation is off (Settings \u2192 Automation)" };
+  let mode = setting;
   const daily = Number(s?.automation_daily_pages ?? 5), threshold = Number(s?.automation_score_threshold ?? 85);
   const errors2 = [];
-  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, opportunity_titles: 0, opportunity_link_suggestions: 0, skipped: 0, links: 0, cost_usd: 0 };
+  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, opportunity_titles: 0, opportunity_link_suggestions: 0, skipped: 0, links: 0, cost_usd: 0, cluster_pages_skipped: 0 };
   const opportunitiesOn = s?.automation_opportunities !== false;
   let aiPriority = /* @__PURE__ */ new Map();
   try {
@@ -128118,6 +128290,16 @@ var autoOptimize = async (ctx) => {
   for (const r of [...recent ?? [], ...open2 ?? []]) {
     if (r.page_id) exclude.add(r.page_id);
     for (const c of r.changes ?? []) if (c.page_id) exclude.add(c.page_id);
+  }
+  let consolidating = false;
+  try {
+    const guard = await clusterGuard(ctx);
+    for (const id of guard.pages) exclude.add(id);
+    counts.cluster_pages_skipped = guard.pages.size;
+    consolidating = guard.open;
+    if (consolidating && mode === "auto") mode = "draft";
+  } catch (e) {
+    errors2.push({ step: "clusters", message: e.message });
   }
   let client = null;
   try {
@@ -128427,7 +128609,7 @@ AI answers do not cite this page yet for: ${input2.aiQuestions.join(" \xB7 ")}` 
     }
   }
   counts.cost_usd = Math.round(counts.cost_usd * 1e4) / 1e4;
-  const what = mode === "auto" ? "approved automatically; pull requests open and merge once the website's checks pass" : "waiting for approval";
+  const what = mode === "auto" ? "approved automatically; pull requests open and merge once the website's checks pass" : consolidating && setting === "auto" ? "waiting for approval (draft mode while a URL consolidation is open)" : "waiting for approval";
   const summary = `${counts.title_changes} title/description change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities)` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""} and ${counts.links} link(s) ${what}${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last2 ? "; no Search Console data yet" : ""}`;
   const did = counts.title_changes + counts.links > 0;
   return { status: errors2.length ? did ? "partial" : "failed" : "succeeded", counts, errors: errors2.slice(0, 10), summary, costUsd: counts.cost_usd };
@@ -128457,10 +128639,10 @@ function githubConfigFromEnv(env) {
 }
 var b64url2 = (v) => Buffer.from(v).toString("base64url");
 function appJwt(cfg, nowSeconds = Math.floor(Date.now() / 1e3)) {
-  const head2 = b64url2(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const head3 = b64url2(JSON.stringify({ alg: "RS256", typ: "JWT" }));
   const body = b64url2(JSON.stringify({ iat: nowSeconds - 60, exp: nowSeconds + 540, iss: cfg.appId }));
-  const sig = createSign2("RSA-SHA256").update(`${head2}.${body}`).sign(cfg.privateKey);
-  return `${head2}.${body}.${b64url2(sig)}`;
+  const sig = createSign2("RSA-SHA256").update(`${head3}.${body}`).sign(cfg.privateKey);
+  return `${head3}.${body}.${b64url2(sig)}`;
 }
 async function gh(fetchImpl, token, method, path5, body, signal) {
   const res = await fetchImpl(`${API2}${path5}`, {
@@ -128537,17 +128719,17 @@ async function websiteRepo(env, fetchImpl = fetch, signal) {
       if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
       await call("PUT", `/contents/${path5}`, { message, branch, content: Buffer.from(text3, "utf8").toString("base64"), ...sha ? { sha } : {} });
     },
-    async openPull(head2, title, body) {
-      const existing = await call("GET", `/pulls?state=open&head=${encodeURIComponent(`${REPO_OWNER}:${head2}`)}`);
+    async openPull(head3, title, body) {
+      const existing = await call("GET", `/pulls?state=open&head=${encodeURIComponent(`${REPO_OWNER}:${head3}`)}`);
       if (existing.length) return existing[0];
-      return call("POST", "/pulls", { title, head: head2, base: BASE_BRANCH, body, maintainer_can_modify: true });
+      return call("POST", "/pulls", { title, head: head3, base: BASE_BRANCH, body, maintainer_can_modify: true });
     },
     getPull: (n) => call("GET", `/pulls/${n}`),
     /** Commits on `head` that are not on `base` (oldest first), with who made them. */
-    async branchCommits(base, head2) {
+    async branchCommits(base, head3) {
       const r = await call(
         "GET",
-        `/compare/${encRef(base)}...${encRef(head2)}`
+        `/compare/${encRef(base)}...${encRef(head3)}`
       );
       return r.commits.map((c) => ({ sha: c.sha, merge: c.parents.length > 1, login: c.author?.login ?? null, bot: c.author?.type === "Bot", message: c.commit.message.split("\n")[0] }));
     },
@@ -128953,6 +129135,202 @@ async function verifyLinks(ctx, cr, siteHost, update2, fail, counts) {
   counts.waiting++;
 }
 
+// src/lib/audit/findings.ts
+var NEAR_DUPLICATE_CODES = ["near_duplicate"];
+var SHINGLE = 5;
+var TEMPLATE_PAGES = 50;
+function words3(text3) {
+  return text3.toLowerCase().replace(/[ً-ٟـ]/g, "").match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)?/gu) ?? [];
+}
+function shingles(tokens2) {
+  const set2 = /* @__PURE__ */ new Set();
+  for (let i = 0; i + SHINGLE <= tokens2.length; i++) set2.add(tokens2.slice(i, i + SHINGLE).join(" "));
+  return set2;
+}
+function nearDuplicates(pages, threshold = 0.8) {
+  const docs = pages.map((p) => {
+    const t = words3(p.text);
+    return { ...p, tokens: t, sh: shingles(t) };
+  });
+  const df = /* @__PURE__ */ new Map();
+  for (const d of docs) for (const s of d.sh) {
+    const k = `${d.locale}|${s}`;
+    df.set(k, (df.get(k) ?? 0) + 1);
+  }
+  const index2 = /* @__PURE__ */ new Map();
+  docs.forEach((d, i) => {
+    for (const s of d.sh) {
+      const k = `${d.locale}|${s}`;
+      const n = df.get(k) ?? 0;
+      if (n < 2 || n > TEMPLATE_PAGES) continue;
+      (index2.get(k) ?? index2.set(k, []).get(k)).push(i);
+    }
+  });
+  const candidates = /* @__PURE__ */ new Map();
+  for (const list of index2.values()) {
+    for (const i of list) for (const j of list) if (i !== j) (candidates.get(i) ?? candidates.set(i, /* @__PURE__ */ new Set()).get(i)).add(j);
+  }
+  const out = [];
+  docs.forEach((d, i) => {
+    let best = -1, bestJ = 0;
+    for (const j of candidates.get(i) ?? []) {
+      const o = docs[j];
+      let inter = 0;
+      for (const s of d.sh) if (o.sh.has(s)) inter++;
+      const union2 = d.sh.size + o.sh.size - inter;
+      const jac = union2 ? inter / union2 : 0;
+      if (jac > bestJ || jac === bestJ && best >= 0 && docs[j].path < docs[best].path) {
+        bestJ = jac;
+        best = j;
+      }
+    }
+    if (best < 0 || bestJ <= threshold) return;
+    const covered = new Uint8Array(d.tokens.length);
+    for (let k = 0; k + SHINGLE <= d.tokens.length; k++) {
+      if (df.get(`${d.locale}|${d.tokens.slice(k, k + SHINGLE).join(" ")}`) === 1) covered.fill(1, k, k + SHINGLE);
+    }
+    out.push({
+      page_id: d.id,
+      similar_to_id: docs[best].id,
+      similar_to: docs[best].path,
+      similarity: Math.round(bestJ * 100) / 100,
+      unique_words: covered.reduce((a, v) => a + v, 0)
+    });
+  });
+  return out;
+}
+var urlKey = (u) => u.replace(/\/$/, "").toLowerCase();
+function classifyOldUrl(u, info, live, error62) {
+  const base = { impressions: u.impressions, clicks: u.clicks };
+  if (!info) return [{ code: "old_url_error", severity: "warning", details: { ...base, error: error62 ?? "could not be fetched" } }];
+  if (info.offsiteRedirect) return [{ code: "old_url_error", severity: "warning", details: { ...base, error: "redirects to another site", to: info.offsiteRedirect } }];
+  const hops = info.redirectChain.length;
+  if (info.status >= 400 || info.status === 0) {
+    return [{ code: "old_url_error", severity: "warning", details: { ...base, status: info.status, ...hops ? { to: info.finalUrl } : {} } }];
+  }
+  if (hops === 0) return [{ code: "old_url_not_redirected", severity: "warning", details: { ...base, status: info.status } }];
+  const issues = [];
+  const temporary = (info.redirectStatuses ?? []).filter((s) => s === 302 || s === 303 || s === 307);
+  if (hops > 1) issues.push({ code: "old_url_redirect_chain", severity: "warning", details: { ...base, hops, chain: [...info.redirectChain, info.finalUrl] } });
+  if (temporary.length) issues.push({ code: "old_url_temporary_redirect", severity: "warning", details: { ...base, statuses: info.redirectStatuses } });
+  const inSitemap = live.has(urlKey(info.finalUrl));
+  if (!issues.length) {
+    issues.push({
+      code: "old_url_impressions",
+      severity: inSitemap ? "info" : "warning",
+      details: { ...base, to: info.finalUrl, ...inSitemap ? {} : { target_in_sitemap: false } }
+    });
+  }
+  return issues;
+}
+
+// src/lib/runner/jobs/consolidate-changes.ts
+var VERIFY_WINDOW_MS2 = 48 * 36e5;
+async function consolidateEdits(cr, repo, ref = BASE_BRANCH) {
+  const proxy = await repo.readFile(PROXY_FILE, ref);
+  if (!proxy) return { error: `The website has no ${PROXY_FILE}.` };
+  const hasLinks = cr.changes.some((c) => c.type === "link");
+  const texts = hasLinks ? await websiteTexts(repo, ref) : null;
+  const files = texts ? { ...texts.files, [AR_FILE]: texts.ar } : {};
+  const plan = planConsolidation(cr.changes, proxy.text, files);
+  if ("error" in plan) return { error: plan.error };
+  const writes = Object.entries(plan.writes);
+  if (!writes.length) {
+    return { error: `Nothing to change on the website: ${plan.skipped.map((s) => `${s.change.from_path}: ${s.problem}`).join("; ") || "the redirects are already there"}.` };
+  }
+  return { writes, skipped: plan.skipped };
+}
+var consolidateCheck = (skipped) => ({ skipped: skipped.map((s) => ({ from_path: s.change.from_path, problem: s.problem })) });
+async function openConsolidatePullRequest(ctx, cr, getRepo, update2, fail, counts) {
+  const problems = consolidateProblems(cr.changes);
+  if (problems.length) return fail(cr, problems.join(" "));
+  if (ctx.dryRun) {
+    counts.opened++;
+    return;
+  }
+  const repo = await getRepo();
+  const mainSha = await repo.branchSha(BASE_BRANCH);
+  if (!mainSha) throw new Error("The website repository has no main branch");
+  const edits = await consolidateEdits(cr, repo);
+  if ("error" in edits) return fail(cr, edits.error);
+  const text3 = consolidatePullRequestText(cr, cr.changes, edits.skipped, ctx.env.APP_URL);
+  if (!await repo.branchSha(text3.branch)) await repo.createBranch(text3.branch, mainSha);
+  await writeFiles(repo, text3.branch, edits.writes, text3.commitMessage);
+  const pr = await repo.openPull(text3.branch, text3.title, text3.body);
+  counts.opened++;
+  await update2(cr, {
+    status: "pr_opened",
+    pr_number: pr.number,
+    pr_url: pr.html_url,
+    branch: text3.branch,
+    error: null,
+    last_check: consolidateCheck(edits.skipped),
+    status_note: `Pull request #${pr.number} opened${edits.skipped.length ? `; ${edits.skipped.length} link(s) need changing by hand` : ""}`
+  }, "change_request.pr_opened");
+}
+async function head2(ctx, url2, siteHost) {
+  const u = new URL(url2);
+  if (u.hostname !== siteHost || u.protocol !== "https:") throw new Error("not on the website's host");
+  u.searchParams.set("seo_verify", String(Date.now()));
+  const res = await ctx.fetch(u, {
+    headers: { "user-agent": "TopTierSEO-Dashboard/1.0", "cache-control": "no-cache" },
+    redirect: "manual",
+    signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(3e4)])
+  });
+  const location2 = res.headers.get("location");
+  return { status: res.status, location: location2 ? new URL(location2, u).href : null, text: res.status === 200 ? await res.text() : null };
+}
+var PERMANENT = /* @__PURE__ */ new Set([301, 308]);
+var withoutVerify = (u) => {
+  const x = new URL(u);
+  x.searchParams.delete("seo_verify");
+  return x.href;
+};
+async function verifyConsolidation(ctx, cr, siteHost, update2, fail, counts) {
+  const origin = `https://${siteHost}`;
+  const skipped = new Set((cr.last_check?.skipped ?? []).map((s) => s.from_path));
+  const results = [];
+  let allOk = true;
+  for (const c of cr.changes.filter((x) => x.type === "redirect")) {
+    try {
+      const first2 = await head2(ctx, c.from_url, siteHost);
+      const to = first2.location ? withoutVerify(first2.location) : null;
+      let ok = PERMANENT.has(first2.status) && !!to && urlKey(to) === urlKey(c.to_url);
+      if (ok) ok = (await head2(ctx, c.to_url, siteHost)).status === 200;
+      allOk &&= ok;
+      results.push({ url: c.from_url, ok, http_status: first2.status, ...to ? { to } : {} });
+    } catch (e) {
+      allOk = false;
+      results.push({ url: c.from_url, error: e.message });
+    }
+  }
+  for (const c of cr.changes.filter((x) => x.type === "link" && !skipped.has(x.from_path))) {
+    for (const source of c.linked_from) {
+      const url2 = origin + encodeURI(source);
+      try {
+        const page = await head2(ctx, url2, siteHost);
+        const stillLinked = page.text !== null && (page.text.includes(`href="${encodeURI(c.from_path)}"`) || page.text.includes(`href="${c.from_path}"`));
+        const ok = page.status === 200 && !stillLinked;
+        allOk &&= ok;
+        results.push({ url: url2, ok, ...stillLinked ? { error: `still links to ${c.from_path}` } : page.status !== 200 ? { http_status: page.status } : {} });
+      } catch (e) {
+        allOk = false;
+        results.push({ url: url2, error: e.message });
+      }
+    }
+  }
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const lastCheck = { ...cr.last_check ?? {}, results };
+  if (allOk) {
+    counts.verified++;
+    return update2(cr, { status: "verified", verified_at: now, last_check_at: now, last_check: lastCheck, status_note: "Every old URL answers one 301 to its page, and the links are updated" }, "change_request.verified");
+  }
+  await update2(cr, { last_check_at: now, last_check: lastCheck });
+  const mergedAt = cr.merged_at ? new Date(cr.merged_at).getTime() : ctx.now().getTime();
+  if (ctx.now().getTime() - mergedAt > VERIFY_WINDOW_MS2) return fail(cr, "Some old URLs still do not answer a single 301 to their page 48 hours after the merge. Check the deploy on Hostinger.");
+  counts.waiting++;
+}
+
 // src/lib/runner/jobs/rebuild-conflicts.ts
 var DASHBOARD_BRANCH = /^seo\/[a-z0-9-]+$/;
 async function rebuildConflicted(ctx, repo, cr, pr, update2, fail, strict, problem = "has conflicts with main") {
@@ -128979,7 +129357,12 @@ async function rebuildConflicted(ctx, repo, cr, pr, update2, fail, strict, probl
   }
   let writes;
   let extra = {};
-  if (cr.kind === "internal_link") {
+  if (cr.kind === "consolidate") {
+    const edits = await consolidateEdits({ ...cr, merged_at: null, last_check: cr.last_check ?? null, changes: cr.changes }, repo);
+    if ("error" in edits) return stop(`Pull request #${pr.number} ${problem} and could not be rebuilt: ${edits.error}`);
+    writes = edits.writes;
+    extra = consolidateCheck(edits.skipped);
+  } else if (cr.kind === "internal_link") {
     const edits = await linkEdits(ctx, { ...cr, changes: cr.changes }, repo);
     if ("error" in edits) return stop(`Pull request #${pr.number} ${problem} and could not be rebuilt: ${edits.error}`);
     writes = edits.writes;
@@ -129006,7 +129389,7 @@ async function rebuildConflicted(ctx, repo, cr, pr, update2, fail, strict, probl
 }
 
 // src/lib/runner/jobs/change-requests.ts
-var VERIFY_WINDOW_MS2 = 48 * 36e5;
+var VERIFY_WINDOW_MS3 = 48 * 36e5;
 var changeRequests = async (ctx) => {
   const errors2 = [];
   const counts = { opened: 0, merged: 0, closed: 0, verified: 0, failed: 0, waiting: 0, rebuilt: 0 };
@@ -129043,6 +129426,7 @@ var changeRequests = async (ctx) => {
     if (ctx.signal.aborted) break;
     try {
       if (cr.status === "approved" && cr.kind === "internal_link") await openLinkPullRequest(ctx, cr, getRepo, update2, fail, counts);
+      else if (cr.status === "approved" && cr.kind === "consolidate") await openConsolidatePullRequest(ctx, cr, getRepo, update2, fail, counts);
       else if (cr.status === "approved") await openPullRequest(ctx, cr, getRepo, update2, fail, counts);
       else if (cr.status === "pr_opened") {
         if (!cr.pr_number) {
@@ -129056,7 +129440,7 @@ var changeRequests = async (ctx) => {
         } else if (pr.state === "closed") {
           counts.closed++;
           await update2(cr, { status: "closed", status_note: `Pull request #${pr.number} was closed without merging` }, "change_request.closed");
-        } else if (!ctx.dryRun && (pr.mergeable === false || cr.kind !== "internal_link" && !await overridesValid(await getRepo(), pr))) {
+        } else if (!ctx.dryRun && (pr.mergeable === false || cr.kind === "meta" && !await overridesValid(await getRepo(), pr))) {
           const strict = autoMerge && cr.created_by === AUTOMATION_USER;
           const problem = pr.mergeable === false ? CONFLICTS : INVALID_JSON;
           const outcome = await rebuildConflicted(ctx, await getRepo(), cr, pr, update2, fail, strict, problem);
@@ -129064,6 +129448,8 @@ var changeRequests = async (ctx) => {
           else if (outcome !== "failed") counts.waiting++;
         } else if (autoMerge && cr.created_by === AUTOMATION_USER && !ctx.dryRun) await autoMergeIfChecksPass(ctx, await getRepo(), cr, pr, update2, fail, counts);
         else counts.waiting++;
+      } else if (cr.status === "merged" && cr.kind === "consolidate") {
+        await verifyConsolidation(ctx, cr, siteHost, update2, fail, counts);
       } else if (cr.status === "merged" && cr.kind === "internal_link") {
         await verifyLinks(ctx, cr, siteHost, update2, fail, counts);
       } else if (cr.status === "merged") {
@@ -129174,7 +129560,7 @@ async function verifyLive(ctx, cr, siteHost, update2, fail, counts) {
   }
   const mergedAt = cr.merged_at ? new Date(cr.merged_at).getTime() : ctx.now().getTime();
   await update2(cr, { last_check_at: now, last_check: { results } });
-  if (ctx.now().getTime() - mergedAt > VERIFY_WINDOW_MS2) return fail(cr, "The live pages still do not show the change 48 hours after the merge. Check the deploy on Hostinger.");
+  if (ctx.now().getTime() - mergedAt > VERIFY_WINDOW_MS3) return fail(cr, "The live pages still do not show the change 48 hours after the merge. Check the deploy on Hostinger.");
   counts.waiting++;
 }
 var FAILED = /* @__PURE__ */ new Set(["failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"]);
@@ -129755,95 +130141,6 @@ async function fetchOwnPage(url2, siteHost, o) {
     };
   }
   throw new Error(`Too many redirects starting at ${url2}`);
-}
-
-// src/lib/audit/findings.ts
-var NEAR_DUPLICATE_CODES = ["near_duplicate"];
-var SHINGLE = 5;
-var TEMPLATE_PAGES = 50;
-function words3(text3) {
-  return text3.toLowerCase().replace(/[ً-ٟـ]/g, "").match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)?/gu) ?? [];
-}
-function shingles(tokens2) {
-  const set2 = /* @__PURE__ */ new Set();
-  for (let i = 0; i + SHINGLE <= tokens2.length; i++) set2.add(tokens2.slice(i, i + SHINGLE).join(" "));
-  return set2;
-}
-function nearDuplicates(pages, threshold = 0.8) {
-  const docs = pages.map((p) => {
-    const t = words3(p.text);
-    return { ...p, tokens: t, sh: shingles(t) };
-  });
-  const df = /* @__PURE__ */ new Map();
-  for (const d of docs) for (const s of d.sh) {
-    const k = `${d.locale}|${s}`;
-    df.set(k, (df.get(k) ?? 0) + 1);
-  }
-  const index2 = /* @__PURE__ */ new Map();
-  docs.forEach((d, i) => {
-    for (const s of d.sh) {
-      const k = `${d.locale}|${s}`;
-      const n = df.get(k) ?? 0;
-      if (n < 2 || n > TEMPLATE_PAGES) continue;
-      (index2.get(k) ?? index2.set(k, []).get(k)).push(i);
-    }
-  });
-  const candidates = /* @__PURE__ */ new Map();
-  for (const list of index2.values()) {
-    for (const i of list) for (const j of list) if (i !== j) (candidates.get(i) ?? candidates.set(i, /* @__PURE__ */ new Set()).get(i)).add(j);
-  }
-  const out = [];
-  docs.forEach((d, i) => {
-    let best = -1, bestJ = 0;
-    for (const j of candidates.get(i) ?? []) {
-      const o = docs[j];
-      let inter = 0;
-      for (const s of d.sh) if (o.sh.has(s)) inter++;
-      const union2 = d.sh.size + o.sh.size - inter;
-      const jac = union2 ? inter / union2 : 0;
-      if (jac > bestJ || jac === bestJ && best >= 0 && docs[j].path < docs[best].path) {
-        bestJ = jac;
-        best = j;
-      }
-    }
-    if (best < 0 || bestJ <= threshold) return;
-    const covered = new Uint8Array(d.tokens.length);
-    for (let k = 0; k + SHINGLE <= d.tokens.length; k++) {
-      if (df.get(`${d.locale}|${d.tokens.slice(k, k + SHINGLE).join(" ")}`) === 1) covered.fill(1, k, k + SHINGLE);
-    }
-    out.push({
-      page_id: d.id,
-      similar_to_id: docs[best].id,
-      similar_to: docs[best].path,
-      similarity: Math.round(bestJ * 100) / 100,
-      unique_words: covered.reduce((a, v) => a + v, 0)
-    });
-  });
-  return out;
-}
-var urlKey = (u) => u.replace(/\/$/, "").toLowerCase();
-function classifyOldUrl(u, info, live, error62) {
-  const base = { impressions: u.impressions, clicks: u.clicks };
-  if (!info) return [{ code: "old_url_error", severity: "warning", details: { ...base, error: error62 ?? "could not be fetched" } }];
-  if (info.offsiteRedirect) return [{ code: "old_url_error", severity: "warning", details: { ...base, error: "redirects to another site", to: info.offsiteRedirect } }];
-  const hops = info.redirectChain.length;
-  if (info.status >= 400 || info.status === 0) {
-    return [{ code: "old_url_error", severity: "warning", details: { ...base, status: info.status, ...hops ? { to: info.finalUrl } : {} } }];
-  }
-  if (hops === 0) return [{ code: "old_url_not_redirected", severity: "warning", details: { ...base, status: info.status } }];
-  const issues = [];
-  const temporary = (info.redirectStatuses ?? []).filter((s) => s === 302 || s === 303 || s === 307);
-  if (hops > 1) issues.push({ code: "old_url_redirect_chain", severity: "warning", details: { ...base, hops, chain: [...info.redirectChain, info.finalUrl] } });
-  if (temporary.length) issues.push({ code: "old_url_temporary_redirect", severity: "warning", details: { ...base, statuses: info.redirectStatuses } });
-  const inSitemap = live.has(urlKey(info.finalUrl));
-  if (!issues.length) {
-    issues.push({
-      code: "old_url_impressions",
-      severity: inSitemap ? "info" : "warning",
-      details: { ...base, to: info.finalUrl, ...inSitemap ? {} : { target_in_sitemap: false } }
-    });
-  }
-  return issues;
 }
 
 // src/lib/audit/suggest.ts

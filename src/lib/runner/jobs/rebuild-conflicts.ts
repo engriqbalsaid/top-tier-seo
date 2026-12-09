@@ -13,6 +13,8 @@ import { BASE_BRANCH, type PullRequest, type WebsiteRepo } from "@/lib/github/ap
 import type { LinkChange } from "@/lib/changes/links";
 import type { TaskContext } from "../tasks";
 import { linkCheck, linkEdits, writeFiles } from "./link-changes";
+import { consolidateCheck, consolidateEdits } from "./consolidate-changes";
+import type { ConsolidateChange } from "@/lib/seo/url-clusters";
 
 export interface RebuildCr {
   id: string; kind: string; title: string; reason: string; changes: unknown[]; branch: string | null;
@@ -57,7 +59,12 @@ export async function rebuildConflicted(ctx: TaskContext, repo: WebsiteRepo, cr:
 
   let writes: [string, string][];
   let extra: Record<string, unknown> = {};
-  if (cr.kind === "internal_link") {
+  if (cr.kind === "consolidate") {
+    const edits = await consolidateEdits({ ...cr, merged_at: null, last_check: cr.last_check ?? null, changes: cr.changes as ConsolidateChange[] }, repo);
+    if ("error" in edits) return stop(`Pull request #${pr.number} ${problem} and could not be rebuilt: ${edits.error}`);
+    writes = edits.writes;
+    extra = consolidateCheck(edits.skipped);
+  } else if (cr.kind === "internal_link") {
     const edits = await linkEdits(ctx, { ...cr, changes: cr.changes as LinkChange[] }, repo);
     if ("error" in edits) return stop(`Pull request #${pr.number} ${problem} and could not be rebuilt: ${edits.error}`);
     writes = edits.writes;

@@ -2,6 +2,7 @@ import { applyOverrides, checkLive, metaProblems, OVERRIDES_FILE, parseOverrides
 import { BASE_BRANCH, GitHubApiError, GitHubConfigError, websiteRepo, type WebsiteRepo } from "@/lib/github/app";
 import type { TaskContext, TaskHandler } from "../tasks";
 import { openLinkPullRequest, verifyLinks, type LinkCr } from "./link-changes";
+import { openConsolidatePullRequest, verifyConsolidation, type ConsolidateCr } from "./consolidate-changes";
 import { loadSettings } from "./common";
 import { rebuildConflicted } from "./rebuild-conflicts";
 import { AUTOMATION_USER } from "@/lib/automation/constants";
@@ -55,13 +56,14 @@ export const changeRequests: TaskHandler = async (ctx) => {
     if (ctx.signal.aborted) break;
     try {
       if (cr.status === "approved" && cr.kind === "internal_link") await openLinkPullRequest(ctx, cr as unknown as LinkCr, getRepo, update, fail, counts);
+      else if (cr.status === "approved" && cr.kind === "consolidate") await openConsolidatePullRequest(ctx, cr as unknown as ConsolidateCr, getRepo, update, fail, counts);
       else if (cr.status === "approved") await openPullRequest(ctx, cr, getRepo, update, fail, counts);
       else if (cr.status === "pr_opened") {
         if (!cr.pr_number) { await fail(cr, "No pull request number recorded"); continue; }
         const pr = await (await getRepo()).getPull(cr.pr_number);
         if (pr.merged) { counts.merged++; await update(cr, { status: "merged", merged_at: pr.merged_at ?? new Date().toISOString(), status_note: `Pull request #${pr.number} merged` }, "change_request.merged"); }
         else if (pr.state === "closed") { counts.closed++; await update(cr, { status: "closed", status_note: `Pull request #${pr.number} was closed without merging` }, "change_request.closed"); }
-        else if (!ctx.dryRun && (pr.mergeable === false || (cr.kind !== "internal_link" && !(await overridesValid(await getRepo(), pr))))) {
+        else if (!ctx.dryRun && (pr.mergeable === false || (cr.kind === "meta" && !(await overridesValid(await getRepo(), pr))))) {
           // Conflicts, or a merge of main into the branch (GitHub's "Update branch") that left invalid JSON.
           const strict = autoMerge && cr.created_by === AUTOMATION_USER;
           const problem = pr.mergeable === false ? CONFLICTS : INVALID_JSON;
@@ -71,6 +73,8 @@ export const changeRequests: TaskHandler = async (ctx) => {
         }
         else if (autoMerge && cr.created_by === AUTOMATION_USER && !ctx.dryRun) await autoMergeIfChecksPass(ctx, await getRepo(), cr, pr, update, fail, counts);
         else counts.waiting++;
+      } else if (cr.status === "merged" && cr.kind === "consolidate") {
+        await verifyConsolidation(ctx, cr as unknown as ConsolidateCr, siteHost, update, fail, counts);
       } else if (cr.status === "merged" && cr.kind === "internal_link") {
         await verifyLinks(ctx, cr as unknown as LinkCr, siteHost, update, fail, counts);
       } else if (cr.status === "merged") {

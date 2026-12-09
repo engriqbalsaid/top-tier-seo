@@ -1,16 +1,19 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { draftMetaFix } from "@/app/actions/ai";
+import { assignOldUrl, proposeConsolidation } from "@/app/actions/consolidate";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Pager, pageRange, parsePage } from "@/components/pager";
 import { CircleAlert, Info, TriangleAlert } from "lucide-react";
 import { NoDataYet } from "@/components/no-data";
 import { RefreshControl } from "@/components/refresh-control";
-import { Badge, Card, CardBody, CardHeader, EmptyState, PageHeader, Stat } from "@/components/ui";
+import { Badge, Card, CardBody, CardHeader, EmptyState, Input, PageHeader, Stat } from "@/components/ui";
 import { ISSUE_INFO, META_ISSUE_CHECKS } from "@/lib/audit/analyze";
 import { requireUser, roleAtLeast } from "@/lib/auth";
 import { fmtInt } from "@/lib/format";
 import { pageFixes } from "@/lib/seo/fixes";
+import type { Cluster, MemberView } from "@/lib/seo/url-clusters";
+import { loadClusters } from "@/lib/seo/url-clusters-data";
 import { formatDubai } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Technical audit" };
@@ -59,7 +62,7 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
   const aiReady = Boolean(process.env.ANTHROPIC_API_KEY);
   const page = parsePage(sp);
   const { from: rowFrom, to: rowTo } = pageRange(page);
-  const [{ data: site }, { data: issuePages, count: issueTotal }, { data: speed }, fixes] = await Promise.all([
+  const [{ data: site }, { data: issuePages, count: issueTotal }, { data: speed }, fixes, clusterData] = await Promise.all([
     supabase.rpc("site_issues"),
     code ? supabase.from("audit_issues").select("id, page_id, details, first_seen_at, seo_pages(path, url, locale, title, meta_description, alternate_page_id)", { count: "exact" }).eq("issue_code", code).is("resolved_at", null)
       .order("first_seen_at", { ascending: false }).range(rowFrom, rowTo)
@@ -67,6 +70,7 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
     supabase.from("seo_pages").select("id, path, url, locale, performance_score, lcp_ms, cls, inp_ms, cwv_source, psi_tested_at")
       .not("psi_tested_at", "is", null).order("performance_score", { ascending: true }).limit(50),
     code ? pageFixes(supabase, ["meta", "internal_link"]) : null,
+    loadClusters(supabase).catch(() => null),
   ]);
   const s = site as SiteIssues | null;
 
@@ -151,6 +155,8 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
         </Card>
       )}
 
+      {clusterData && <Clusters clusters={clusterData.clusters} unassigned={clusterData.unassigned} canEdit={canEdit} />}
+
       <div className="mt-6 grid gap-6 xl:grid-cols-2">
         <SiteList title={`Duplicate titles (${s?.duplicate_titles.length ?? 0})`} description="Pages in the same language sharing a title compete with each other."
           items={(s?.duplicate_titles ?? []).map((d) => ({ key: d.value, main: d.value, sub: d.paths.join(" · ") }))} />
@@ -204,5 +210,94 @@ function SiteList({ title, description, items }: { title: string; description: s
         )}
       </CardBody>
     </Card>
+  );
+}
+
+const btn = "h-8 px-3 text-xs";
+
+/** Duplicate-pattern clusters: each live page with the old URLs Google still shows for it (English and Arabic together). */
+function Clusters({ clusters, unassigned, canEdit }: { clusters: Cluster[]; unassigned: MemberView[]; canEdit: boolean }) {
+  const needs = clusters.filter((c) => c.needsConsolidation);
+  const clean = clusters.filter((c) => !c.needsConsolidation);
+  const oldUrls = clusters.reduce((n, c) => n + c.members.length, 0);
+  return (
+    <Card className="mt-6" id="clusters">
+      <CardHeader title={`Duplicate URL clusters: ${fmtInt(needs.length)} need consolidating`}
+        description={`${fmtInt(clusters.length)} page(s) still have old URLs in Google (${fmtInt(oldUrls)} old URLs with Search Console impressions in the last 28 days of data, actual), grouped by the page each one ends on. ` +
+          "A cluster needs consolidating when an old URL takes more than one hop or a temporary redirect, or the website still links to it. Consolidate drafts one change (one-hop 301s and link updates, English and Arabic together) for the Approval center; the website changes only after approval and a merged pull request."} />
+      <CardBody className="space-y-5">
+        {!clusters.length && !unassigned.length && <EmptyState title="No old URLs with impressions yet">The technical audit checks them on its next run.</EmptyState>}
+        {needs.length > 0 && (
+          <ul className="divide-y divide-ink-100 rounded-lg border border-ink-100 text-sm">
+            {needs.slice(0, 30).map((c) => (
+              <li key={c.id} className="flex flex-wrap items-start gap-3 px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <ClusterPages c={c} />
+                  <ul className="mt-1 space-y-0.5 text-xs text-ink-600">
+                    {c.members.slice(0, 8).map((m) => (
+                      <li key={m.id} dir="auto"><Badge className="me-1">{m.locale.toUpperCase()}</Badge><bdi>{m.path}</bdi> · {fmtInt(m.impressions)} impr.
+                        {m.problems.length > 0 && <span className="text-warning"> · {m.problems.join(", ")}</span>}</li>
+                    ))}
+                    {c.members.length > 8 && <li>… and {c.members.length - 8} more</li>}
+                  </ul>
+                  {c.notes.map((n) => <p key={n} className="mt-1 text-xs text-ink-500" dir="auto">{n}</p>)}
+                </div>
+                {canEdit && (
+                  <ActionForm action={proposeConsolidation} className="flex shrink-0 flex-col items-end gap-1">
+                    <input type="hidden" name="cluster_id" value={c.id} />
+                    <SubmitButton className={btn} pendingText="Drafting…">Consolidate</SubmitButton>
+                  </ActionForm>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {unassigned.length > 0 && (
+          <div>
+            <h3 className="text-sm font-medium text-ink-900">Old URLs without a destination ({fmtInt(unassigned.length)})</h3>
+            <p className="text-xs text-ink-500">Google still shows these, but they do not redirect to a live page. Choose the page each should go to (same language); the dashboard drafts a one-hop 301.</p>
+            <ul className="mt-2 divide-y divide-ink-100 rounded-lg border border-ink-100 text-sm">
+              {unassigned.slice(0, 30).map((m) => (
+                <li key={m.id} className="flex flex-wrap items-start gap-3 px-4 py-2.5">
+                  <div className="min-w-0 flex-1" dir="auto">
+                    <a href={m.url} target="_blank" rel="noreferrer" className="text-ink-900 hover:text-red-700"><Badge className="me-1.5">{m.locale.toUpperCase()}</Badge><bdi>{m.path}</bdi></a>
+                    <p className="text-xs text-ink-500">{fmtInt(m.impressions)} impressions · {m.problems.join(", ") || "lands on a page outside the sitemap"}</p>
+                  </div>
+                  {canEdit && (
+                    <ActionForm action={assignOldUrl} className="flex shrink-0 flex-wrap items-start gap-2">
+                      <input type="hidden" name="member_id" value={m.id} />
+                      <Input name="target" required placeholder={m.locale === "ar" ? "/ar/…" : "/areas/…"} aria-label={`Page to redirect ${m.path} to`}
+                        className="h-8 w-56 text-xs" dir="auto" />
+                      <SubmitButton className={btn} variant="secondary" pendingText="Drafting…">Draft 301</SubmitButton>
+                    </ActionForm>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {clean.length > 0 && (
+          <details className="text-sm">
+            <summary className="cursor-pointer text-ink-700">{fmtInt(clean.length)} cluster(s) already consolidated: every old URL is one 301 to its page and nothing links to it. Google moves the impressions as it recrawls.</summary>
+            <ul className="mt-2 max-h-80 space-y-2 overflow-y-auto">
+              {clean.slice(0, 100).map((c) => (
+                <li key={c.id}><ClusterPages c={c} /><p className="text-xs text-ink-500">{c.members.length} old URL(s) · {fmtInt(c.impressions)} impressions on them</p>
+                  {c.notes.map((n) => <p key={n} className="text-xs text-ink-500" dir="auto">{n}</p>)}</li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </CardBody>
+    </Card>
+  );
+}
+
+function ClusterPages({ c }: { c: Cluster }) {
+  return (
+    <p className="flex flex-wrap gap-x-3 text-ink-900">
+      {c.pages.map((p) => (
+        <a key={p.id} href={p.url} target="_blank" rel="noreferrer" className="hover:text-red-700" dir="auto"><Badge className="me-1">{p.locale.toUpperCase()}</Badge><bdi>{p.path}</bdi></a>
+      ))}
+    </p>
   );
 }
