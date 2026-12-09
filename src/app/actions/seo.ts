@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireRole } from "@/lib/auth";
 import {
-  addKeywordsSchema, competitorSchema, dismissSchema, fieldErrors, growthStatusSchema, keywordIdeaSchema, opportunitySchema, suggestionStatusSchema, trackQuerySchema, updateKeywordSchema,
+  addKeywordsSchema, citationAddSchema, citationUpdateSchema, competitorSchema, dismissSchema, domainReviewSchema, fieldErrors, growthStatusSchema, keywordIdeaSchema, opportunitySchema, suggestionStatusSchema, trackQuerySchema, updateKeywordSchema,
 } from "@/lib/schemas";
 import { PERIODS, periodRange, type PeriodKey } from "@/lib/periods";
 import { DUP_REASONS, duplicatePairs, loadDupPages, type DupPage } from "@/lib/seo/duplicates";
@@ -120,6 +120,47 @@ export async function setOpportunity(_: ActionState, formData: FormData): Promis
   await log(ctx, "backlinks", "opportunity.updated", "backlink_opportunity", null, parsed.data);
   revalidatePath("/backlinks");
   return { ok: true, message: "Saved." };
+}
+
+/** Keep or disavow a backlink domain (overrides the automatic rules), or clear the decision. */
+export async function setDomainReview(_: ActionState, formData: FormData): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const parsed = domainReviewSchema.safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return { ok: false, message: "Invalid request." };
+  const { domain, decision, note } = parsed.data;
+  const { error } = decision === "clear"
+    ? await ctx.supabase.from("backlink_domain_reviews").delete().eq("domain", domain)
+    : await ctx.supabase.from("backlink_domain_reviews").upsert({ domain, decision, note, updated_by: ctx.user.id }, { onConflict: "company_id,domain" });
+  if (error) return { ok: false, message: dbError(error) };
+  await log(ctx, "backlinks", `domain.${decision === "clear" ? "review_cleared" : decision}`, "backlink_domain", null, { domain, note });
+  revalidatePath("/backlinks");
+  return { ok: true, message: decision === "clear" ? "Decision cleared." : decision === "keep" ? "Marked keep." : "Added to the disavow list." };
+}
+
+export async function updateCitation(_: ActionState, formData: FormData): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const parsed = citationUpdateSchema.safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return { ok: false, message: "Please correct the form.", fieldErrors: fieldErrors(parsed.error) };
+  const { id, ...changes } = parsed.data;
+  const { error, count } = await ctx.supabase.from("citation_sources").update({ ...changes, updated_by: ctx.user.id }, { count: "exact" }).eq("id", id);
+  if (error || !count) return { ok: false, message: error ? dbError(error) : "Citation not found." };
+  await log(ctx, "backlinks", "citation.updated", "citation_source", id, changes);
+  revalidatePath("/backlinks");
+  return { ok: true, message: "Saved." };
+}
+
+export async function addCitation(_: ActionState, formData: FormData): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const parsed = citationAddSchema.safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return { ok: false, message: "Please correct the form.", fieldErrors: fieldErrors(parsed.error) };
+  const { data, error } = await ctx.supabase.from("citation_sources").insert({ ...parsed.data, updated_by: ctx.user.id }).select("id").maybeSingle();
+  if (error) return { ok: false, message: dbError(error) };
+  await log(ctx, "backlinks", "citation.added", "citation_source", data?.id ?? null, parsed.data);
+  revalidatePath("/backlinks");
+  return { ok: true, message: "Added." };
 }
 
 // ----------------------------------------------------------- cannibalization
