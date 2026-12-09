@@ -5,21 +5,39 @@ import { requireUser, roleAtLeast } from "@/lib/auth";
 import { integrationStatus } from "@/lib/env";
 import { formatDubai } from "@/lib/utils";
 import { RUNNABLE_TASKS } from "@/lib/run-in-app";
+import { FAILURE_KINDS, groupFailures, type FailedRun, type FailureKind } from "@/lib/runner/failures";
 import { AutomationForm, RoleForm, RunNow, SettingsForm, TaskToggle, type AutomationValues, type SettingsValues } from "./forms";
 
 export const metadata: Metadata = { title: "Settings" };
+
+/** Rendered per request (signed-in pages are dynamic), so "now" is the time of the request. */
+function daysAgoIso(days: number): string {
+  return new Date(Date.now() - days * 86_400_000).toISOString();
+}
 
 export default async function SettingsPage() {
   const { supabase, user, profile } = await requireUser();
   const isAdmin = roleAtLeast(profile?.role, "admin");
 
   const [{ data: settings }, { data: tasks }, { data: runs }, { data: users }] = await Promise.all([
-    supabase.from("seo_settings").select("gsc_site_url, ga4_property_id, target_location, ai_monthly_budget_usd, moz_monthly_row_limit, report_recipients, daily_report_enabled, weekly_report_enabled, automation_mode, automation_daily_pages, automation_score_threshold, automation_opportunities").maybeSingle(),
+    supabase.from("seo_settings").select("gsc_site_url, ga4_property_id, target_location, ai_monthly_budget_usd, moz_monthly_row_limit, report_recipients, daily_report_enabled, weekly_report_enabled, failure_alerts_enabled, failure_alert_after, automation_mode, automation_daily_pages, automation_score_threshold, automation_opportunities").maybeSingle(),
     supabase.from("scheduled_tasks").select("task_key, description, schedule, enabled, last_run_at, last_status").order("schedule"),
     supabase.from("research_runs").select("mode, status, started_at, summary, errors").not("mode", "is", null)
       .order("started_at", { ascending: false }).limit(100),
     supabase.from("profiles").select("id, email, full_name, role, created_at").order("created_at"),
   ]);
+  const weekAgo = daysAgoIso(7);
+  const [{ data: failedRuns }, { data: okRuns }, { data: alerts }] = await Promise.all([
+    supabase.from("research_runs").select("id, mode, status, started_at, trigger, summary, errors").in("status", ["failed", "timeout"])
+      .eq("dry_run", false).gte("started_at", weekAgo).order("started_at", { ascending: false }).limit(1000),
+    supabase.from("research_runs").select("mode, started_at").in("status", ["succeeded", "partial"]).eq("dry_run", false)
+      .gte("started_at", weekAgo).order("started_at", { ascending: false }).limit(1000),
+    supabase.from("job_alerts").select("task_key, failures, reason, emailed, recipients, note, sent_at").order("sent_at", { ascending: false }).limit(5),
+  ]);
+  const lastOk = new Map<string, string>();
+  for (const r of (okRuns ?? []) as { mode: string | null; started_at: string }[]) if (r.mode && !lastOk.has(r.mode)) lastOk.set(r.mode, r.started_at);
+  const failures = groupFailures((failedRuns ?? []) as FailedRun[], lastOk);
+  const taskNames = new Map((tasks ?? []).map((t) => [t.task_key, t.description as string]));
   // newest run per job (a run's mode is its task key), including runs still in progress
   const lastRun = new Map<string, { status: string; started_at: string; summary: string | null; errors: unknown[] }>();
   for (const r of runs ?? []) if (r.mode && !lastRun.has(r.mode)) lastRun.set(r.mode, r);
@@ -35,7 +53,8 @@ export default async function SettingsPage() {
             {settings ? (
               <SettingsForm
                 canEdit={isAdmin}
-                values={{ ...(settings as SettingsValues), ai_monthly_budget_usd: Number(settings.ai_monthly_budget_usd) }}
+                values={{ ...(settings as SettingsValues), ai_monthly_budget_usd: Number(settings.ai_monthly_budget_usd),
+                  failure_alerts_enabled: settings.failure_alerts_enabled !== false, failure_alert_after: Number(settings.failure_alert_after ?? 3) }}
               />
             ) : <p className="text-sm text-error">Settings could not be loaded. Have the database migrations been applied?</p>}
           </CardBody>
@@ -120,6 +139,60 @@ export default async function SettingsPage() {
                 ))}
               </tbody>
             </table>
+          </CardBody>
+        </Card>
+
+        <Card id="failures">
+          <CardHeader title={`Job failures (last 7 days): ${(failedRuns ?? []).length}`}
+            description="Why each failed run failed and what fixes it. Temporary provider and network errors are retried by the job itself (up to 2 times, waiting 30 s and 2 min) before a run counts as failed." />
+          <CardBody className="overflow-x-auto p-0">
+            {!failures.length ? <p className="px-5 py-4 text-sm text-ink-600">No failed runs in the last 7 days.</p> : (
+              <table className="w-full min-w-[720px] text-sm">
+                <thead className="border-b border-ink-100 text-xs uppercase tracking-wide text-ink-500">
+                  <tr>
+                    <th className="px-5 py-3 text-start font-medium">Job</th>
+                    <th className="px-5 py-3 text-start font-medium">Reason and fix</th>
+                    <th className="px-5 py-3 text-end font-medium">Runs</th>
+                    <th className="px-5 py-3 text-end font-medium">Now</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-ink-100">
+                  {failures.map((g) => (
+                    <tr key={`${g.task}|${g.kind}`} className="align-top">
+                      <td className="px-5 py-3">
+                        <p className="font-medium text-ink-900">{taskNames.get(g.task) ?? g.task}</p>
+                        <code className="text-xs text-ink-500">{g.task}</code>
+                      </td>
+                      <td className="max-w-xl px-5 py-3">
+                        <Badge tone={g.kind === "network" || g.kind === "quota" ? "warning" : "error"}>{FAILURE_KINDS[g.kind as FailureKind].label}</Badge>
+                        <p className="mt-1 text-xs text-ink-700">{FAILURE_KINDS[g.kind as FailureKind].fix}</p>
+                        <p className="mt-1 break-words text-xs text-ink-500">Latest message: {g.message}</p>
+                      </td>
+                      <td className="px-5 py-3 text-end text-xs text-ink-600">
+                        <p className="text-sm font-medium tabular-nums text-ink-900">{g.count}</p>
+                        <p>{g.count > 1 ? `${formatDubai(g.first_at)} – ` : ""}{formatDubai(g.last_at)}</p>
+                      </td>
+                      <td className="px-5 py-3 text-end text-xs">
+                        {g.ok_since ? <><Badge tone="success">working again</Badge><p className="mt-1 text-ink-500">since {formatDubai(g.ok_since)}</p></> : <Badge tone="error">no successful run since</Badge>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {(alerts ?? []).length > 0 && (
+              <div className="border-t border-ink-100 px-5 py-3">
+                <p className="text-xs font-medium uppercase tracking-wide text-ink-500">Failure alerts</p>
+                <ul className="mt-1 space-y-1 text-xs text-ink-700">
+                  {(alerts ?? []).map((a) => (
+                    <li key={`${a.task_key}${a.sent_at}`}>
+                      {formatDubai(a.sent_at)} · <code>{a.task_key}</code> failed {a.failures} times in a row ({FAILURE_KINDS[a.reason as FailureKind]?.label ?? a.reason})
+                      {a.emailed ? ` · emailed to ${a.recipients} recipient(s)` : ` · ${a.note ?? "not emailed"}`}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </CardBody>
         </Card>
 

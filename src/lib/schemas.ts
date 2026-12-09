@@ -27,6 +27,9 @@ export const settingsSchema = z.object({
   ),
   daily_report_enabled: checkbox,
   weekly_report_enabled: checkbox,
+  failure_alerts_enabled: checkbox,
+  failure_alert_after: z.preprocess((v) => (v === "" || v == null ? 3 : v),
+    z.coerce.number({ error: "Enter a number" }).int("Whole number").min(2, "At least 2").max(10, "At most 10")),
 });
 export type SettingsInput = z.infer<typeof settingsSchema>;
 

@@ -113,7 +113,8 @@ export default async function DashboardPage() {
 
       <div className="mt-6 grid gap-6 lg:grid-cols-3">
         <Card>
-          <CardHeader title="Scheduled jobs" description={`${o?.tasks_enabled ?? 0} enabled · ${o?.runs_failed_7d ?? 0} failed in 7 days`} />
+          <CardHeader title="Scheduled jobs" description={`${o?.tasks_enabled ?? 0} enabled · ${o?.runs_failed_7d ?? 0} failed in 7 days`}
+            action={o?.runs_failed_7d ? <Link href="/settings#failures" className="text-sm font-medium text-red-700 hover:underline">Why?</Link> : undefined} />
           <CardBody>
             {o?.last_runs?.length ? (
               <ul className="space-y-3">

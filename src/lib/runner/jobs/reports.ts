@@ -5,7 +5,8 @@ import { AiConfigError, claudeClient, costOf, FALLBACK_BETA, MODEL, recordAiUsag
 import { REPORT_SYSTEM } from "@/lib/ai/prompts";
 import { COMPANY_ID } from "@/lib/constants";
 import { addDays, isoDate } from "@/lib/seo/dates";
-import type { TaskContext, TaskHandler } from "../tasks";
+import { emailConfigured, esc, recipients, sendEmail } from "../email";
+import type { TaskHandler } from "../tasks";
 
 export const SummarySchema = z.object({
   headline: z.string().describe("One sentence: the most important thing about this period"),
@@ -65,18 +66,6 @@ export async function gatherReportData(db: SupabaseClient, kind: Kind, now: Date
   };
 }
 
-async function sendEmail(ctx: TaskContext, to: string[], subject: string, html: string) {
-  const res = await ctx.fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { authorization: `Bearer ${ctx.env.RESEND_API_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify({ from: ctx.env.NOTIFY_EMAIL_FROM, to, subject, html }),
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!res.ok) throw new Error(`Resend ${res.status}: ${(await res.text()).slice(0, 200)}`);
-}
-
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
-
 export function reportEmailHtml(kind: Kind, period: { start: string; end: string }, s: Summary, appUrl?: string): string {
   const list = (title: string, items: string[], color: string) => items.length
     ? `<h3 style="margin:20px 0 6px;font-size:15px;color:${color}">${title}</h3><ul style="margin:0;padding-left:20px">${items.map((i) => `<li style="margin:4px 0">${esc(i)}</li>`).join("")}</ul>` : "";
@@ -125,11 +114,11 @@ function reportJob(kind: Kind): TaskHandler {
     // email: recipients from Settings (or NOTIFY_EMAIL_TO), only if this report type is enabled and Resend is configured
     const { data: s } = await ctx.db.from("seo_settings").select("report_recipients, daily_report_enabled, weekly_report_enabled").eq("company_id", COMPANY_ID).maybeSingle();
     const enabled = kind === "daily" ? s?.daily_report_enabled : s?.weekly_report_enabled;
-    const to = (s?.report_recipients?.length ? s.report_recipients : (ctx.env.NOTIFY_EMAIL_TO ?? "").split(/[,\s]+/).filter(Boolean)) as string[];
+    const to = recipients(s?.report_recipients as string[] | undefined, ctx.env);
     let delivery: Record<string, unknown> = { emailed: false };
-    if (enabled && to.length && ctx.env.RESEND_API_KEY && ctx.env.NOTIFY_EMAIL_FROM) {
+    if (enabled && to.length && emailConfigured(ctx.env)) {
       try {
-        await sendEmail(ctx, to, `SEO ${kind} report: ${summary.headline}`.slice(0, 180), reportEmailHtml(kind, { start, end }, summary, ctx.env.APP_URL));
+        await sendEmail(ctx.fetch, ctx.env, to, `SEO ${kind} report: ${summary.headline}`.slice(0, 180), reportEmailHtml(kind, { start, end }, summary, ctx.env.APP_URL));
         delivery = { emailed: true, to };
       } catch (e) { delivery = { emailed: false, error: (e as Error).message }; }
     } else {
