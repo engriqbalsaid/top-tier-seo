@@ -11,6 +11,7 @@ import { Badge, Card, CardBody, CardHeader, EmptyState, Input, PageHeader, Stat 
 import { ISSUE_INFO, META_ISSUE_CHECKS } from "@/lib/audit/analyze";
 import { requireUser, roleAtLeast } from "@/lib/auth";
 import { fmtInt } from "@/lib/format";
+import { addDays } from "@/lib/seo/dates";
 import { pageFixes } from "@/lib/seo/fixes";
 import type { Cluster, MemberView } from "@/lib/seo/url-clusters";
 import { loadClusters } from "@/lib/seo/url-clusters-data";
@@ -62,13 +63,12 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
   const aiReady = Boolean(process.env.ANTHROPIC_API_KEY);
   const page = parsePage(sp);
   const { from: rowFrom, to: rowTo } = pageRange(page);
-  const [{ data: site }, { data: issuePages, count: issueTotal }, { data: speed }, fixes, clusterData] = await Promise.all([
+  const [{ data: site }, { data: issuePages, count: issueTotal }, speed, fixes, clusterData] = await Promise.all([
     supabase.rpc("site_issues"),
     code ? supabase.from("audit_issues").select("id, page_id, details, first_seen_at, seo_pages(path, url, locale, title, meta_description, alternate_page_id)", { count: "exact" }).eq("issue_code", code).is("resolved_at", null)
       .order("first_seen_at", { ascending: false }).range(rowFrom, rowTo)
       : Promise.resolve({ data: null, count: null }),
-    supabase.from("seo_pages").select("id, path, url, locale, performance_score, lcp_ms, cls, inp_ms, cwv_source, psi_tested_at")
-      .not("psi_tested_at", "is", null).order("performance_score", { ascending: true }).limit(50),
+    loadSpeed(supabase).catch(() => null),
     code ? pageFixes(supabase, ["meta", "internal_link"]) : null,
     loadClusters(supabase).catch(() => null),
   ]);
@@ -168,31 +168,92 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
           items={(s?.hreflang_not_returned ?? []).map((h, i) => ({ key: `${h.page}${i}`, main: h.page, sub: `points to ${h.points_to}, which does not link back` }))} />
       </div>
 
-      <Card className="mt-6">
-        <CardHeader title="Core Web Vitals (mobile)" description="Worst first. Field = real visitors (Chrome UX Report); lab = a single Lighthouse test. Good: LCP ≤ 2.5 s, CLS ≤ 0.1, INP ≤ 200 ms." />
-        <CardBody className="overflow-x-auto p-0">
-          {!speed?.length ? <div className="p-5"><EmptyState title="No PageSpeed results yet">Run the pagespeed job.</EmptyState></div> : (
-            <table className="w-full min-w-[640px] text-sm">
-              <thead className="border-b border-ink-100 text-xs uppercase tracking-wide text-ink-500">
-                <tr>{["Page", "Score", "LCP", "CLS", "INP", "Data"].map((h, i) => <th key={h} className={`px-4 py-2.5 font-medium ${i ? "text-end" : "text-start"}`}>{h}</th>)}</tr>
-              </thead>
-              <tbody className="divide-y divide-ink-100">
-                {speed.map((p) => (
-                  <tr key={p.id}>
-                    <td className="px-4 py-2"><a href={p.url} target="_blank" rel="noreferrer" className="text-ink-900 hover:text-red-700"><bdi>{p.path}</bdi></a></td>
-                    <td className="px-4 py-2 text-end tabular-nums">{cwv(p.performance_score == null ? null : 100 - Number(p.performance_score), 10, 50, (n) => String(100 - n))}</td>
-                    <td className="px-4 py-2 text-end tabular-nums">{cwv(p.lcp_ms, 2500, 4000, (n) => `${(n / 1000).toFixed(1)} s`)}</td>
-                    <td className="px-4 py-2 text-end tabular-nums">{cwv(p.cls, 0.1, 0.25, (n) => n.toFixed(2))}</td>
-                    <td className="px-4 py-2 text-end tabular-nums">{cwv(p.inp_ms, 200, 500, (n) => `${Math.round(n)} ms`)}</td>
-                    <td className="px-4 py-2 text-end text-xs text-ink-500">{p.cwv_source}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </CardBody>
-      </Card>
+      <SpeedCard speed={speed} />
     </>
+  );
+}
+
+interface SpeedRow {
+  page_id: string; url: string; path: string; locale: string; impressions: number; tested_at: string | null; performance_score: number | null;
+  lab_lcp_ms: number | null; lab_cls: number | null; lab_tbt_ms: number | null;
+  field_scope: "url" | "origin" | null; field_lcp_ms: number | null; field_cls: number | null; field_inp_ms: number | null; field_category: string | null;
+}
+
+/** The top pages by Search Console impressions with their latest PageSpeed result (pagespeed_targets). */
+async function loadSpeed(db: Awaited<ReturnType<typeof requireUser>>["supabase"]) {
+  const { data: range } = await db.rpc("google_data_range");
+  const last = (range as { gsc_last?: string | null } | null)?.gsc_last;
+  if (!last) return null;
+  const from = addDays(last, -27);
+  const { data, error } = await db.rpc("pagespeed_targets", { p_from: from, p_to: last, p_limit: 50 });
+  if (error) return null;
+  return { rows: (data ?? []) as SpeedRow[], from, to: last };
+}
+
+const passes = (r: SpeedRow) => r.field_lcp_ms != null && Number(r.field_lcp_ms) <= 2500 && (r.field_cls == null || Number(r.field_cls) <= 0.1)
+  && (r.field_inp_ms == null || Number(r.field_inp_ms) <= 200);
+
+function SpeedCard({ speed }: { speed: { rows: SpeedRow[]; from: string; to: string } | null }) {
+  const rows = speed?.rows ?? [];
+  const tested = rows.filter((r) => r.tested_at);
+  const own = tested.filter((r) => r.field_scope === "url");
+  const site = tested.find((r) => r.field_scope === "origin");
+  const labScores = tested.map((r) => r.performance_score).filter((v): v is number => v != null).map(Number);
+  return (
+    <Card className="mt-6" id="speed">
+      <CardHeader title={`Speed of the top ${rows.length || 50} pages by impressions (mobile)`}
+        description={speed ? `Pages with the most Search Console impressions ${speed.from} – ${speed.to}, tested weekly by the pagespeed job. Real users = actual Chrome visitors over 28 days (Chrome UX Report, 75th percentile); lab = one simulated test on a throttled phone, an estimate. Good: LCP ≤ 2.5 s, CLS ≤ 0.1, INP ≤ 200 ms.` : "Search Console data is needed to pick the top pages."} />
+      {tested.length > 0 && (
+        <div className="grid grid-cols-2 gap-4 border-b border-ink-100 p-4 lg:grid-cols-4">
+          <Stat label="Tested" value={`${tested.length} / ${rows.length}`} hint="top pages with a result" />
+          <Stat label="Pass Core Web Vitals (real users)" value={own.length ? `${own.filter(passes).length} / ${own.length}` : "–"}
+            hint={`actual · ${own.length} page(s) have their own real-user data`} />
+          <Stat label="Whole site (real users)" value={site ? `${((site.field_lcp_ms ?? 0) / 1000).toFixed(1)} s LCP` : "–"}
+            hint={site ? `actual · CLS ${site.field_cls == null ? "–" : Number(site.field_cls).toFixed(2)} · INP ${site.field_inp_ms ?? "–"} ms` : "no site-wide data from Google"} />
+          <Stat label="Lab score" value={labScores.length ? `${Math.round(labScores.reduce((a, b) => a + b, 0) / labScores.length)} / 100` : "–"} hint="estimate · average of one simulated test per page" />
+        </div>
+      )}
+      <CardBody className="overflow-x-auto p-0">
+        {!rows.length ? <div className="p-5"><EmptyState title="No pages yet">Run index_inspection and gsc_sync first.</EmptyState></div> : !tested.length
+          ? <div className="p-5"><EmptyState title="No PageSpeed results yet">Run the pagespeed job (Settings → Scheduled jobs).</EmptyState></div> : (
+          <table className="w-full min-w-[860px] text-sm">
+            <thead className="border-b border-ink-100 text-xs uppercase tracking-wide text-ink-500">
+              <tr>
+                <th className="px-4 py-2.5 text-start font-medium">Page</th>
+                <th className="px-4 py-2.5 text-end font-medium">Impr.</th>
+                <th className="px-4 py-2.5 text-end font-medium" colSpan={4}>Real users (actual)</th>
+                <th className="px-4 py-2.5 text-end font-medium" colSpan={2}>Lab test (estimate)</th>
+                <th className="px-4 py-2.5 text-end font-medium">Tested</th>
+              </tr>
+              <tr className="normal-case tracking-normal">
+                <th /><th />
+                <th className="px-4 pb-2 text-end font-normal">data</th><th className="px-4 pb-2 text-end font-normal">LCP</th>
+                <th className="px-4 pb-2 text-end font-normal">CLS</th><th className="px-4 pb-2 text-end font-normal">INP</th>
+                <th className="px-4 pb-2 text-end font-normal">score</th><th className="px-4 pb-2 text-end font-normal">LCP</th><th />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-ink-100">
+              {rows.map((p) => {
+                const pageField = p.field_scope === "url";
+                return (
+                  <tr key={p.page_id}>
+                    <td className="max-w-xs truncate px-4 py-2"><Badge className="me-1.5">{p.locale.toUpperCase()}</Badge><a href={p.url} target="_blank" rel="noreferrer" className="text-ink-900 hover:text-red-700"><bdi>{p.path}</bdi></a></td>
+                    <td className="px-4 py-2 text-end tabular-nums">{fmtInt(Number(p.impressions))}</td>
+                    <td className="px-4 py-2 text-end text-xs text-ink-500">{!p.tested_at ? "–" : pageField ? "this page" : p.field_scope === "origin" ? "site-wide only" : "none"}</td>
+                    <td className="px-4 py-2 text-end tabular-nums">{pageField ? cwv(p.field_lcp_ms, 2500, 4000, (n) => `${(n / 1000).toFixed(1)} s`) : <span className="text-ink-400">–</span>}</td>
+                    <td className="px-4 py-2 text-end tabular-nums">{pageField ? cwv(p.field_cls, 0.1, 0.25, (n) => n.toFixed(2)) : <span className="text-ink-400">–</span>}</td>
+                    <td className="px-4 py-2 text-end tabular-nums">{pageField ? cwv(p.field_inp_ms, 200, 500, (n) => `${Math.round(n)} ms`) : <span className="text-ink-400">–</span>}</td>
+                    <td className="px-4 py-2 text-end tabular-nums">{cwv(p.performance_score == null ? null : 100 - Number(p.performance_score), 10, 50, (n) => String(100 - n))}</td>
+                    <td className="px-4 py-2 text-end tabular-nums">{cwv(p.lab_lcp_ms, 2500, 4000, (n) => `${(n / 1000).toFixed(1)} s`)}</td>
+                    <td className="px-4 py-2 text-end text-xs text-ink-500">{p.tested_at ? formatDubai(p.tested_at) : "not yet"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </CardBody>
+    </Card>
   );
 }
 
