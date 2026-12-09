@@ -128663,7 +128663,7 @@ function analyzePage(html3, page, fetch3, siteOrigin) {
   if (page.locale === "ar" ? !(htmlLang?.startsWith("ar") && htmlDir === "rtl") : !htmlLang?.startsWith("en")) {
     add2("lang_mismatch", "warning", { lang: htmlLang, dir: htmlDir });
   }
-  if (wordCount < 250 && page.page_type !== "home") add2("thin_content", "info", { words: wordCount });
+  if (wordCount < 250 && page.page_type !== "home") add2("thin_content", "warning", { words: wordCount });
   if (imagesMissingAlt > 0) add2("images_missing_alt", "info", { count: imagesMissingAlt, of: images.length });
   if (schema.invalid > 0) add2("schema_invalid", "warning", { blocks: schema.invalid });
   else if (schema.types.length === 0) add2("schema_missing", "info");
@@ -129727,11 +129727,12 @@ var MAX_BYTES = 2 * 1024 * 1024;
 var bare = (h) => h.toLowerCase().replace(/^www\./, "");
 async function fetchOwnPage(url2, siteHost, o) {
   const chain = [];
+  const statuses = [];
   let current = url2;
   for (let hop = 0; hop <= 5; hop++) {
     const u = new URL(current);
     if (bare(u.hostname) !== bare(siteHost) || !/^https?:$/.test(u.protocol)) {
-      return { info: { status: 0, finalUrl: current, redirectChain: chain, responseMs: 0, bytes: 0, xRobotsTag: null, offsiteRedirect: current }, html: null };
+      return { info: { status: 0, finalUrl: current, redirectChain: chain, redirectStatuses: statuses, responseMs: 0, bytes: 0, xRobotsTag: null, offsiteRedirect: current }, html: null };
     }
     const started = Date.now();
     const res = await o.fetchImpl(u, {
@@ -129741,6 +129742,7 @@ async function fetchOwnPage(url2, siteHost, o) {
     });
     if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
       chain.push(current);
+      statuses.push(res.status);
       current = new URL(res.headers.get("location"), current).href;
       continue;
     }
@@ -129748,11 +129750,100 @@ async function fetchOwnPage(url2, siteHost, o) {
     const responseMs = Date.now() - started;
     const isHtml2 = (res.headers.get("content-type") ?? "").includes("html");
     return {
-      info: { status: res.status, finalUrl: current, redirectChain: chain, responseMs, bytes: buf.length, xRobotsTag: res.headers.get("x-robots-tag"), offsiteRedirect: null },
+      info: { status: res.status, finalUrl: current, redirectChain: chain, redirectStatuses: statuses, responseMs, bytes: buf.length, xRobotsTag: res.headers.get("x-robots-tag"), offsiteRedirect: null },
       html: isHtml2 && res.status < 400 ? buf.subarray(0, MAX_BYTES).toString("utf8") : null
     };
   }
   throw new Error(`Too many redirects starting at ${url2}`);
+}
+
+// src/lib/audit/findings.ts
+var NEAR_DUPLICATE_CODES = ["near_duplicate"];
+var SHINGLE = 5;
+var TEMPLATE_PAGES = 50;
+function words3(text3) {
+  return text3.toLowerCase().replace(/[ً-ٟـ]/g, "").match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)?/gu) ?? [];
+}
+function shingles(tokens2) {
+  const set2 = /* @__PURE__ */ new Set();
+  for (let i = 0; i + SHINGLE <= tokens2.length; i++) set2.add(tokens2.slice(i, i + SHINGLE).join(" "));
+  return set2;
+}
+function nearDuplicates(pages, threshold = 0.8) {
+  const docs = pages.map((p) => {
+    const t = words3(p.text);
+    return { ...p, tokens: t, sh: shingles(t) };
+  });
+  const df = /* @__PURE__ */ new Map();
+  for (const d of docs) for (const s of d.sh) {
+    const k = `${d.locale}|${s}`;
+    df.set(k, (df.get(k) ?? 0) + 1);
+  }
+  const index2 = /* @__PURE__ */ new Map();
+  docs.forEach((d, i) => {
+    for (const s of d.sh) {
+      const k = `${d.locale}|${s}`;
+      const n = df.get(k) ?? 0;
+      if (n < 2 || n > TEMPLATE_PAGES) continue;
+      (index2.get(k) ?? index2.set(k, []).get(k)).push(i);
+    }
+  });
+  const candidates = /* @__PURE__ */ new Map();
+  for (const list of index2.values()) {
+    for (const i of list) for (const j of list) if (i !== j) (candidates.get(i) ?? candidates.set(i, /* @__PURE__ */ new Set()).get(i)).add(j);
+  }
+  const out = [];
+  docs.forEach((d, i) => {
+    let best = -1, bestJ = 0;
+    for (const j of candidates.get(i) ?? []) {
+      const o = docs[j];
+      let inter = 0;
+      for (const s of d.sh) if (o.sh.has(s)) inter++;
+      const union2 = d.sh.size + o.sh.size - inter;
+      const jac = union2 ? inter / union2 : 0;
+      if (jac > bestJ || jac === bestJ && best >= 0 && docs[j].path < docs[best].path) {
+        bestJ = jac;
+        best = j;
+      }
+    }
+    if (best < 0 || bestJ <= threshold) return;
+    const covered = new Uint8Array(d.tokens.length);
+    for (let k = 0; k + SHINGLE <= d.tokens.length; k++) {
+      if (df.get(`${d.locale}|${d.tokens.slice(k, k + SHINGLE).join(" ")}`) === 1) covered.fill(1, k, k + SHINGLE);
+    }
+    out.push({
+      page_id: d.id,
+      similar_to_id: docs[best].id,
+      similar_to: docs[best].path,
+      similarity: Math.round(bestJ * 100) / 100,
+      unique_words: covered.reduce((a, v) => a + v, 0)
+    });
+  });
+  return out;
+}
+var urlKey = (u) => u.replace(/\/$/, "").toLowerCase();
+function classifyOldUrl(u, info, live, error62) {
+  const base = { impressions: u.impressions, clicks: u.clicks };
+  if (!info) return [{ code: "old_url_error", severity: "warning", details: { ...base, error: error62 ?? "could not be fetched" } }];
+  if (info.offsiteRedirect) return [{ code: "old_url_error", severity: "warning", details: { ...base, error: "redirects to another site", to: info.offsiteRedirect } }];
+  const hops = info.redirectChain.length;
+  if (info.status >= 400 || info.status === 0) {
+    return [{ code: "old_url_error", severity: "warning", details: { ...base, status: info.status, ...hops ? { to: info.finalUrl } : {} } }];
+  }
+  if (hops === 0) return [{ code: "old_url_not_redirected", severity: "warning", details: { ...base, status: info.status } }];
+  const issues = [];
+  const temporary = (info.redirectStatuses ?? []).filter((s) => s === 302 || s === 303 || s === 307);
+  if (hops > 1) issues.push({ code: "old_url_redirect_chain", severity: "warning", details: { ...base, hops, chain: [...info.redirectChain, info.finalUrl] } });
+  if (temporary.length) issues.push({ code: "old_url_temporary_redirect", severity: "warning", details: { ...base, statuses: info.redirectStatuses } });
+  const inSitemap = live.has(urlKey(info.finalUrl));
+  if (!issues.length) {
+    issues.push({
+      code: "old_url_impressions",
+      severity: inSitemap ? "info" : "warning",
+      details: { ...base, to: info.finalUrl, ...inSitemap ? {} : { target_in_sitemap: false } }
+    });
+  }
+  return issues;
 }
 
 // src/lib/audit/suggest.ts
@@ -129832,6 +129923,22 @@ var technicalAudit = async (ctx) => {
     }
   };
   await Promise.all(Array.from({ length: concurrency }, worker));
+  const findings = {};
+  if (!ctx.signal.aborted && !ctx.dryRun) {
+    try {
+      Object.assign(findings, await refreshNearDuplicates(ctx));
+    } catch (e) {
+      errors2.push({ page: "(near-duplicates)", message: e.message });
+    }
+  }
+  if (!ctx.signal.aborted && !ctx.dryRun) {
+    const maxOld = numParam(ctx.params, "max_old_urls", 300, 0, 2e3);
+    try {
+      Object.assign(findings, await checkOldUrls(ctx, site, maxOld, concurrency));
+    } catch (e) {
+      errors2.push({ page: "(old URLs)", message: e.message });
+    }
+  }
   let suggestions = null;
   if (!ctx.signal.aborted && !ctx.dryRun) {
     try {
@@ -129842,11 +129949,58 @@ var technicalAudit = async (ctx) => {
   }
   return {
     status: ctx.signal.aborted ? "partial" : errors2.length && !audited ? "failed" : errors2.length ? "partial" : "succeeded",
-    counts: { audited, unreachable: failed, issues_opened: opened, issues_resolved: resolved, link_suggestions: suggestions },
+    counts: { audited, unreachable: failed, issues_opened: opened, issues_resolved: resolved, link_suggestions: suggestions, ...findings },
     errors: errors2.slice(0, 10),
-    summary: `Audited ${audited} page(s): ${opened} new issue(s), ${resolved} resolved${failed ? `, ${failed} unreachable` : ""}` + (suggestions != null ? `; ${suggestions} link suggestion(s)` : "")
+    summary: `Audited ${audited} page(s): ${opened} new issue(s), ${resolved} resolved${failed ? `, ${failed} unreachable` : ""}` + (findings.near_duplicates != null ? `; ${findings.near_duplicates} near-duplicate page(s)` : "") + (findings.old_urls_checked != null ? `; ${findings.old_urls_checked} old URL(s) with impressions checked` : "") + (suggestions != null ? `; ${suggestions} link suggestion(s)` : "")
   };
 };
+async function refreshNearDuplicates(ctx) {
+  const [pagesRes, contentRes] = await Promise.all([
+    ctx.db.from("seo_pages").select("id, locale, path").eq("in_sitemap", true).is("removed_at", null).not("last_audited_at", "is", null).limit(5e3),
+    ctx.db.from("page_content").select("page_id, text").limit(5e3)
+  ]);
+  for (const r2 of [pagesRes, contentRes]) if (r2.error) throw new Error(r2.error.message);
+  const text3 = new Map((contentRes.data ?? []).map((c) => [c.page_id, c.text]));
+  const pages = (pagesRes.data ?? []).filter((p) => text3.has(p.id)).map((p) => ({ ...p, text: text3.get(p.id) }));
+  const dups = nearDuplicates(pages);
+  const issues = dups.map((d) => ({
+    page_id: d.page_id,
+    code: "near_duplicate",
+    severity: "warning",
+    details: { similar_to: d.similar_to, similarity: `${Math.round(d.similarity * 100)}%`, unique_words: d.unique_words }
+  }));
+  const { data: data2, error: error62 } = await ctx.db.rpc("record_findings", { p_codes: [...NEAR_DUPLICATE_CODES], p_page_ids: pages.map((p) => p.id), p_issues: issues });
+  if (error62) throw new Error(`record_findings: ${error62.message}`);
+  const r = data2;
+  return { near_duplicates: dups.length, near_duplicates_opened: r.opened, near_duplicates_resolved: r.resolved };
+}
+async function checkOldUrls(ctx, site, max, concurrency) {
+  if (max === 0) return {};
+  const [candRes, liveRes] = await Promise.all([
+    ctx.db.rpc("old_url_candidates", { p_days: 28, p_limit: max }),
+    ctx.db.from("seo_pages").select("url").eq("in_sitemap", true).is("removed_at", null).limit(1e4)
+  ]);
+  for (const r2 of [candRes, liveRes]) if (r2.error) throw new Error(r2.error.message);
+  const live = new Set((liveRes.data ?? []).map((p) => urlKey(p.url)));
+  const queue = (candRes.data ?? []).map((c) => ({ id: c.page_id, url: c.url, impressions: Number(c.impressions), clicks: Number(c.clicks) }));
+  const rows = [];
+  const worker = async () => {
+    for (let u = queue.shift(); u && !ctx.signal.aborted; u = queue.shift()) {
+      try {
+        const { info } = await fetchOwnPage(u.url, site.hostname, { fetchImpl: ctx.fetch, signal: ctx.signal });
+        rows.push({ page_id: u.id, final_url: info.redirectChain.length && !info.offsiteRedirect ? info.finalUrl : null, issues: classifyOldUrl(u, info, live) });
+      } catch (e) {
+        if (ctx.signal.aborted) break;
+        rows.push({ page_id: u.id, final_url: null, issues: classifyOldUrl(u, null, live, e.message) });
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, worker));
+  const { data: data2, error: error62 } = await ctx.db.rpc("record_old_url_checks", { p_rows: rows, p_days: 28 });
+  if (error62) throw new Error(`record_old_url_checks: ${error62.message}`);
+  const r = data2;
+  return { old_urls_checked: rows.length, old_url_issues_opened: r.opened, old_url_issues_resolved: r.resolved + r.resolved_stale };
+}
 async function auditOne(ctx, p, site) {
   let issues, audit, links = null, content = null, failed = false;
   try {

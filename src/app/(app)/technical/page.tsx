@@ -19,6 +19,7 @@ interface Overview {
   pages: number; audited: number; last_audit: string | null; critical: number; warning: number; info: number; pages_with_critical: number;
   by_code: { code: string; severity: "critical" | "warning" | "info"; pages: number }[];
   psi_tested: number; psi_avg: number | null; cwv_poor: number; duplicate_titles: number; duplicate_meta: number; orphans: number; broken_links: number;
+  inspected?: number; google_duplicates?: number; old_urls?: number;
 }
 interface SiteIssues {
   duplicate_titles: { value: string; locale: string; paths: string[] }[]; duplicate_meta: { value: string; locale: string; paths: string[] }[];
@@ -48,7 +49,7 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
   const sp = await searchParams;
   const { data } = await supabase.rpc("technical_overview");
   const o = data as Overview | null;
-  const header = <PageHeader title="Technical audit" description="Every page in the sitemap is crawled weekly: status, redirects, indexing, canonical, hreflang, titles, headings, structured data, images and speed."
+  const header = <PageHeader title="Technical audit" description="Every page in the sitemap is crawled weekly: status, redirects, indexing, canonical, hreflang, titles, headings, structured data, images, speed and near-duplicate text. Old URLs that still get Search Console impressions are checked too, and Google's chosen canonical comes from URL Inspection."
     action={roleAtLeast(profile?.role, "editor") ? <RefreshControl module="technical" /> : undefined} />;
   if (!o?.audited) return <>{header}<NoDataYet source="audit" task="technical_audit" /></>;
 
@@ -77,6 +78,12 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
         <Stat label="Critical issues" value={fmtInt(o.critical)} hint={`on ${fmtInt(o.pages_with_critical)} page(s)`} />
         <Stat label="Warnings · info" value={`${fmtInt(o.warning)} · ${fmtInt(o.info)}`} />
         <Stat label="PageSpeed (mobile)" value={o.psi_avg == null ? "–" : `${o.psi_avg} / 100`} hint={`${o.psi_tested} page(s) tested · ${o.cwv_poor} with poor Core Web Vitals`} />
+      </div>
+      <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <Stat label="Google: duplicate / other canonical (actual)" value={fmtInt(o.google_duplicates ?? 0)}
+          hint={`sitemap pages where URL Inspection reports a duplicate or a different Google canonical · ${fmtInt(o.inspected ?? 0)} of ${fmtInt(o.pages)} inspected so far`} />
+        <Stat label="Old URLs still in Google (actual)" value={fmtInt(o.old_urls ?? 0)}
+          hint="not in the sitemap, with Search Console impressions in the last 28 days of data" />
       </div>
 
       <Card className="mt-6">
