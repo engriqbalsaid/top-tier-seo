@@ -100,3 +100,16 @@ describe("change requests", () => {
     expect(await q("select module, enabled from public.scheduled_tasks where task_key = 'change_requests'")).toEqual([{ module: "approvals", enabled: false }]);
   });
 });
+
+describe("approved changes that cannot be published", () => {
+  it("are closed by the server with a note, which people cannot do", async () => {
+    const [cr] = await create(editor, null);
+    await setStatus(editor, cr.id, "pending_approval");
+    await setStatus(admin2, cr.id, "approved");
+    await expect(setStatus(admin, cr.id, "closed")).rejects.toThrow(/not allowed: approved → closed/);
+    await setStatus(null, cr.id, "closed", "No link could be added automatically: the text is in the page template src/app/x.tsx");
+    expect(await statusOf(cr.id)).toBe("closed");
+    const [ev] = await q<{ actor_type: string; note: string }>("select actor_type, note from public.approval_events where change_request_id = $1 and to_status = 'closed'", [cr.id]);
+    expect(ev).toEqual({ actor_type: "system", note: expect.stringContaining("page template") });
+  });
+});

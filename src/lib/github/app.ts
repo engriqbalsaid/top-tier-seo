@@ -105,10 +105,10 @@ export async function websiteRepo(env: Record<string, string | undefined>, fetch
         throw e;
       }
     },
-    /** Paths of the files directly inside the given folders (not sub-folders) on a branch. */
-    async listFiles(ref: string, folders: string[]): Promise<string[]> {
+    /** Paths of the files directly inside the given folders on a branch (with `deep`, in their sub-folders too). */
+    async listFiles(ref: string, folders: string[], deep = false): Promise<string[]> {
       const tree = await call<{ tree: { path: string; type: string }[] }>("GET", `/git/trees/${encodeURIComponent(ref)}?recursive=1`);
-      return tree.tree.filter((t) => t.type === "blob" && folders.some((f) => t.path.startsWith(`${f}/`) && !t.path.slice(f.length + 1).includes("/")))
+      return tree.tree.filter((t) => t.type === "blob" && folders.some((f) => t.path.startsWith(`${f}/`) && (deep || !t.path.slice(f.length + 1).includes("/"))))
         .map((t) => t.path);
     },
     async writeFile(path: string, branch: string, text: string, message: string, sha: string | null): Promise<void> {

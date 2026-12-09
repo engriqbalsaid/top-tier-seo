@@ -292,7 +292,7 @@ describe("change_requests job: internal links", () => {
     expect(ops.find((o) => o.table === "internal_link_suggestions")).toMatchObject({ payload: { status: "new" }, ids: ["s5"] });
   });
 
-  it("fails a change whose links cannot be placed, and returns its suggestions to the list", async () => {
+  it("closes (does not fail) a change whose links cannot be placed, with the reasons, and returns its suggestions to the list", async () => {
     const cr = linkCr({ status: "approved", changes: [
       change({ suggestion_id: "c1", anchor: "leak detection", context: "Our plumbers handle leak detection and repairs across Dubai, usually the same day" }),
       change({ suggestion_id: "c2", anchor: "maintenance contract", target_path: "/maintenance-contracts", link_href: "/maintenance-contracts",
@@ -313,11 +313,39 @@ describe("change_requests job: internal links", () => {
       return json({ message: "Not Found" }, 404);
     }) as typeof fetch;
     const r = await changeRequests(ctx(db, f));
-    expect(r.counts).toMatchObject({ failed: 1 });
+    expect(r.counts).toMatchObject({ closed: 1, failed: 0 });
     expect(ops.find((o) => o.table === "internal_link_suggestions")).toMatchObject({ payload: { status: "new" }, ids: ["c1", "c2"] });
     const upd = ops.find((o) => o.table === "change_requests")!.payload as Record<string, unknown>;
-    expect(upd.status).toBe("failed");
-    expect(String(upd.error)).toMatch(/"quickAnswer"\) is shown on the page without link support[\s\S]*the phrase is already a link in that paragraph/);
+    expect(upd.status).toBe("closed");
+    expect(upd.error).toBeNull();
+    expect(String(upd.status_note)).toMatch(/^No link could be added automatically[\s\S]*"quickAnswer"\) is shown on the page without link support[\s\S]*the phrase is already a link in that paragraph/);
+    expect(upd.last_check).toMatchObject({ applied: [], skipped: [{ suggestion_id: "c1" }, { suggestion_id: "c2" }] });
+  });
+
+  it("names the page template that holds a phrase the data files do not have", async () => {
+    const TPL = "We also install garden lighting for villas and townhouses across Dubai, with timers and low-voltage fittings.";
+    const tpl = { "src/app/[lang]/services/[slug]/page.tsx": `export default function Page() {\n  return <p>{t("${TPL}")}</p>;\n}\n` };
+    const all = { ...files, ...tpl } as Record<string, string>;
+    const cr = linkCr({ status: "approved", changes: [change({ suggestion_id: "g1", anchor: "garden lighting", target_path: "/services/garden-lighting", link_href: "/services/garden-lighting",
+      context: "…We also install garden lighting for villas and townhouses across Dubai, with timers…" })] });
+    const { db, ops } = fakeDb([cr]);
+    const f = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      if (url.endsWith("/access_tokens")) return json({ token: "t" });
+      if (url === `${GH}/git/ref/heads/main`) return json({ object: { sha: "m" } });
+      if (url === `${GH}/git/trees/main?recursive=1`) return json({ tree: Object.keys(all).map((path) => ({ path, type: "blob" })) });
+      const m = url.match(/\/contents\/(.+?)\?ref=main$/);
+      if (m) {
+        const path = decodeURIComponent(m[1]);
+        if (path === "src/i18n/ar.json") return new Headers(init.headers).get("accept") === "application/vnd.github.raw" ? new Response(arText) : json({ encoding: "none", content: "", sha: "a" });
+        return all[path] === undefined ? json({ message: "Not Found" }, 404) : json({ encoding: "base64", content: b64(all[path]), sha: "x" });
+      }
+      return json({ message: "Not Found" }, 404);
+    }) as typeof fetch;
+    const r = await changeRequests(ctx(db, f));
+    expect(r.counts).toMatchObject({ closed: 1, failed: 0 });
+    const upd = ops.find((o) => o.table === "change_requests")!.payload as Record<string, unknown>;
+    expect(String(upd.status_note)).toContain("the text is in the page template src/app/[lang]/services/[slug]/page.tsx, not in a data file");
   });
 
   it("verifies the placed links after the merge and marks the suggestions done", async () => {
@@ -328,5 +356,31 @@ describe("change_requests job: internal links", () => {
     expect(r.counts).toMatchObject({ verified: 1 });
     expect(ops.find((o) => o.table === "internal_link_suggestions")).toMatchObject({ payload: { status: "done" }, ids: ["s1"] });
     expect(ops.find((o) => o.table === "change_requests")!.payload).toMatchObject({ status: "verified" });
+  });
+});
+
+describe("explainTemplateSkips", () => {
+  const TPL = "We also install garden lighting for villas and townhouses across Dubai, with timers and low-voltage fittings.";
+  const AR_TPL = "نركّب أيضًا إنارة الحدائق للفلل والتاون هاوس في دبي، مع مؤقتات وتركيبات منخفضة الجهد.";
+  const templates = { "src/components/garden-section.tsx": `export const G = () => <p>{t("${TPL}")}</p>;\n` };
+  const ar = editArJson(arText, { [hashText(TPL)]: AR_TPL });
+
+  it("names the template for English and Arabic phrases that are not in a data file, and keeps other reasons", async () => {
+    const { explainTemplateSkips } = await import("@/lib/runner/jobs/link-changes");
+    const out = explainTemplateSkips([
+      { change: change({ suggestion_id: "e", anchor: "garden lighting", context: "…install garden lighting for villas and townhouses across Dubai…" }),
+        problem: "the paragraph was not found in the website's data files (it may be in a page template)" },
+      { change: change({ suggestion_id: "a", locale: "ar", anchor: "إنارة الحدائق", context: "…نركّب أيضًا إنارة الحدائق للفلل والتاون هاوس في دبي…" }),
+        problem: "the Arabic text's English source was not found in the data files" },
+      { change: change({ suggestion_id: "x" }), problem: "the anchor appears in several similar paragraphs" },
+      { change: change({ suggestion_id: "n", anchor: "pool heating", context: "…nothing like this anywhere on the website at all…" }),
+        problem: "the paragraph was not found in the website's data files (it may be in a page template)" },
+    ], templates, ar);
+    expect(out.map((s) => s.problem)).toEqual([
+      expect.stringContaining("page template src/components/garden-section.tsx"),
+      expect.stringContaining("page template src/components/garden-section.tsx"),
+      "the anchor appears in several similar paragraphs",
+      "the paragraph was not found in the website's data files (it may be in a page template)",
+    ]);
   });
 });

@@ -127627,6 +127627,23 @@ function findEnglishLiteral(files, anchor2, context2, rich) {
   }
   return { hit: best[0] };
 }
+var TEMPLATE_FOLDERS = ["src/app", "src/components"];
+var templateProblem = (file2) => `the text is in the page template ${file2}, not in a data file (the dashboard only edits data files; add it in the template, English and Arabic)`;
+function findInTemplates(templates, anchor2, context2) {
+  let best = null;
+  for (const [file2, src] of Object.entries(templates)) {
+    for (const l of stringLiterals(src)) {
+      if (anchorPosition(l.raw, anchor2) < 0) continue;
+      const score = contextScore(stripMarkup(l.value), anchor2, context2);
+      if (score >= MIN_CONTEXT_MATCH && (!best || score > best.score)) best = { file: file2, score };
+    }
+  }
+  return best?.file ?? null;
+}
+function templateForKey(templates, key) {
+  for (const [file2, src] of Object.entries(templates)) if (stringLiterals(src).some((l) => hashText(l.value) === key)) return file2;
+  return null;
+}
 function linkInRaw(raw, anchor2, href) {
   const i = anchorPosition(raw, anchor2);
   if (i < 0) return null;
@@ -128868,10 +128885,10 @@ async function websiteRepo(env, fetchImpl = fetch, signal) {
         throw e;
       }
     },
-    /** Paths of the files directly inside the given folders (not sub-folders) on a branch. */
-    async listFiles(ref, folders) {
+    /** Paths of the files directly inside the given folders on a branch (with `deep`, in their sub-folders too). */
+    async listFiles(ref, folders, deep = false) {
       const tree = await call("GET", `/git/trees/${encodeURIComponent(ref)}?recursive=1`);
-      return tree.tree.filter((t) => t.type === "blob" && folders.some((f) => t.path.startsWith(`${f}/`) && !t.path.slice(f.length + 1).includes("/"))).map((t) => t.path);
+      return tree.tree.filter((t) => t.type === "blob" && folders.some((f) => t.path.startsWith(`${f}/`) && (deep || !t.path.slice(f.length + 1).includes("/")))).map((t) => t.path);
     },
     async writeFile(path5, branch, text3, message, sha) {
       if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
@@ -129182,6 +129199,31 @@ function placeable(changes, texts, pageText) {
   }
   return planLinkEdits(changes, texts.files, texts.ar, alternatives);
 }
+var MAX_TEMPLATE_FILES = 400;
+async function websiteTemplates(repo, ref = BASE_BRANCH) {
+  const paths = (await repo.listFiles(ref, TEMPLATE_FOLDERS, true)).filter((p) => p.endsWith(".tsx")).slice(0, MAX_TEMPLATE_FILES);
+  const out = {};
+  for (const p of paths) out[p] = (await repo.readFile(p, ref))?.text ?? "";
+  return out;
+}
+var NOT_IN_DATA = /^the paragraph was not found in the website's data files|^the Arabic text's English source was not found/;
+function explainTemplateSkips(skipped, templates, arText, alternatives = /* @__PURE__ */ new Map()) {
+  const ar = arIndex(arText);
+  return skipped.map((s) => {
+    if (!NOT_IN_DATA.test(s.problem)) return s;
+    const c = s.change;
+    for (const ctx of [c.context, ...alternatives.get(c.suggestion_id) ?? []]) {
+      let file2 = null;
+      if (c.locale === "en") file2 = findInTemplates(templates, c.anchor, ctx);
+      else {
+        const entry = findArabicEntry(ar, c.anchor, ctx);
+        if (!("problem" in entry)) file2 = templateForKey(templates, entry.key);
+      }
+      if (file2) return { ...s, problem: templateProblem(file2) };
+    }
+    return s;
+  });
+}
 async function releaseSuggestions(ctx, ids) {
   if (!ids.length || ctx.dryRun) return;
   await ctx.db.from("internal_link_suggestions").update({ status: "new" }).in("id", ids).eq("status", "planned");
@@ -129190,9 +129232,17 @@ async function linkEdits(ctx, cr, repo, ref = BASE_BRANCH) {
   const texts = await websiteTexts(repo, ref);
   if (!texts) return { error: `The website has no ${AR_FILE}.` };
   const { files } = texts, ar = { text: texts.ar };
-  const plan = planLinkEdits(cr.changes, files, ar.text, await liveAlternatives(ctx, cr.changes));
+  const alternatives = await liveAlternatives(ctx, cr.changes);
+  const plan = planLinkEdits(cr.changes, files, ar.text, alternatives);
+  if (plan.skipped.some((x) => NOT_IN_DATA.test(x.problem))) {
+    try {
+      plan.skipped = explainTemplateSkips(plan.skipped, await websiteTemplates(repo, ref), ar.text, alternatives);
+    } catch (e) {
+      ctx.log("template_scan_failed", { message: e.message });
+    }
+  }
   if (!plan.applied.length) {
-    return { error: `None of the links could be placed: ${plan.skipped.map((s) => `"${s.change.anchor}" on ${s.change.source_path}: ${s.problem}`).join("; ")}` };
+    return { error: `None of the links could be placed: ${plan.skipped.map((s) => `"${s.change.anchor}" on ${s.change.source_path}: ${s.problem}`).join("; ")}`, skipped: plan.skipped };
   }
   const writes = [...Object.entries(plan.fileEdits), ...plan.arNew ? [[AR_FILE, plan.arNew]] : []];
   return { plan, writes };
@@ -129220,7 +129270,14 @@ async function openLinkPullRequest(ctx, cr, getRepo, update2, fail, counts) {
   const edits = await linkEdits(ctx, cr, repo);
   if ("error" in edits) {
     await releaseSuggestions(ctx, cr.changes.map((c) => c.suggestion_id));
-    return fail(cr, edits.error);
+    if (!edits.skipped?.length) return fail(cr, edits.error);
+    counts.closed = (counts.closed ?? 0) + 1;
+    return update2(cr, {
+      status: "closed",
+      error: null,
+      last_check: linkCheck({ applied: [], skipped: edits.skipped }),
+      status_note: `No link could be added automatically, so no pull request was opened. Add them by hand or dismiss them: ${edits.skipped.map((x) => `"${x.change.anchor}" on ${x.change.source_path}: ${x.problem}`).join("; ")}`.slice(0, 2e3)
+    }, "change_request.closed");
   }
   const { plan, writes } = edits;
   await releaseSuggestions(ctx, plan.skipped.map((s) => s.change.suggestion_id));
