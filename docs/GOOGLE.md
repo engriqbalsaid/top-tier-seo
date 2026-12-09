@@ -79,7 +79,7 @@ if it is used for other pages. For a few important pages, open **Inspect in Sear
 | Job | Schedule (Dubai) | What it imports |
 |---|---|---|
 | `gsc_sync` | daily 05:30 | Search Console clicks, impressions, CTR, position by day for the whole site (by device), each page, each query, and each query × page. Includes Google's preliminary figures up to yesterday, as the Search Console screen does (the pages label them "preliminary"), and re-imports the last 7 days on every run so they are replaced by final figures; set the job param `fresh: false` for final data only (2–3 days behind); the first run backfills **16 months** of history, newest first (if it reaches the 25-minute limit, the next run continues where it stopped) |
-| `ga4_sync` | daily 05:45 | GA4 sessions, engaged sessions, users and key events by landing page and channel. Last 3 days every run, plus 16 months of history |
+| `ga4_sync` | daily 05:45 | GA4 sessions, engaged sessions, users and key events by landing page and channel. Last 3 days every run, plus 16 months of history. Also the conversion events (WhatsApp, phone, quote form, email) by landing page and by the page they fired on, and the events seen in "(not set)" sessions, with their own history backfill (params: `key_events: false` turns this off, `event_ranges_per_run` default 6). If that report fails, the landing-page import still counts and the run's counts show `key_events_error` |
 | `index_inspection` | daily 07:00 | Downloads the sitemap (EN/AR pages and their hreflang pairs, added/removed pages), then inspects up to 200 pages a day with the URL Inspection API, oldest-checked first, so every page is checked about every two weeks. Google allows 2,000 a day; raise `max_inspections` in the job's params if needed |
 
 Search Console data lags by 2–3 days, so the reports always end on the newest day Google has published,
@@ -90,3 +90,24 @@ never "today". All imports can be repeated safely: re-importing a day replaces i
 The Analytics page counts GA4 **key events** (formerly conversions). Mark the events that matter as key events
 in GA4 (Admin → Data display → Events → *Mark as key event*), e.g. the quote form submission, WhatsApp click and
 phone click, so they show up here.
+
+The **Conversions** section on the Analytics page counts these website events directly, whether or not they are
+marked as key events (it says which ones are not marked):
+
+| Event | Pushed by (website) | Shown as |
+|---|---|---|
+| `whatsapp_click` | `PhoneClickTracker` (any wa.me / WhatsApp link) | WhatsApp clicks |
+| `phone_click` | `PhoneClickTracker` (`tel:` links) | Phone clicks |
+| `form_submit` (`form_name: quote_form`), `webmcp_quote_request` | `QuoteForm`, WebMCP quote tool | Quote requests |
+| `email_click` | `PhoneClickTracker` (`mailto:` links) | Email clicks |
+
+* **Per landing page**: the page the visit started on, with conversions per session started there.
+* **Per service**: the page the click happened on. Service + area pages (`/areas/<service>-services-<area>`) count for
+  the service page whose slug starts with `<service>`; Arabic pages count for their English pair. Home, area hubs,
+  blog and other pages are shown as groups.
+* **Landing page "(not set)"**: GA4 names a session's landing page after its first `page_view`; sessions without
+  one (an idle tab that resumes after 30 minutes with a WhatsApp tap, a visitor who leaves before Tag Manager has
+  loaded, a page where the GA4 tag does not fire) get "(not set)". The portal credits their conversions to the page
+  where the click happened, and lists the events seen in those sessions so the cause is visible. To reduce them:
+  the Google tag in GTM must fire on *Initialization – All Pages*, and GA4's enhanced measurement must keep
+  "Page changes based on browser history events" on (the website changes pages without a full reload).

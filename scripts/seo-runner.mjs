@@ -83745,10 +83745,10 @@ var StorageFileApi = class extends BaseApiClient {
         if ((typeof ReadableStream !== "undefined" && body instanceof ReadableStream || body && typeof body === "object" && "pipe" in body && typeof body.pipe === "function") && !options.duplex) options.duplex = "half";
       }
       if (fileOptions === null || fileOptions === void 0 ? void 0 : fileOptions.headers) for (const [key, value] of Object.entries(fileOptions.headers)) headers = setHeader(headers, key, value);
-      const cleanPath = _this._removeEmptyFolders(path5);
-      const data2 = await (method == "PUT" ? put : post)(_this.fetch, _this._getRequestUrl("object", cleanPath), body, _objectSpread22({ headers }, (options === null || options === void 0 ? void 0 : options.duplex) ? { duplex: options.duplex } : {}));
+      const cleanPath2 = _this._removeEmptyFolders(path5);
+      const data2 = await (method == "PUT" ? put : post)(_this.fetch, _this._getRequestUrl("object", cleanPath2), body, _objectSpread22({ headers }, (options === null || options === void 0 ? void 0 : options.duplex) ? { duplex: options.duplex } : {}));
       return {
-        path: cleanPath,
+        path: cleanPath2,
         id: data2.Id,
         fullPath: data2.Key
       };
@@ -83864,9 +83864,9 @@ var StorageFileApi = class extends BaseApiClient {
   */
   async uploadToSignedUrl(path5, token, fileBody, fileOptions) {
     var _this3 = this;
-    const cleanPath = _this3._removeEmptyFolders(path5);
+    const cleanPath2 = _this3._removeEmptyFolders(path5);
     return _this3.handleOperation(async () => {
-      const url2 = new URL(_this3._getRequestUrl("object/upload/sign", cleanPath));
+      const url2 = new URL(_this3._getRequestUrl("object/upload/sign", cleanPath2));
       url2.searchParams.set("token", token);
       let body;
       const options = mergeFileOptions(fileOptions);
@@ -83883,7 +83883,7 @@ var StorageFileApi = class extends BaseApiClient {
       }
       if (fileOptions === null || fileOptions === void 0 ? void 0 : fileOptions.headers) for (const [key, value] of Object.entries(fileOptions.headers)) headers = setHeader(headers, key, value);
       return {
-        path: cleanPath,
+        path: cleanPath2,
         fullPath: (await put(_this3.fetch, url2.toString(), body, _objectSpread22({ headers }, (options === null || options === void 0 ? void 0 : options.duplex) ? { duplex: options.duplex } : {}))).Key
       };
     });
@@ -87458,7 +87458,7 @@ async function googleJson(r) {
 
 // src/lib/google/ga4.ts
 var PAGE_SIZE = 1e5;
-async function runReport(o, startDate, endDate, dimensions, metrics) {
+async function runReport(o, startDate, endDate, dimensions, metrics, dimensionFilter) {
   const out = [];
   for (let offset = 0; ; offset += PAGE_SIZE) {
     const res = await googleJson({
@@ -87473,7 +87473,8 @@ async function runReport(o, startDate, endDate, dimensions, metrics) {
         metrics: metrics.map((name) => ({ name })),
         limit: PAGE_SIZE,
         offset,
-        keepEmptyRows: false
+        keepEmptyRows: false,
+        ...dimensionFilter ? { dimensionFilter } : {}
       }
     });
     const dims = res.dimensionHeaders?.map((h) => h.name) ?? dimensions;
@@ -87667,6 +87668,64 @@ function ga4RowsFor(rows) {
     };
   });
 }
+var KEY_EVENT_NAMES = ["whatsapp_click", "phone_click", "form_submit", "webmcp_quote_request", "email_click", "generate_lead"];
+var EVENT_DIMENSIONS = ["date", "eventName", "landingPage", "pagePath", "isKeyEvent"];
+var NOTSET_DIMENSIONS = ["date", "eventName"];
+var cleanPath = (p) => {
+  const v = p?.trim();
+  return !v || v === "(not set)" ? "(not set)" : normalizePath(v);
+};
+function ga4EventRowsFor(rows) {
+  return rows.map((r) => ({
+    date: ga4Date(r.date),
+    event_name: r.eventName || "(not set)",
+    landing_path: cleanPath(r.landingPage),
+    page_path: cleanPath(r.pagePath),
+    is_key_event: r.isKeyEvent === "true",
+    events: Number(r.eventCount) || 0
+  }));
+}
+function ga4NotSetRowsFor(rows) {
+  return rows.map((r) => ({
+    date: ga4Date(r.date),
+    event_name: r.eventName || "(not set)",
+    events: Number(r.eventCount) || 0,
+    sessions: Number(r.sessions) || 0
+  }));
+}
+async function syncKeyEvents(ctx, client, end2, earliest) {
+  const { data: data2, error: error62 } = await ctx.db.rpc("ga4_events_range");
+  if (error62) throw new Error(`Could not read the key-event date range: ${error62.message}`);
+  const r0 = data2 ?? {};
+  const ranges = planRanges({
+    end: end2,
+    earliest,
+    refreshDays: numParam(ctx.params, "refresh_days", 3, 1, 30),
+    chunkDays: 92,
+    first: r0.first ?? null,
+    last: r0.last ?? null,
+    addDays,
+    daysBetween,
+    chunk: chunkRange
+  });
+  const max = numParam(ctx.params, "event_ranges_per_run", 6, 1, 20);
+  const eventFilter = { filter: { fieldName: "eventName", inListFilter: { values: KEY_EVENT_NAMES } } };
+  const notSetFilter = { filter: { fieldName: "landingPage", stringFilter: { matchType: "EXACT", value: "(not set)" } } };
+  let rows = 0, done = 0;
+  for (const r of ranges.slice(0, max)) {
+    if (ctx.signal.aborted) break;
+    const events = ga4EventRowsFor(await runReport(client, r.start, r.end, EVENT_DIMENSIONS, ["eventCount"], eventFilter));
+    const notSet = ga4NotSetRowsFor(await runReport(client, r.start, r.end, NOTSET_DIMENSIONS, ["eventCount", "sessions"], notSetFilter));
+    if (ctx.dryRun) rows += events.length + notSet.length;
+    else {
+      rows += await ingestInBatches(ctx.db, "ingest_ga4_events", events, (b) => ({ p_rows: b }));
+      rows += await ingestInBatches(ctx.db, "ingest_ga4_notset", notSet, (b) => ({ p_rows: b }));
+    }
+    done++;
+    ctx.log("ga4_events_range_done", { start: r.start, end: r.end, kind: r.kind, events: events.length, not_set: notSet.length });
+  }
+  return { rows, ranges: done, remaining: Math.max(ranges.length - done, 0) };
+}
 var ga4Sync = async (ctx) => {
   const settings = await loadSettings(ctx.db);
   if (!settings.ga4_property_id) return { status: "skipped", summary: "GA4 property ID is not set in Settings" };
@@ -87697,28 +87756,49 @@ var ga4Sync = async (ctx) => {
   });
   const maxRanges = numParam(ctx.params, "max_ranges_per_run", 20, 1, 100);
   let rowsWritten = 0, done = 0, stopped = false;
+  let keyEvents = null, keyEventsError = null;
   try {
-    for (const r of ranges.slice(0, maxRanges)) {
-      if (ctx.signal.aborted) {
-        stopped = true;
-        break;
+    try {
+      for (const r of ranges.slice(0, maxRanges)) {
+        if (ctx.signal.aborted) {
+          stopped = true;
+          break;
+        }
+        const rows = ga4RowsFor(await runReport(client, r.start, r.end, DIMENSIONS, METRICS));
+        rowsWritten += ctx.dryRun ? rows.length : await ingestInBatches(ctx.db, "ingest_ga4", rows, (b) => ({ p_rows: b }));
+        done++;
+        ctx.log("ga4_range_done", { start: r.start, end: r.end, kind: r.kind, rows: rows.length });
       }
-      const rows = ga4RowsFor(await runReport(client, r.start, r.end, DIMENSIONS, METRICS));
-      rowsWritten += ctx.dryRun ? rows.length : await ingestInBatches(ctx.db, "ingest_ga4", rows, (b) => ({ p_rows: b }));
-      done++;
-      ctx.log("ga4_range_done", { start: r.start, end: r.end, kind: r.kind, rows: rows.length });
+    } catch (e) {
+      if (!ctx.signal.aborted) throw e;
+      stopped = true;
     }
-  } catch (e) {
-    if (!ctx.signal.aborted) throw e;
-    stopped = true;
+    if (!stopped && !ctx.signal.aborted && ctx.params.key_events !== false) {
+      try {
+        keyEvents = await syncKeyEvents(ctx, client, end2, earliest);
+      } catch (e) {
+        if (!ctx.signal.aborted) {
+          keyEventsError = e.message;
+          ctx.log("ga4_key_events_failed", { message: keyEventsError });
+        }
+      }
+    }
   } finally {
     await recordUsage(ctx.db, "google_ga4", "run_report", requests);
   }
   const remaining = Math.max(ranges.length - done, 0);
   return {
     status: stopped ? "partial" : "succeeded",
-    counts: { rows: rowsWritten, ranges_done: done, ranges_remaining: remaining, requests, through: end2 },
-    summary: `Imported ${done} date range(s) through ${end2}` + (remaining ? `; ${remaining} older range(s) continue next run` : "; history complete")
+    counts: {
+      rows: rowsWritten,
+      ranges_done: done,
+      ranges_remaining: remaining,
+      requests,
+      through: end2,
+      ...keyEvents ? { key_event_rows: keyEvents.rows, key_event_ranges_done: keyEvents.ranges, key_event_ranges_remaining: keyEvents.remaining } : {},
+      ...keyEventsError ? { key_events_error: keyEventsError } : {}
+    },
+    summary: `Imported ${done} date range(s) through ${end2}` + (remaining ? `; ${remaining} older range(s) continue next run` : "; history complete") + (keyEvents ? `; key events: ${keyEvents.ranges} range(s)${keyEvents.remaining ? `, ${keyEvents.remaining} older to go` : ""}` : "") + (keyEventsError ? "; key events failed (see counts)" : "")
   };
 };
 

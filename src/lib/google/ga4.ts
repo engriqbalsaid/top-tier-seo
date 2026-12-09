@@ -19,10 +19,13 @@ interface RunReportResponse {
 
 export type Ga4Row = Record<string, string>;
 
+/** A GA4 Data API FilterExpression (https://developers.google.com/analytics/devguides/reporting/data/v1/rest/v1beta/FilterExpression). */
+export type Ga4Filter = Record<string, unknown>;
+
 const PAGE_SIZE = 100_000; // API maximum
 
 /** Runs a report and returns rows as { dimensionOrMetricName: value }, following pagination. */
-export async function runReport(o: Ga4ClientOptions, startDate: string, endDate: string, dimensions: string[], metrics: string[]): Promise<Ga4Row[]> {
+export async function runReport(o: Ga4ClientOptions, startDate: string, endDate: string, dimensions: string[], metrics: string[], dimensionFilter?: Ga4Filter): Promise<Ga4Row[]> {
   const out: Ga4Row[] = [];
   for (let offset = 0; ; offset += PAGE_SIZE) {
     const res = await googleJson<RunReportResponse>({
@@ -32,7 +35,7 @@ export async function runReport(o: Ga4ClientOptions, startDate: string, endDate:
         dateRanges: [{ startDate, endDate }],
         dimensions: dimensions.map((name) => ({ name })),
         metrics: metrics.map((name) => ({ name })),
-        limit: PAGE_SIZE, offset, keepEmptyRows: false,
+        limit: PAGE_SIZE, offset, keepEmptyRows: false, ...(dimensionFilter ? { dimensionFilter } : {}),
       },
     });
     const dims = res.dimensionHeaders?.map((h) => h.name) ?? dimensions;
