@@ -81,13 +81,22 @@ export function priorityPages(statuses: PromptStatus[]): Map<string, string[]> {
 
 /** Gives questions without a target page (and not set by a person) the page that clearly matches their words. */
 export async function assignPromptTargets(db: SupabaseClient): Promise<{ checked: number; assigned: number }> {
-  const { data: prompts } = await db.from("ai_visibility_prompts").select("id, prompt, locale").is("target_page_id", null).is("target_method", null);
-  const list = (prompts ?? []) as { id: string; prompt: string; locale: string }[];
+  const { data: prompts } = await db.from("ai_visibility_prompts").select("id, prompt, locale, target_path").is("target_page_id", null).is("target_method", null);
+  const list = (prompts ?? []) as { id: string; prompt: string; locale: string; target_path?: string | null }[];
   if (!list.length) return { checked: 0, assigned: 0 };
   const { data: pages } = await db.from("seo_pages").select("id, path, locale, page_type, title, h1").is("removed_at", null).eq("in_sitemap", true).limit(5000);
+  const all = (pages ?? []) as PageLite[];
   let assigned = 0;
   for (const p of list) {
-    const m = textMatch(p.prompt, p.locale, (pages ?? []) as PageLite[]);
+    // a starter question's planned page wins, once the sitemap import has added it; until then nothing is guessed
+    if (p.target_path) {
+      const page = all.find((x) => x.path === p.target_path && x.locale === p.locale);
+      if (!page) continue;
+      const { error } = await db.from("ai_visibility_prompts").update({ target_page_id: page.id, target_method: "manual" }).eq("id", p.id);
+      if (!error) assigned++;
+      continue;
+    }
+    const m = textMatch(p.prompt, p.locale, all);
     if (!m) continue;
     const { error } = await db.from("ai_visibility_prompts").update({ target_page_id: m.page_id, target_method: "auto" }).eq("id", p.id);
     if (!error) assigned++;
