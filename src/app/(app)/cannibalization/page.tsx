@@ -11,6 +11,7 @@ import { Badge, Card, CardBody, EmptyState, PageHeader } from "@/components/ui";
 import { requireUser, roleAtLeast } from "@/lib/auth";
 import { fmtInt, fmtLongDate, fmtPct, fmtPos } from "@/lib/format";
 import { MAX_REFOCUS } from "@/lib/seo/cannibalization";
+import { DUP_REASONS, duplicatePairs, loadDupPages, mergeAdvice, mergePlans, type DupPage, type MergePlan } from "@/lib/seo/duplicates";
 import { FIX_IN_PROGRESS } from "@/lib/seo/fixes";
 import { PERIODS, parseFilters, periodRange } from "@/lib/periods";
 
@@ -79,6 +80,15 @@ export default async function CannibalizationPage({ searchParams }: { searchPara
   const crIds = [...fixes.values()].flatMap((x) => x.change_request_ids);
   const { data: crRows } = crIds.length ? await supabase.from("change_requests").select("id, title, status").in("id", crIds) : { data: [] };
   const crs = new Map(((crRows ?? []) as { id: string; title: string; status: string }[]).map((c) => [c.id, c]));
+  // competing pages that are duplicates of each other: dismissing is blocked and a 301 + merge is recommended instead
+  const dupPages = await loadDupPages(supabase, pg.rows.flatMap((r) => r.pages.map((p) => p.page_id))).catch(() => [] as DupPage[]);
+  const dupById = new Map(dupPages.map((p) => [p.id, p]));
+  const merges = new Map<string, MergePlan[]>();
+  for (const r of pg.rows) {
+    const own = r.pages.map((p) => dupById.get(p.page_id)).filter((p): p is DupPage => !!p);
+    const pairs = duplicatePairs(own);
+    if (pairs.length) merges.set(r.query_id, mergePlans(own, pairs, new Map(r.pages.map((p) => [p.page_id, Number(p.impressions)]))));
+  }
   const targets = new Map(((kwRows ?? []) as { normalized: string; locale: string; target_page_id: string }[]).map((k) => [`${k.normalized}|${k.locale}`, k.target_page_id]));
 
   return (
@@ -101,6 +111,7 @@ export default async function CannibalizationPage({ searchParams }: { searchPara
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
+                    {merges.has(r.query_id) && <Badge tone="error">duplicate pages</Badge>}
                     {r.dismissed ? <Badge>dismissed{r.dismissal_note ? `: ${r.dismissal_note}` : ""}</Badge>
                       : <Badge tone={r.severity >= 60 ? "error" : r.severity >= 35 ? "warning" : "neutral"}>severity {r.severity}</Badge>}
                   </div>
@@ -118,6 +129,32 @@ export default async function CannibalizationPage({ searchParams }: { searchPara
                     </li>
                   ))}
                 </ul>
+                {merges.has(r.query_id) && (
+                  <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-ink-800">
+                    <p className="font-medium text-ink-900">Recommended: 301 redirect + merge</p>
+                    <p className="mt-0.5 text-xs text-ink-600">
+                      {r.dismissed ? "This search was dismissed earlier, but some" : "Some"} of these pages are the same page under different URLs, so this search cannot be dismissed as intended.
+                      Keep one page, move anything unique into it and redirect the duplicates to it with a single 301 (English and Arabic together).
+                    </p>
+                    {merges.get(r.query_id)!.map((m) => (
+                      <div key={m.keep.page_id} className="mt-2">
+                        <p className="text-xs"><span className="font-medium text-ink-900">Keep</span> <bdi>{m.keep.path}</bdi></p>
+                        <ul className="mt-1 space-y-1 text-xs">
+                          {m.steps.map((st) => (
+                            <li key={st.page_id}>
+                              <bdi className="font-medium text-ink-900">{st.path}</bdi>: {mergeAdvice(st, m.keep.path)}
+                              <span className="block text-ink-500">Why: {st.reasons.map((x) => DUP_REASONS[x]).join("; ")}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                    <p className="mt-2 text-xs">
+                      <Link href="/technical#clusters" className="text-red-700 hover:underline">Technical audit → Duplicate URL clusters</Link> drafts one-hop 301s for old URLs as a change request.
+                      Removing a live page is a website change made by hand, after which its old URL appears there too.
+                    </p>
+                  </div>
+                )}
                 {fixes.get(r.query_id) && (() => {
                   const fx = fixes.get(r.query_id)!;
                   const main = r.pages.find((p) => p.page_id === fx.primary_page_id);
@@ -177,9 +214,12 @@ export default async function CannibalizationPage({ searchParams }: { searchPara
                 {canEdit && (
                   <ActionForm action={dismissCannibalization} hideSuccess className="mt-3 flex flex-wrap items-center gap-2">
                         <input type="hidden" name="query_id" value={r.query_id} />
+                        <input type="hidden" name="period" value={f.period === "7d" ? "28d" : f.period} />
                         {r.dismissed ? (
                           <><input type="hidden" name="undo" value="true" />
                             <SubmitButton variant="ghost" className="h-7 px-2 text-xs">Reopen</SubmitButton></>
+                        ) : merges.has(r.query_id) ? (
+                          <p className="text-xs text-ink-500">&ldquo;Dismiss as intended&rdquo; is not available for duplicate pages.</p>
                         ) : (
                           <><input name="note" placeholder="Why this is intended (optional)" aria-label="Reason" className="h-8 w-64 rounded-lg border border-ink-200 px-2 text-xs" />
                             <SubmitButton variant="secondary" className="h-8 px-2.5 text-xs">Dismiss as intended</SubmitButton></>

@@ -69,10 +69,12 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
         <FilterGroup basePath="/content" param="lang" options={LOCALES} current={f.locale} params={params} label="Language" />
       </FilterRow>
       <FixedPagesNote items={fixed} />
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
         <Stat label="Average score" value={`${avg} / 100`} hint={`${rows.length} pages`} />
         <Stat label="Pages under 60" value={fmtInt(rows.filter((r) => r.score < 60).length)} />
         <Stat label="Low click-through" value={fmtInt(counts.get("low_ctr") ?? 0)} hint="page 1 but few clicks" />
+        <Stat label="Duplicate or competing" value={fmtInt(rows.filter((r) => r.failed.includes("duplicate_content") || r.failed.includes("cannibalized")).length)}
+          hint={`${fmtInt(counts.get("duplicate_content") ?? 0)} duplicate · ${fmtInt(counts.get("cannibalized") ?? 0)} cannibalised`} />
         <Stat label="Near-page-1 gaps" value={fmtInt(rows.reduce((s, r) => s + r.striking_missing, 0))} hint="queries ranking 4–20 not covered" />
       </div>
 

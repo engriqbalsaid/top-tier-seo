@@ -73,14 +73,19 @@ const dubaiDayStart = (now: Date) => {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - 4 * 3_600_000).toISOString();
 };
 
+/** A new title does not fix these: a duplicate page is merged (301) or rewritten by a person, so automation leaves it alone. */
+export const NOT_AUTO_FIXABLE = new Set(["duplicate_content"]);
+
 /**
- * Pages worth fixing tonight: below the threshold, with search traffic and a title/description problem. Pages that
- * should be cited for an AI question but are not come first; then the biggest opportunity.
+ * Pages worth fixing tonight: below the threshold, with search traffic and a title/description problem, and not a
+ * duplicate of another page. Pages that should be cited for an AI question but are not come first; then the biggest
+ * opportunity.
  */
 export function pickPages(scores: Score[], threshold: number, exclude: Set<string>, aiPriority: ReadonlyMap<string, unknown> = new Map()): Score[] {
   const value = (s: Score) => Number(s.impressions) * (100 - s.score);
   return scores
-    .filter((s) => s.score < threshold && Number(s.impressions) > 0 && s.failed.some((f) => META_FIXABLE.has(f)) && !exclude.has(s.page_id))
+    .filter((s) => s.score < threshold && Number(s.impressions) > 0 && s.failed.some((f) => META_FIXABLE.has(f))
+      && !s.failed.some((f) => NOT_AUTO_FIXABLE.has(f)) && !exclude.has(s.page_id))
     .sort((a, b) => Number(aiPriority.has(b.page_id)) - Number(aiPriority.has(a.page_id)) || value(b) - value(a));
 }
 
@@ -115,7 +120,7 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   let mode = setting;
   const daily = Number(s?.automation_daily_pages ?? 5), threshold = Number(s?.automation_score_threshold ?? 85);
   const errors: { step: string; message: string }[] = [];
-  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, opportunity_titles: 0, opportunity_link_suggestions: 0, skipped: 0, links: 0, cost_usd: 0, cluster_pages_skipped: 0 };
+  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, opportunity_titles: 0, opportunity_link_suggestions: 0, skipped: 0, links: 0, cost_usd: 0, cluster_pages_skipped: 0, duplicate_pages_skipped: 0 };
   const opportunitiesOn = s?.automation_opportunities !== false;
   let aiPriority = new Map<string, string[]>();
   try { aiPriority = priorityPages(await promptStatuses(ctx.db)); } catch (e) { errors.push({ step: "ai_questions", message: (e as Error).message }); }
@@ -234,7 +239,9 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   if (client && last && remaining > 0) {
     const r = periodRange("3m", last);
     const { data: scores } = await ctx.db.rpc("content_scores", { p_from: r.from, p_to: r.to });
-    const candidates = pickPages((scores ?? []) as Score[], threshold, exclude, aiPriority);
+    const scored = (scores ?? []) as Score[];
+    counts.duplicate_pages_skipped = scored.filter((s) => s.score < threshold && s.failed.some((f) => NOT_AUTO_FIXABLE.has(f))).length;
+    const candidates = pickPages(scored, threshold, exclude, aiPriority);
     for (const cand of candidates) {
       if (remaining <= 0 || ctx.signal.aborted) break;
       counts.pages_checked++;

@@ -128243,9 +128243,10 @@ var dubaiDayStart = (now) => {
   const d = new Date(now.getTime() + 4 * 36e5);
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - 4 * 36e5).toISOString();
 };
+var NOT_AUTO_FIXABLE = /* @__PURE__ */ new Set(["duplicate_content"]);
 function pickPages(scores, threshold, exclude, aiPriority = /* @__PURE__ */ new Map()) {
   const value = (s) => Number(s.impressions) * (100 - s.score);
-  return scores.filter((s) => s.score < threshold && Number(s.impressions) > 0 && s.failed.some((f) => META_FIXABLE.has(f)) && !exclude.has(s.page_id)).sort((a, b) => Number(aiPriority.has(b.page_id)) - Number(aiPriority.has(a.page_id)) || value(b) - value(a));
+  return scores.filter((s) => s.score < threshold && Number(s.impressions) > 0 && s.failed.some((f) => META_FIXABLE.has(f)) && !s.failed.some((f) => NOT_AUTO_FIXABLE.has(f)) && !exclude.has(s.page_id)).sort((a, b) => Number(aiPriority.has(b.page_id)) - Number(aiPriority.has(a.page_id)) || value(b) - value(a));
 }
 async function advance(ctx, id, mode, note) {
   const steps = mode === "auto" ? ["pending_approval", "approved"] : ["pending_approval"];
@@ -128273,7 +128274,7 @@ var autoOptimize = async (ctx) => {
   let mode = setting;
   const daily = Number(s?.automation_daily_pages ?? 5), threshold = Number(s?.automation_score_threshold ?? 85);
   const errors2 = [];
-  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, opportunity_titles: 0, opportunity_link_suggestions: 0, skipped: 0, links: 0, cost_usd: 0, cluster_pages_skipped: 0 };
+  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, opportunity_titles: 0, opportunity_link_suggestions: 0, skipped: 0, links: 0, cost_usd: 0, cluster_pages_skipped: 0, duplicate_pages_skipped: 0 };
   const opportunitiesOn = s?.automation_opportunities !== false;
   let aiPriority = /* @__PURE__ */ new Map();
   try {
@@ -128435,7 +128436,9 @@ Written automatically for an SEO opportunity. ${evidence}`.slice(0, 4e3),
   if (client && last2 && remaining > 0) {
     const r = periodRange("3m", last2);
     const { data: scores } = await ctx.db.rpc("content_scores", { p_from: r.from, p_to: r.to });
-    const candidates = pickPages(scores ?? [], threshold, exclude, aiPriority);
+    const scored = scores ?? [];
+    counts.duplicate_pages_skipped = scored.filter((s2) => s2.score < threshold && s2.failed.some((f) => NOT_AUTO_FIXABLE.has(f))).length;
+    const candidates = pickPages(scored, threshold, exclude, aiPriority);
     for (const cand of candidates) {
       if (remaining <= 0 || ctx.signal.aborted) break;
       counts.pages_checked++;
