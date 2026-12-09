@@ -87,6 +87,30 @@ export const opportunitySchema = z.object({
   notes: optionalText(z.string().max(2000)),
 });
 
+const domainField = z.string().trim().toLowerCase().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/, "Enter a domain such as example.com");
+const httpsUrl = z.string().max(500).regex(/^https:\/\/[^\s]+$/, "Use a full https:// address");
+
+/** A person's decision on a backlink domain; "clear" removes it so the rules decide again. */
+export const domainReviewSchema = z.object({
+  domain: domainField,
+  decision: z.enum(["disavow", "keep", "clear"]),
+  note: optionalText(z.string().max(500)).optional(),
+});
+
+export const citationUpdateSchema = z.object({
+  id: z.uuid(),
+  status: z.enum(["todo", "submitted", "live", "not_suitable"]),
+  listing_url: optionalText(httpsUrl),
+  notes: optionalText(z.string().max(1000)),
+});
+
+export const citationAddSchema = z.object({
+  name: z.string().trim().min(2, "At least 2 characters").max(120),
+  url: optionalText(httpsUrl),
+  category: z.enum(["map", "directory", "chamber", "marketplace", "social", "partner"]),
+  description: optionalText(z.string().max(500)).optional(),
+});
+
 export const dismissSchema = z.object({ query_id: z.uuid(), note: optionalText(z.string().max(500)) });
 
 // ------------------------------------------------------------------ phase 4

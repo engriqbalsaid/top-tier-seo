@@ -87,7 +87,15 @@ check and Search Console differ by 10 places or more.
   Search Console. On a keyword's page, set its target page (the page that should rank), intent and group.
 * **Competitors:** add the domains you compete with. **Pause** a competitor to stop spending Moz rows on it
   without losing its history.
-* **Backlinks → Link gap:** record what you decide for each site (contacting, won, not suitable) with notes.
+* **Backlinks → Link gap:** record what you decide for each site (contacting, won, not suitable) with notes. Spam and
+  link-network domains are left out (listed under the table; **Keep** puts one back).
+* **Backlinks → Flagged toxic:** referring domains flagged by the rules (Moz spam score ≥ 30%, `.site`/`.cfd`/`.shop`,
+  "seo"/"backlink" in the name, link farms: 100+ links from one domain with DA under 20, link networks: links to 3+
+  competitors with DA under 10). Mark each **Keep** or **Disavow**, then **Download disavow.txt** and upload it yourself
+  in Search Console's disavow links tool, only if spammy links are a real problem. The dashboard never uploads it.
+* **Backlinks → Local citation opportunities:** maps, UAE directories, Dubai Chambers, marketplaces, social profiles and
+  supplier or brand partner pages, with a status and the listing address for each. "links to you" appears when Moz
+  already sees a link from that site. Add your suppliers' installer or applicator pages as you find them.
   Decisions are kept even when the list is refreshed.
 * **Cannibalization:** each case shows the competing pages and how impressions are split.
   * **Dismiss as intended** when the overlap is fine, e.g. a service page and its area page.
