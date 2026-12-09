@@ -63,21 +63,64 @@ export function metaWarnings(changes: MetaChange[]): string[] {
   });
 }
 
-/** The new seo-overrides.json text: existing entries kept, these pages set, keys sorted, stable formatting. */
-export function applyOverrides(currentText: string | null, changes: MetaChange[], ref: string): string {
-  let table: Record<string, Record<string, string>> = {};
-  if (currentText?.trim()) {
-    const parsed = JSON.parse(currentText);
+type OverrideTable = Record<string, Record<string, string>>;
+
+/**
+ * Reads seo-overrides.json. When an earlier merge dropped the "}," that closes an entry (in the old multi-line format,
+ * a conflict between two pages added next to each other left that line outside the conflict, so keeping both sides
+ * on GitHub dropped one), that one known defect is
+ * repaired, the same way the website's scripts/repair-seo-overrides.mjs does, so the next pull request rewrites a
+ * valid file. Anything else that is wrong still throws.
+ */
+export function parseOverrides(text: string): OverrideTable {
+  const asTable = (source: string): OverrideTable => {
+    const parsed = JSON.parse(source);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${OVERRIDES_FILE} is not a JSON object`);
-    table = parsed;
+    return parsed;
+  };
+  try {
+    return asTable(text);
+  } catch (e) {
+    const out: string[] = [];
+    for (const line of text.split("\n")) {
+      const previous = out[out.length - 1] ?? "";
+      if (/^ {2}"[^"]*": \{\s*$/.test(line) && /^ {4}"[^"]*": .*[^,{]\s*$/.test(previous)) out.push("  },");
+      out.push(line);
+    }
+    try { return asTable(out.join("\n")); } catch { throw e; }
   }
+}
+
+/**
+ * One line per page, keys sorted, with the comma at the start of each line after the first:
+ *
+ *   {
+ *     "/": {"title":"..."}
+ *   , "/ar": {"title":"..."}
+ *   }
+ *
+ * Two pull requests that add pages next to each other still conflict, but each side of the conflict is whole
+ * entries with their own commas, so resolving it on GitHub by keeping both sides gives valid JSON, wherever the pages
+ * sort (the first key is the home page "/", which nothing sorts before). In the old multi-line format the closing
+ * "}," sat outside the conflict and was lost, which broke the website's file in December 2026. The dashboard also
+ * rebuilds conflicted branches itself (rebuild-conflicts.ts).
+ */
+export function serializeOverrides(table: OverrideTable): string {
+  const keys = Object.keys(table).sort();
+  if (keys.length === 0) return "{}\n";
+  const lines = keys.map((k, i) => `${i === 0 ? "  " : ", "}${JSON.stringify(k)}: ${JSON.stringify(table[k])}`);
+  return `{\n${lines.join("\n")}\n}\n`;
+}
+
+/** The new seo-overrides.json text: existing entries kept, these pages set, keys sorted, one line per page. */
+export function applyOverrides(currentText: string | null, changes: MetaChange[], ref: string): string {
+  const table: OverrideTable = currentText?.trim() ? parseOverrides(currentText) : {};
   for (const c of changes) {
     // an H1 set by an earlier change stays unless this change sets a new one
     const h1 = c.proposed.h1?.trim() ?? table[overrideKey(c.path)]?.h1;
     table[overrideKey(c.path)] = { title: c.proposed.title.trim(), description: c.proposed.description.trim(), ...(h1 ? { h1 } : {}), ref };
   }
-  const sorted = Object.fromEntries(Object.keys(table).sort().map((k) => [k, table[k]]));
-  return `${JSON.stringify(sorted, null, 2)}\n`;
+  return serializeOverrides(table);
 }
 
 const mdCell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");

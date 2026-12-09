@@ -40,7 +40,7 @@ const BOT: Commit = { sha: "a1", parents: [{}], author: { login: "top-tier-seo[b
 const MERGE_BY_PERSON: Commit = { sha: "a2", parents: [{}, {}], author: { login: "engriqbalsaid", type: "User" }, commit: { message: "Merge branch 'main' into seo/cr-c1" } };
 const EDIT_BY_PERSON: Commit = { sha: "a3", parents: [{}], author: { login: "engriqbalsaid", type: "User" }, commit: { message: "Update seo-overrides.json" } };
 
-function gh(o: { mergeable?: boolean | null; commits?: Commit[] } = {}) {
+function gh(o: { mergeable?: boolean | null; commits?: Commit[]; headText?: string } = {}) {
   const calls: { method: string; url: string; body?: Record<string, unknown> }[] = [];
   let branchText = "{}", branchBlob = "blob-conflicted";   // the branch's file, as conflicted
   const f = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -52,6 +52,7 @@ function gh(o: { mergeable?: boolean | null; commits?: Commit[] } = {}) {
       mergeable: o.mergeable === undefined ? false : o.mergeable, created_at: "2026-12-08T08:00:00Z", head: { ref: "seo/cr-c1", sha: "head1" } });
     if (url === `${GH}/git/ref/heads/main`) return json({ object: { sha: "main2222222" } });
     if (url === `${GH}/compare/main...seo/cr-c1`) return json({ commits: o.commits ?? [BOT] });
+    if (url === `${GH}/contents/src/i18n/seo-overrides.json?ref=head1` && o.headText !== undefined) return json({ content: b64(o.headText), encoding: "base64", sha: "blob-head", size: 1 });
     if (url === `${GH}/contents/src/i18n/seo-overrides.json?ref=main`) return json({ content: b64(MAIN), encoding: "base64", sha: "blob-main", size: 1 });
     if (url === `${GH}/contents/src/i18n/seo-overrides.json?ref=seo%2Fcr-c1`) return json({ content: b64(branchText), encoding: "base64", sha: branchBlob, size: 1 });
     if (url === `${GH}/git/refs/heads/seo/cr-c1` && method === "PATCH") { branchText = MAIN; branchBlob = "blob-main"; return json({}); }
@@ -115,5 +116,21 @@ describe("pull requests with conflicts", () => {
     const { db } = crDb({ mode: "draft", createdBy: "person" }); const g = gh({ mergeable: true });
     expect((await changeRequests(ctx(db, g.f))).counts).toMatchObject({ waiting: 1, rebuilt: 0 });
     expect(g.calls.some((c) => c.url.includes("/compare/"))).toBe(false);
+  });
+
+  it("rebuilds a pull request without conflicts whose file a merge of main left as invalid JSON", async () => {
+    // GitHub's "Update branch" merged main cleanly but dropped the "}," between two entries
+    const broken = '{\n  "/a": {\n    "title": "A",\n    "ref": "x"\n  "/b": {\n    "title": "B",\n    "ref": "y"\n  }\n}\n';
+    const { db, ops } = crDb({ mode: "draft", createdBy: "person" }); const g = gh({ mergeable: true, commits: [BOT, MERGE_BY_PERSON], headText: broken });
+    const r = await changeRequests(ctx(db, g.f));
+    expect(r.counts).toMatchObject({ rebuilt: 1, failed: 0 });
+    const put = g.calls.find((c) => c.method === "PUT")!;
+    expect(() => JSON.parse(Buffer.from(String(put.body!.content), "base64").toString("utf8"))).not.toThrow();
+    expect((ops.find((o) => o.table === "change_requests")!.payload as Record<string, unknown>).status_note).toMatch(/had an invalid src\/i18n\/seo-overrides.json .*: rebuilt on the latest main/);
+  });
+
+  it("leaves a pull request alone when its file is valid", async () => {
+    const { db } = crDb({ mode: "draft", createdBy: "person" }); const g = gh({ mergeable: true, headText: MAIN });
+    expect((await changeRequests(ctx(db, g.f))).counts).toMatchObject({ waiting: 1, rebuilt: 0 });
   });
 });
