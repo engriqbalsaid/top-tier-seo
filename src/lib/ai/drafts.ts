@@ -5,7 +5,7 @@ import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { assertBudget, costOf, FALLBACK_BETA, MODEL, recordAiUsage, totalTokens } from "./claude";
-import { DRAFT_SYSTEM } from "./prompts";
+import { DRAFT_SYSTEM, FINAL_COPY_SYSTEM } from "./prompts";
 
 const Language = z.object({
   title: z.string().describe("SEO title, 30-60 characters"),
@@ -86,4 +86,66 @@ export async function writeDraft(client: Anthropic, db: SupabaseClient, admin: S
   if (response.stop_reason === "refusal") throw new Error("Claude declined to write this draft.");
   if (response.stop_reason === "max_tokens" || !response.parsed_output) throw new Error("The draft was incomplete; please try again.");
   return { draft: response.parsed_output, cost, model: response.model };
+}
+
+// ---------------------------------------------------------------- final copy for a draft's sections
+// A draft's sections are briefs ("what the section should cover"). Before they can go on the website, Claude writes
+// the finished paragraphs from the page's own facts; anything it cannot know stays as a visible [placeholder], which
+// the change form will not submit until a person fills it in.
+
+const SectionCopy = z.object({
+  heading: z.string(),
+  paragraphs: z.array(z.string()).describe("1-3 finished paragraphs, 40-150 words each, plain text"),
+});
+export const FinalCopySchema = z.object({
+  en: z.array(SectionCopy).describe("English sections, same order and number as the draft's English sections"),
+  ar: z.array(SectionCopy).describe("Arabic sections, same order and number as the draft's Arabic sections"),
+});
+export type FinalCopy = z.infer<typeof FinalCopySchema>;
+
+export interface FinalCopyInput {
+  path: string;
+  en: { sections: { heading: string; summary: string }[] };
+  ar: { sections: { heading: string; summary: string }[] };
+  enText: string;
+  arText: string;
+}
+
+export function finalCopyPrompt(d: FinalCopyInput): string {
+  const list = (s: { heading: string; summary: string }[]) => s.map((x, i) => `${i + 1}. ${x.heading}\n   Brief: ${x.summary}`);
+  return [
+    `Page: ${d.path}`,
+    "",
+    `English sections (${d.en.sections.length}):`, ...list(d.en.sections),
+    "",
+    `Arabic sections (${d.ar.sections.length}):`, ...list(d.ar.sections),
+    "",
+    "<english_page_text>", d.enText.slice(0, 7000), "</english_page_text>",
+    "",
+    "<arabic_page_text>", d.arText.slice(0, 7000) || "(not available)", "</arabic_page_text>",
+    "",
+    "Write the finished copy for every English and Arabic section.",
+  ].join("\n");
+}
+
+export async function writeFinalCopy(client: Anthropic, db: SupabaseClient, admin: SupabaseClient, input: FinalCopyInput): Promise<{ copy: FinalCopy; cost: number; model: string }> {
+  await assertBudget(db);
+  const response = await client.beta.messages.parse({
+    model: MODEL,
+    max_tokens: 16000,
+    betas: [FALLBACK_BETA],
+    fallbacks: "default",
+    output_config: { effort: "high", format: betaZodOutputFormat(FinalCopySchema) },
+    system: FINAL_COPY_SYSTEM,
+    messages: [{ role: "user", content: finalCopyPrompt(input) }],
+  });
+  const cost = costOf(response.model, response.usage);
+  await recordAiUsage(admin, "content_final_copy", totalTokens(response.usage), cost);
+  if (response.stop_reason === "refusal") throw new Error("Claude declined to write this copy.");
+  if (response.stop_reason === "max_tokens" || !response.parsed_output) throw new Error("The copy was incomplete; please try again.");
+  const copy = response.parsed_output;
+  if (copy.en.length !== input.en.sections.length || copy.ar.length !== input.ar.sections.length) {
+    throw new Error("The copy did not match the draft's sections; please try again.");
+  }
+  return { copy, cost, model: response.model };
 }

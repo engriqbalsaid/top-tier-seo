@@ -172,6 +172,36 @@ describe("change_requests job", () => {
     expect(ops.find((o) => o.table === "activity_logs")!.payload).toMatchObject({ actor_type: "system", action: "change_request.pr_opened" });
   });
 
+  it("adds approved page copy, and refuses copy that repeats another page's sentence", async () => {
+    const EN = "Our technicians service split, ducted and central air conditioning units in villas and apartments across Dubai every day.";
+    const AR = "يقوم فنيونا بصيانة المكيفات المنفصلة والمركزية في الفلل والشقق في جميع أنحاء دبي كل يوم دون استثناء.";
+    const withCopy = () => changes().map((c) => ({ ...c, page_type: "service", proposed: { ...c.proposed, intro: [c.locale === "en" ? EN : AR] } }));
+    const run = async (other: Record<string, unknown>) => {
+      const { db, ops } = fakeDb([cr({ status: "approved", changes: withCopy() })]);
+      const existing = JSON.stringify({ "/about": other }) + "\n";
+      const { f, calls } = fakeFetch((url, method) => {
+        if (url.endsWith("/access_tokens")) return json({ token: "t" });
+        if (url === `${GH}/git/ref/heads/main`) return json({ object: { sha: "main-sha" } });
+        if (url === `${GH}/git/ref/heads/seo%2Fcr-0d3c7a2e`) return json({ message: "Not Found" }, 404);
+        if (url.startsWith(`${GH}/contents/src/i18n/seo-overrides.json?ref=`)) return json({ content: b64(existing), encoding: "base64", sha: "blob" });
+        if (url === `${GH}/git/refs` && method === "POST") return json({ ref: "refs/heads/seo/cr-0d3c7a2e" }, 201);
+        if (url === `${GH}/contents/src/i18n/seo-overrides.json` && method === "PUT") return json({ content: {} });
+        if (url.startsWith(`${GH}/pulls?state=open`)) return json([]);
+        if (url === `${GH}/pulls` && method === "POST") return json({ number: 151, html_url: "https://github.com/engriqbalsaid/top-tier/pull/151", state: "open", merged: false, merged_at: null, head: { ref: "seo/cr-0d3c7a2e" } }, 201);
+        return null;
+      });
+      await changeRequests(ctx(db, f));
+      return { ops, calls };
+    };
+    const ok = await run({ title: "About Top Tier in Dubai" });
+    const put = ok.calls.find((c) => c.method === "PUT")!.body as { content: string };
+    expect(JSON.parse(Buffer.from(put.content, "base64").toString())["/services/ac-maintenance-repair-dubai"].intro).toEqual([EN]);
+    expect(ok.calls.find((c) => c.url === `${GH}/pulls` && c.method === "POST")!.body).toMatchObject({ title: expect.stringMatching(/page copy/) });
+    const copied = await run({ title: "About Top Tier in Dubai", intro: [EN] });
+    expect(copied.calls.some((c) => c.method === "PUT")).toBe(false);
+    expect(copied.ops[0].payload).toMatchObject({ status: "failed", error: expect.stringMatching(/repeats a sentence from \/about/) });
+  });
+
   it("fails clearly when the website has no overrides file yet", async () => {
     const { db, ops } = fakeDb([cr({ status: "approved" })]);
     const { f } = fakeFetch((url) => url.endsWith("/access_tokens") ? json({ token: "t" })

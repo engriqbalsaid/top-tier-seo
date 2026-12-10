@@ -6,7 +6,8 @@ import { z } from "zod";
 import { requireRole } from "@/lib/auth";
 import { buildLinkChanges, buildMetaChanges } from "@/lib/changes/build";
 import { linkProblems } from "@/lib/changes/links";
-import { metaProblems, type MetaChange } from "@/lib/changes/meta";
+import { readChangeForm } from "@/lib/changes/form";
+import { hasBody, metaProblems, type MetaChange } from "@/lib/changes/meta";
 import { changeProblems } from "@/lib/changes/problems";
 import type { ActionState } from "./types";
 
@@ -26,27 +27,35 @@ function read(formData: FormData) {
   });
 }
 
-/** Creates a draft change request (titles and descriptions, EN + AR). Nothing is sent anywhere yet. */
+/** A change request's name in the list, from what it changes. */
+function changeTitle(changes: MetaChange[], path: string): string {
+  const body = changes.some((c) => hasBody(c.proposed)), h1 = changes.some((c) => c.proposed.h1 !== undefined);
+  return `${body ? "Page copy" : h1 ? "Title, description and H1" : "Title and description"}: ${path}`;
+}
+
+/** Creates a draft change request (title, description and the ticked H1 / page copy, EN + AR). Nothing is sent anywhere yet. */
 export async function createChangeRequest(_: ActionState, formData: FormData): Promise<ActionState> {
   const ctx = await requireRole("editor");
   if (ctx.error) return { ok: false, message: ctx.error };
   const f = read(formData);
   if (!f.success) return { ok: false, message: "Please fill in all fields." };
-  const built = await buildMetaChanges(ctx.supabase, f.data.page_id, {
-    en: { title: f.data.en_title, description: f.data.en_description }, ar: { title: f.data.ar_title, description: f.data.ar_description } });
+  const form = readChangeForm(formData);
+  if ("error" in form) return { ok: false, message: form.error };
+  const built = await buildMetaChanges(ctx.supabase, f.data.page_id, form);
   if ("error" in built) return { ok: false, message: built.error };
   const problems = metaProblems(built.changes);
   if (problems.length) return { ok: false, message: problems.join(" ") };
 
   const draftId = f.data.content_draft_id || null;
   const { data, error } = await ctx.supabase.from("change_requests").insert({
-    title: `Title and description: ${built.enPath}`, reason: f.data.reason, page_id: built.mainPageId, changes: built.changes,
+    title: changeTitle(built.changes, built.enPath), reason: f.data.reason, page_id: built.mainPageId, changes: built.changes,
     source: draftId ? "content_draft" : "manual", content_draft_id: draftId, created_by: ctx.user.id,
   }).select("id").single();
   if (error) {
     return { ok: false, message: error.code === "23505" ? "This page already has an open change request. Finish or close it first." : `Could not save: ${error.message}` };
   }
-  await ctx.supabase.rpc("log_activity", { p_module: "approvals", p_action: "change_request.created", p_entity_type: "change_request", p_entity_id: data.id, p_details: { page: built.enPath } });
+  await ctx.supabase.rpc("log_activity", { p_module: "approvals", p_action: "change_request.created", p_entity_type: "change_request", p_entity_id: data.id,
+    p_details: { page: built.enPath, ...(built.changes.some((c) => hasBody(c.proposed)) ? { page_copy: true } : {}) } });
   revalidatePath("/approvals");
   redirect(`/approvals?cr=${data.id}`);
 }
@@ -58,17 +67,14 @@ export async function updateChangeRequest(_: ActionState, formData: FormData): P
   const id = z.uuid().safeParse(formData.get("id"));
   const f = read(formData);
   if (!id.success || !f.success) return { ok: false, message: "Please fill in all fields." };
-  // the form edits title and description; an H1 already in the draft (written by the automation) is kept
-  const { data: existing } = await ctx.supabase.from("change_requests").select("changes").eq("id", id.data).maybeSingle();
-  const h1 = (locale: string) => ((existing?.changes ?? []) as MetaChange[]).find((c) => c.locale === locale)?.proposed.h1;
-  const keep = (locale: string) => (h1(locale) !== undefined ? { h1: h1(locale) } : {});
-  const built = await buildMetaChanges(ctx.supabase, f.data.page_id, {
-    en: { title: f.data.en_title, description: f.data.en_description, ...keep("en") },
-    ar: { title: f.data.ar_title, description: f.data.ar_description, ...keep("ar") } });
+  // the form carries every part (an H1 written by the automation is shown ticked, so it is kept unless unticked)
+  const form = readChangeForm(formData);
+  if ("error" in form) return { ok: false, message: form.error };
+  const built = await buildMetaChanges(ctx.supabase, f.data.page_id, form);
   if ("error" in built) return { ok: false, message: built.error };
   const problems = metaProblems(built.changes);
   if (problems.length) return { ok: false, message: problems.join(" ") };
-  const { data, error } = await ctx.supabase.from("change_requests").update({ changes: built.changes, reason: f.data.reason })
+  const { data, error } = await ctx.supabase.from("change_requests").update({ changes: built.changes, reason: f.data.reason, title: changeTitle(built.changes, built.enPath) })
     .eq("id", id.data).eq("status", "draft").select("id");
   if (error || !data?.length) return { ok: false, message: error?.message ?? "Only a draft can be edited." };
   revalidatePath("/approvals");

@@ -1,5 +1,6 @@
-// Title / meta description change requests: validation, the edit to the website's src/i18n/seo-overrides.json,
-// the pull request text and the live check. Pure functions (runner-safe, unit-tested).
+// Page change requests (title, meta description, H1 and, on service and sub-service pages, body copy: intro,
+// extra sections and FAQs): validation, the edit to the website's src/i18n/seo-overrides.json, the pull request text
+// and the live check. Pure functions (runner-safe, unit-tested).
 import * as cheerio from "cheerio";
 
 export const OVERRIDES_FILE = "src/i18n/seo-overrides.json";
@@ -8,15 +9,77 @@ export const TITLE_MIN = 10, TITLE_MAX = 70, TITLE_IDEAL = 58;
 export const DESC_MIN = 50, DESC_MAX = 170;
 export const H1_MIN = 10, H1_MAX = 90;
 
-/** h1 is optional: a change can leave the page's visible heading as it is. */
-export interface MetaText { title: string; description: string; h1?: string }
+// Body copy limits, the same as the website's check (src/i18n/seo-overrides.ts).
+export const INTRO_MAX_PARAGRAPHS = 3, SECTIONS_MAX = 4, SECTION_PARAGRAPHS_MAX = 4, FAQS_MAX = 6;
+export const PARAGRAPH_MIN = 80, PARAGRAPH_MAX = 1200;
+export const HEADING_MIN = 5, HEADING_MAX = 90, QUESTION_MIN = 10, QUESTION_MAX = 160, ANSWER_MIN = 40, ANSWER_MAX = 700;
+/** Page types whose body copy the website lets the dashboard change. */
+export const BODY_PAGE_TYPES = ["service", "sub_service"] as const;
+// Plain text only: no HTML or link markup, and no unfilled [placeholders] or "..." left from a draft.
+const FORBIDDEN = /[<>{}[\]]|\.\.\.|…/;
+// Titles, descriptions and H1s: no [placeholders] or "..." left from a draft.
+const UNFILLED = /\[[^\]]*\]|\.\.\.|…/;
+const ARABIC = /[؀-ۿ]/;
+
+export interface BodySection { heading: string; paragraphs: string[] }
+export interface BodyFaq { question: string; answer: string }
+/**
+ * h1 and the body parts are optional: a change can leave them as they are. On the website the intro replaces the
+ * page's opening paragraph(s), sections are added after the page's own sections, and FAQs come before its own FAQs.
+ */
+export interface MetaText {
+  title: string; description: string; h1?: string;
+  intro?: string[]; sections?: BodySection[]; faqs?: BodyFaq[];
+}
+export const BODY_PARTS = ["intro", "sections", "faqs"] as const;
 export interface MetaChange {
   page_id: string;
   path: string;            // public path, as in seo_pages
   url: string;
   locale: "en" | "ar";
+  page_type?: string;      // set on changes created since body copy was added
   current: MetaText;
   proposed: MetaText;
+}
+
+export const hasBody = (t: MetaText) => BODY_PARTS.some((p) => t[p] !== undefined);
+
+/** Headings and questions compared the way the website does (letters and digits only). */
+const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+function bodyProblems(lang: string, ar: boolean, t: MetaText): string[] {
+  const out: string[] = [];
+  const text = (where: string, s: string, min: number, max: number) => {
+    const v = (s ?? "").trim();
+    if (v.length < min || v.length > max) out.push(`${lang} ${where} must be ${min}-${max} characters (now ${v.length}).`);
+    if (FORBIDDEN.test(v)) out.push(`${lang} ${where} still has a [placeholder], "..." or < > { }: fill it in or leave that part out.`);
+    if (ar && v && !ARABIC.test(v)) out.push(`${lang} ${where} must be written in Arabic.`);
+  };
+  if (t.intro !== undefined) {
+    if (t.intro.length < 1 || t.intro.length > INTRO_MAX_PARAGRAPHS) out.push(`${lang} intro must have 1-${INTRO_MAX_PARAGRAPHS} paragraphs.`);
+    t.intro.forEach((p, i) => text(`intro paragraph ${i + 1}`, p, PARAGRAPH_MIN, PARAGRAPH_MAX));
+  }
+  if (t.sections !== undefined) {
+    if (t.sections.length < 1 || t.sections.length > SECTIONS_MAX) out.push(`${lang}: add 1-${SECTIONS_MAX} sections (now ${t.sections.length}).`);
+    t.sections.forEach((s, i) => {
+      text(`section ${i + 1} heading`, s.heading, HEADING_MIN, HEADING_MAX);
+      if (s.paragraphs.length < 1 || s.paragraphs.length > SECTION_PARAGRAPHS_MAX) out.push(`${lang} section ${i + 1} must have 1-${SECTION_PARAGRAPHS_MAX} paragraphs.`);
+      s.paragraphs.forEach((p, j) => text(`section ${i + 1} paragraph ${j + 1}`, p, PARAGRAPH_MIN, PARAGRAPH_MAX));
+    });
+    const h = t.sections.map((s) => norm(s.heading));
+    if (new Set(h).size !== h.length) out.push(`${lang} section headings must be different.`);
+  }
+  if (t.faqs !== undefined) {
+    if (t.faqs.length < 1 || t.faqs.length > FAQS_MAX) out.push(`${lang}: add 1-${FAQS_MAX} FAQs (now ${t.faqs.length}).`);
+    t.faqs.forEach((f, i) => {
+      text(`FAQ ${i + 1} question`, f.question, QUESTION_MIN, QUESTION_MAX);
+      text(`FAQ ${i + 1} answer`, f.answer, ANSWER_MIN, ANSWER_MAX);
+      if (!/[?؟]$/.test(f.question.trim())) out.push(`${lang} FAQ ${i + 1} question must end with a question mark.`);
+    });
+    const q = t.faqs.map((f) => norm(f.question));
+    if (new Set(q).size !== q.length) out.push(`${lang} FAQ questions must be different.`);
+  }
+  return out;
 }
 
 /** Key used in seo-overrides.json: the decoded public path without a trailing slash or query. */
@@ -44,10 +107,46 @@ export function metaProblems(changes: MetaChange[]): string[] {
     if (h !== undefined && (h.length < H1_MIN || h.length > H1_MAX)) out.push(`${lang} H1 must be ${H1_MIN}-${H1_MAX} characters (now ${h.length}).`);
     if (h !== undefined && c.locale === "ar" && !/[؀-ۿ]/.test(h)) out.push("The Arabic H1 must be written in Arabic.");
     if (h !== undefined && /[<>]/.test(h)) out.push(`${lang} H1 must not contain < or >.`);
-    if (t === c.current.title.trim() && d === c.current.description.trim() && (h === undefined || h === (c.current.h1 ?? "").trim())) out.push(`${lang}: nothing changes.`);
+    if (UNFILLED.test(t + " " + d + " " + (h ?? ""))) out.push(`${lang} title, description or H1 still has a [placeholder] or "...": fill it in.`);
+    const body = hasBody(c.proposed);
+    if (body && !(BODY_PAGE_TYPES as readonly string[]).includes(c.page_type ?? "")) {
+      out.push(`${lang}: body copy (intro, sections, FAQs) can only be changed on service and sub-service pages.`);
+    }
+    if (body) out.push(...bodyProblems(lang, c.locale === "ar", c.proposed));
+    if (!body && t === c.current.title.trim() && d === c.current.description.trim() && (h === undefined || h === (c.current.h1 ?? "").trim())) out.push(`${lang}: nothing changes.`);
   }
   if (changes.some((c) => c.proposed.h1 !== undefined) && !changes.every((c) => c.proposed.h1 !== undefined)) {
     out.push("An H1 change needs the English and the Arabic H1 together.");
+  }
+  const [a, b] = [changes.find((c) => c.locale === "en")?.proposed, changes.find((c) => c.locale === "ar")?.proposed];
+  if (a && b) {
+    for (const part of BODY_PARTS) {
+      const x = a[part], y = b[part];
+      const name = part === "faqs" ? "FAQs" : part;
+      if ((x === undefined) !== (y === undefined)) out.push(`The ${name} must change on the English and the Arabic page together.`);
+      else if (part !== "intro" && x && y && x.length !== y.length) out.push(`The English and Arabic pages need the same number of ${name}.`);
+    }
+  }
+  return out;
+}
+
+/** Sentences of 40+ characters in body copy (the website rejects a sentence repeated on another page). */
+function bodySentences(e: OverrideEntry): string[] {
+  const all = [...(e.intro ?? []), ...(e.sections ?? []).flatMap((s) => s.paragraphs ?? []), ...(e.faqs ?? []).map((f) => f.answer)];
+  return all.flatMap((p) => String(p).split(/(?<=[.!?؟。])\s+/)).map(norm).filter((x) => x.length >= 40);
+}
+
+/** Body-copy sentences on these pages that another page of the overrides file already uses (the website's check fails). */
+export function repeatedSentences(table: OverrideTable, paths: string[]): string[] {
+  const mine = new Set(paths.map(overrideKey));
+  const elsewhere = new Map<string, string>();
+  for (const [key, e] of Object.entries(table)) if (!mine.has(key)) for (const x of bodySentences(e)) elsewhere.set(x, key);
+  const out: string[] = [];
+  for (const key of mine) {
+    for (const x of new Set(bodySentences(table[key] ?? {}))) {
+      const other = elsewhere.get(x);
+      if (other) out.push(`${key} repeats a sentence from ${other} ("${x.slice(0, 60)}"). Each page needs its own wording.`);
+    }
   }
   return out;
 }
@@ -63,7 +162,11 @@ export function metaWarnings(changes: MetaChange[]): string[] {
   });
 }
 
-type OverrideTable = Record<string, Record<string, string>>;
+export interface OverrideEntry {
+  title?: string; description?: string; h1?: string;
+  intro?: string[]; sections?: BodySection[]; faqs?: BodyFaq[]; ref?: string;
+}
+export type OverrideTable = Record<string, OverrideEntry>;
 
 /**
  * Reads seo-overrides.json. When an earlier merge dropped the "}," that closes an entry (in the old multi-line format,
@@ -112,13 +215,30 @@ export function serializeOverrides(table: OverrideTable): string {
   return `{\n${lines.join("\n")}\n}\n`;
 }
 
+/** Body copy trimmed, empty paragraphs dropped (only the parts this change sets). */
+export function cleanBody(t: MetaText): Pick<MetaText, "intro" | "sections" | "faqs"> {
+  const paras = (ps: string[]) => ps.map((p) => p.trim()).filter(Boolean);
+  return {
+    ...(t.intro !== undefined ? { intro: paras(t.intro) } : {}),
+    ...(t.sections !== undefined ? { sections: t.sections.map((x) => ({ heading: x.heading.trim(), paragraphs: paras(x.paragraphs) })) } : {}),
+    ...(t.faqs !== undefined ? { faqs: t.faqs.map((f) => ({ question: f.question.trim(), answer: f.answer.trim() })) } : {}),
+  };
+}
+
 /** The new seo-overrides.json text: existing entries kept, these pages set, keys sorted, one line per page. */
 export function applyOverrides(currentText: string | null, changes: MetaChange[], ref: string): string {
   const table: OverrideTable = currentText?.trim() ? parseOverrides(currentText) : {};
   for (const c of changes) {
-    // an H1 set by an earlier change stays unless this change sets a new one
-    const h1 = c.proposed.h1?.trim() ?? table[overrideKey(c.path)]?.h1;
-    table[overrideKey(c.path)] = { title: c.proposed.title.trim(), description: c.proposed.description.trim(), ...(h1 ? { h1 } : {}), ref };
+    const key = overrideKey(c.path), old = table[key] ?? {};
+    // an H1 or body copy set by an earlier change stays unless this change sets new ones
+    const h1 = c.proposed.h1?.trim() ?? old.h1;
+    const body = cleanBody(c.proposed);
+    const entry: OverrideEntry = { title: c.proposed.title.trim(), description: c.proposed.description.trim(), ...(h1 ? { h1 } : {}) };
+    for (const part of BODY_PARTS) {
+      const v = body[part] ?? old[part];
+      if (v !== undefined) (entry as Record<string, unknown>)[part] = v;
+    }
+    table[key] = { ...entry, ref };
   }
   return serializeOverrides(table);
 }
@@ -128,11 +248,18 @@ const mdCell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
 export function pullRequestText(cr: { id: string; title: string; reason: string; changes: MetaChange[]; approvedBy?: string | null }, appUrl?: string) {
   const en = cr.changes.find((c) => c.locale === "en");
   const withH1 = cr.changes.some((c) => c.proposed.h1 !== undefined);
-  const title = `SEO: title, description${withH1 ? " and H1" : ""} for ${en?.path ?? cr.changes[0].path}`.replace(", description for", " and description for").slice(0, 120);
+  const withBody = cr.changes.some((c) => hasBody(c.proposed));
+  const parts = ["title", "description", ...(withH1 ? ["H1"] : []), ...(withBody ? ["page copy"] : [])];
+  const what = `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  const title = `SEO: ${what} for ${en?.path ?? cr.changes[0].path}`.slice(0, 120);
+  const short = (s: string) => mdCell(s.length > 160 ? `${s.slice(0, 157).trimEnd()}…` : s);
   const rows = cr.changes.flatMap((c) => [
     `| ${c.locale.toUpperCase()} | Title | ${mdCell(c.current.title || "–")} | ${mdCell(c.proposed.title)} |`,
     `| ${c.locale.toUpperCase()} | Description | ${mdCell(c.current.description || "–")} | ${mdCell(c.proposed.description)} |`,
     ...(c.proposed.h1 !== undefined ? [`| ${c.locale.toUpperCase()} | H1 | ${mdCell(c.current.h1 || "–")} | ${mdCell(c.proposed.h1)} |`] : []),
+    ...(c.proposed.intro ?? []).map((p, i) => `| ${c.locale.toUpperCase()} | Intro ¶${i + 1} | ${i === 0 ? "page's own intro" : "–"} | ${short(p)} |`),
+    ...(c.proposed.sections ?? []).map((x, i) => `| ${c.locale.toUpperCase()} | New section ${i + 1} | – | **${mdCell(x.heading)}** (${x.paragraphs.length} paragraph${x.paragraphs.length === 1 ? "" : "s"}) |`),
+    ...(c.proposed.faqs ?? []).map((f, i) => `| ${c.locale.toUpperCase()} | New FAQ ${i + 1} | – | ${short(f.question)} |`),
   ]);
   const body = [
     `Approved change request **${mdCell(cr.title)}** from the Top Tier SEO dashboard.`,
@@ -144,6 +271,7 @@ export function pullRequestText(cr: { id: string; title: string; reason: string;
     "",
     `Pages: ${cr.changes.map((c) => c.url).join(" · ")}`,
     "",
+    withBody ? "Page copy: the intro replaces the page's opening paragraph(s); new sections go after the page's own sections; new FAQs go before its own FAQs (and into the FAQ schema). The full text is in the diff.\n" : "",
     `Only \`${OVERRIDES_FILE}\` changes (English and Arabic together). Nothing is live until this pull request is merged;`,
     "after the deploy the dashboard checks both pages and marks the change verified.",
     appUrl ? `\nChange request: ${appUrl.replace(/\/$/, "")}/approvals?cr=${cr.id}` : "",
@@ -152,12 +280,21 @@ export function pullRequestText(cr: { id: string; title: string; reason: string;
 }
 
 /** What a live page shows, and whether it matches the proposal. */
-export function checkLive(html: string, c: MetaChange): { title: string; description: string; h1: string; ok: boolean } {
+export function checkLive(html: string, c: MetaChange): { title: string; description: string; h1: string; ok: boolean; missing?: string[] } {
   const $ = cheerio.load(html);
   const title = $("head title").first().text().trim();
   const description = ($('head meta[name="description"]').attr("content") ?? "").trim();
   const h1 = $("h1").first().text().replace(/\s+/g, " ").trim();
+  // body copy: every intro paragraph, section heading and FAQ question appears in the visible page
+  $("script, style, noscript, template").remove();
+  const page = norm($("body").text());
+  const body = cleanBody(c.proposed);
+  const missing = [
+    ...(body.intro ?? []).map((p, i) => [`intro paragraph ${i + 1}`, p]),
+    ...(body.sections ?? []).map((x) => [`section "${x.heading}"`, x.heading]),
+    ...(body.faqs ?? []).map((f) => [`FAQ "${f.question}"`, f.question]),
+  ].filter(([, text]) => !page.includes(norm(text))).map(([what]) => what);
   const ok = title.startsWith(c.proposed.title.trim()) && description === c.proposed.description.trim() &&
-    (c.proposed.h1 === undefined || h1 === c.proposed.h1.trim());
-  return { title, description, h1, ok };
+    (c.proposed.h1 === undefined || h1 === c.proposed.h1.trim()) && missing.length === 0;
+  return { title, description, h1, ok, ...(hasBody(c.proposed) ? { missing } : {}) };
 }
