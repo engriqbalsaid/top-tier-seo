@@ -13,7 +13,7 @@ Search Console data from phase 2.
 | Job | Schedule (Dubai) | Needs | What it does |
 |---|---|---|---|
 | `moz_weekly` | Sun 09:00 | `MOZ_API_TOKEN` | DA / spam score / linking root domains for your site and each active competitor; your linking domains; each competitor's linking domains; volume and difficulty for keywords without fresh metrics; keyword ideas for your top tracked keywords |
-| `rank_tracking` | daily 06:00 | `SERPER_API_KEY` (optional) | One Google search per tracked keyword (UAE, Dubai, English or Arabic): your position and each competitor's, plus SERP features |
+| `rank_tracking` | daily 06:00 | `SERPER_API_KEY` (optional) | One Google search per tracked keyword and results page (UAE, Dubai, English or Arabic): your position and each competitor's, SERP features, and every result in the top 30 (kept 120 days). Then adds competitors found above you (see below) |
 
 Put both keys in the **web app's environment variables** (for *Run now* and the cron web endpoint), and also in the
 cron env file if you use the standalone runner. See `docs/HOSTINGER.md` section 3.
@@ -86,7 +86,12 @@ check and Search Console differ by 10 places or more.
 * **Keywords:** add keywords (one per line, English or Arabic), or click **Track** on queries suggested from
   Search Console. On a keyword's page, set its target page (the page that should rank), intent and group.
 * **Competitors:** add the domains you compete with. **Pause** a competitor to stop spending Moz rows on it
-  without losing its history.
+  without losing its history. After each daily rank check, sites that rank above your page on 3 or more tracked
+  keywords (where you rank) are added automatically, marked *found automatically*, up to 10 (task params
+  `max_auto_competitors`, `auto_competitor_min_keywords`; 0 turns it off). Directories and social sites
+  (Facebook, Dubizzle, Yellow Pages, government sites…) are listed separately and never added. **Not a competitor** /
+  **Ignore** pauses a site and stops it from being added again; nothing is deleted. Each keyword's page lists the
+  sites above you in Google Dubai from the latest check.
 * **Backlinks → Link gap:** record what you decide for each site (contacting, won, not suitable) with notes. Spam and
   link-network domains are left out (listed under the table; **Keep** puts one back).
 * **Backlinks → Flagged toxic:** referring domains flagged by the rules (Moz spam score ≥ 30%, `.site`/`.cfd`/`.shop`,

@@ -86,14 +86,47 @@ export async function trackQuery(_: ActionState, formData: FormData): Promise<Ac
 export async function addCompetitor(_: ActionState, formData: FormData): Promise<ActionState> {
   const ctx = await requireRole("editor");
   if (ctx.error) return { ok: false, message: ctx.error };
-  const parsed = competitorSchema.safeParse(Object.fromEntries(formData));
+  // the name is optional and absent when a site is added from the "above you in Google" list
+  const parsed = competitorSchema.safeParse({ domain: formData.get("domain"), name: formData.get("name") ?? null });
   if (!parsed.success) return { ok: false, message: "Please correct the form.", fieldErrors: fieldErrors(parsed.error) };
   if (parsed.data.domain === "toptiertechservices.com") return { ok: false, message: "That is your own site.", fieldErrors: { domain: "That is your own site." } };
   const { data, error } = await ctx.supabase.from("competitors").insert({ ...parsed.data, created_by: ctx.user.id }).select("id").single();
   if (error) return { ok: false, message: dbError(error) };
+  // Adding a domain by hand overrides an earlier "ignore"; its positions are filled in from stored Google results.
+  await ctx.supabase.from("competitor_ignored_domains").delete().eq("domain", parsed.data.domain);
+  await ctx.supabase.rpc("backfill_competitor_positions", { p_competitor_id: data.id, p_days: 28 });
   await log(ctx, "competitors", "competitor.added", "competitor", data.id, parsed.data);
   revalidatePath("/competitors");
   return { ok: true, message: `Added ${parsed.data.domain}. Moz data appears after the next weekly run.` };
+}
+
+/** Rules a domain out as a competitor: it is never added automatically, and a listed competitor is paused (nothing is deleted). */
+export async function ignoreCompetitorDomain(_: ActionState, formData: FormData): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const parsed = competitorSchema.pick({ domain: true }).safeParse({ domain: formData.get("domain") });
+  if (!parsed.success) return { ok: false, message: "That is not a valid domain." };
+  const { domain } = parsed.data;
+  const { error } = await ctx.supabase.from("competitor_ignored_domains")
+    .upsert({ domain, created_by: ctx.user.id }, { onConflict: "company_id,domain", ignoreDuplicates: true });
+  if (error) return { ok: false, message: dbError(error) };
+  const { error: e2 } = await ctx.supabase.from("competitors").update({ active: false }).eq("domain", domain);
+  if (e2) return { ok: false, message: dbError(e2) };
+  await log(ctx, "competitors", "competitor.ignored", "competitor_domain", null, { domain });
+  revalidatePath("/competitors");
+  return { ok: true, message: `${domain} will not be added as a competitor.` };
+}
+
+export async function unignoreCompetitorDomain(_: ActionState, formData: FormData): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const parsed = competitorSchema.pick({ domain: true }).safeParse({ domain: formData.get("domain") });
+  if (!parsed.success) return { ok: false, message: "That is not a valid domain." };
+  const { error } = await ctx.supabase.from("competitor_ignored_domains").delete().eq("domain", parsed.data.domain);
+  if (error) return { ok: false, message: dbError(error) };
+  await log(ctx, "competitors", "competitor.unignored", "competitor_domain", null, { domain: parsed.data.domain });
+  revalidatePath("/competitors");
+  return { ok: true, message: `${parsed.data.domain} can be found again.` };
 }
 
 export async function setCompetitorActive(_: ActionState, formData: FormData): Promise<ActionState> {

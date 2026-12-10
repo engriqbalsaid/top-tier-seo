@@ -37,6 +37,19 @@ export default async function KeywordPage({ params }: { params: Promise<{ id: st
       .eq("keyword_id", id).order("checked_on", { ascending: false }).limit(50),
     supabase.rpc("keyword_device_series", { p_keyword_id: id, p_from: from, p_to: to }),
   ]);
+  const [{ data: serp }, { data: compList }] = await Promise.all([
+    supabase.from("serp_results").select("checked_on, position, url, domain, title, own")
+      .eq("keyword_id", id).eq("device", "desktop").order("checked_on", { ascending: false }).order("position").limit(RANK_DEPTH_PAGES * 10 * 2),
+    supabase.from("competitors").select("domain, name, source"),
+  ]);
+  type SerpRow = { checked_on: string; position: number; url: string; domain: string; title: string | null; own: boolean };
+  const serpAll = (serp ?? []) as SerpRow[];
+  const serpDay = serpAll.length ? serpAll.filter((r) => r.checked_on === serpAll[0].checked_on) : [];
+  const ownPos = serpDay.find((r) => r.own)?.position ?? null;
+  // everything above our page, plus our page; when we are not in the results, Google's top 10
+  const serpShown = serpDay.filter((r) => (ownPos == null ? r.position <= 10 : r.position <= ownPos));
+  const compOf = (d: string) => ((compList ?? []) as { domain: string; name: string | null; source: string }[])
+    .find((c) => d === c.domain || d.endsWith(`.${c.domain}`));
   const dev = (devSeries ?? []) as { date: string; gsc_desktop_position: number | null; gsc_mobile_position: number | null; local_pack_shown: boolean | null; local_pack_position: number | null }[];
   const latestPack = [...dev].reverse().find((d) => d.local_pack_shown != null);
   const hasDevice = dev.some((d) => d.gsc_desktop_position != null || d.gsc_mobile_position != null);
@@ -95,6 +108,41 @@ export default async function KeywordPage({ params }: { params: Promise<{ id: st
       </Card>
 
       <div className="mt-6 grid gap-6 xl:grid-cols-2">
+        <Card className="xl:col-span-2">
+          <CardHeader title={ownPos == null ? "Google Dubai top 10" : `Sites above you in Google Dubai (${serpShown.length - 1})`}
+            description={serpDay.length ? `Actual results of the daily check on ${serpDay[0].checked_on} (desktop)${ownPos == null ? `; your site was not in the top ${RANK_DEPTH_PAGES * 10}` : ""}.` : undefined} />
+          <CardBody className="overflow-x-auto p-0">
+            {!serpDay.length ? <div className="p-5"><EmptyState title="No results stored yet">{k.tracked ? "They appear after the next daily rank check." : "Track this keyword to check Google daily."}</EmptyState></div> : (
+              <table className="w-full min-w-[640px] text-sm">
+                <thead className="border-b border-ink-100 text-xs uppercase tracking-wide text-ink-500">
+                  <tr>
+                    <th className="w-14 px-3 py-2.5 text-end font-medium">#</th>
+                    <th className="px-3 py-2.5 text-start font-medium">Page</th>
+                    <th className="px-3 py-2.5 text-start font-medium"><span className="sr-only">Type</span></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-ink-100">
+                  {serpShown.map((r) => {
+                    const co = r.own ? null : compOf(r.domain);
+                    return (
+                      <tr key={r.position} className={r.own ? "bg-red-50/60" : ""}>
+                        <td className="px-3 py-2 text-end font-medium tabular-nums">{r.position}</td>
+                        <td className="max-w-0 px-3 py-2">
+                          <p className="truncate font-medium text-ink-900">{r.title ?? r.domain}</p>
+                          <a href={r.url} target="_blank" rel="noopener noreferrer nofollow" className="block truncate text-xs text-ink-500 hover:underline" dir="ltr">{r.url}</a>
+                        </td>
+                        <td className="px-3 py-2 text-end">
+                          {r.own ? <Badge tone="brand">your page</Badge> : co ? <Badge>{co.source === "auto" ? "competitor (found automatically)" : "competitor"}</Badge> : null}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </CardBody>
+        </Card>
+
         <Card>
           <CardHeader title="Competitors on this keyword" description={latestComp.length ? `Latest check ${latestComp[0].checked_on}` : undefined} />
           <CardBody>

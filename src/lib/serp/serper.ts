@@ -5,7 +5,7 @@
 // option, so these are desktop results (mobile positions come from Search Console, see gsc-sync).
 import { bareDomain } from "@/lib/moz/client";
 
-export interface SerpResult { position: number; link: string }
+export interface SerpResult { position: number; link: string; title?: string; snippet?: string }
 /** One business in Google's local (map) pack, as Serper returns it in `places`. */
 export interface LocalPlace { position: number; title: string; cid: string | null; website: string | null }
 /** localPack: the map pack on this results page, or null when Google showed none. */
@@ -57,8 +57,10 @@ export async function serperSearch(o: { apiKey: string; fetchImpl?: typeof fetch
   const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!res.ok || !body) throw new Error(`Serper HTTP ${res.status}: ${String((body as { message?: string } | null)?.message ?? "no response")}`);
   const organic = (Array.isArray(body.organic) ? body.organic : [])
-    .map((r) => r as { position?: number; link?: string })
-    .filter((r): r is SerpResult => typeof r.position === "number" && typeof r.link === "string");
+    .map((r) => r as { position?: number; link?: string; title?: unknown; snippet?: unknown })
+    .filter((r): r is SerpResult => typeof r.position === "number" && typeof r.link === "string")
+    .map((r) => ({ position: r.position, link: r.link,
+      ...(typeof r.title === "string" ? { title: r.title } : {}), ...(typeof r.snippet === "string" ? { snippet: r.snippet } : {}) }));
   const features = [...new Set(Object.keys(body).filter((k) => FEATURES[k] && (Array.isArray(body[k]) ? (body[k] as unknown[]).length > 0 : !!body[k])).map((k) => FEATURES[k]))];
   return { organic, features, localPack: parseLocalPack(body) };
 }
@@ -80,7 +82,7 @@ export async function serperTopResults(o: { apiKey: string; fetchImpl?: typeof f
     if (p === 1) { features = res.features; localPack = res.localPack; }
     // Pages after the first may be numbered 1-10 again or continue (11-20); make them absolute either way.
     const offset = p > 1 && res.organic.every((r) => r.position <= 10) ? (p - 1) * 10 : 0;
-    for (const r of res.organic) organic.push({ position: r.position + offset, link: r.link });
+    for (const r of res.organic) organic.push({ ...r, position: r.position + offset });
     if (res.organic.length < 10 || o.signal?.aborted) break;
   }
   return { organic, features, localPack };
@@ -92,6 +94,11 @@ const hostMatches = (link: string, domain: string) => {
     return h === domain || h.endsWith(`.${domain}`);
   } catch { return false; }
 };
+
+/** The host of a result link without "www.", or null when the link is not a valid URL. */
+export function resultDomain(link: string): string | null {
+  try { return bareDomain(new URL(link).hostname) || null; } catch { return null; }
+}
 
 /** Best (lowest) position of a domain in a result list, with the ranking URL. */
 export function positionOf(organic: SerpResult[], domain: string): SerpResult | null {
