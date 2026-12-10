@@ -3,11 +3,13 @@ import Link from "next/link";
 import { ExternalLink, GitPullRequest } from "lucide-react";
 import { checkChangeRequestsNow, createChangeRequest, setChangeRequestStatus, updateChangeRequest } from "@/app/actions/approvals";
 import { ActionForm, SubmitButton } from "@/components/action-form";
-import { Badge, Card, CardBody, CardHeader, EmptyState, Input, Label, PageHeader } from "@/components/ui";
+import { ChangeFields } from "@/components/change-fields";
+import { Badge, Card, CardBody, CardHeader, EmptyState, Label, PageHeader } from "@/components/ui";
 import { requireUser, roleAtLeast } from "@/lib/auth";
 import type { LinkChange } from "@/lib/changes/links";
 import type { ConsolidateChange } from "@/lib/seo/url-clusters";
-import { DESC_MAX, metaWarnings, TITLE_MAX, type MetaChange } from "@/lib/changes/meta";
+import { bodyAllowedFor, formFromChange, formFromDraft, formFromPages, unfilledParts, type ChangeFormValues, type DraftLang } from "@/lib/changes/form";
+import { metaWarnings, type MetaChange } from "@/lib/changes/meta";
 import { AUTOMATION_USER } from "@/lib/automation/constants";
 import { changeProblems } from "@/lib/changes/problems";
 import { cn, formatDubai } from "@/lib/utils";
@@ -36,7 +38,7 @@ const TABS = [
 interface Cr {
   id: string; kind: string; status: string; title: string; reason: string; changes: MetaChange[]; source: string; created_by: string; created_at: string;
   updated_at: string; approved_by: string | null; approved_at: string | null; pr_number: number | null; pr_url: string | null; error: string | null;
-  last_check: { results?: { url: string; locale?: string; title?: string; anchor?: string; description?: string; ok?: boolean; http_status?: number; error?: string }[];
+  last_check: { results?: { url: string; locale?: string; title?: string; anchor?: string; description?: string; ok?: boolean; http_status?: number; error?: string; missing?: string[] }[];
     skipped?: { suggestion_id: string; problem: string }[] } | null;
   last_check_at: string | null; page_id: string | null; content_draft_id: string | null;
 }
@@ -48,25 +50,19 @@ function StatusBadge({ status }: { status: string }) {
   return <Badge tone={s.tone}>{s.label}</Badge>;
 }
 
-/** The English + Arabic title/description fields (create and edit). */
-function MetaFields({ en, ar }: { en: { title: string; description: string }; ar: { title: string; description: string } }) {
-  return (
-    <div className="grid gap-5 lg:grid-cols-2">
-      {([["en", "English", en], ["ar", "Arabic · العربية", ar]] as const).map(([k, label, v]) => (
-        <fieldset key={k} className="space-y-3" dir={k === "ar" ? "rtl" : "ltr"} lang={k}>
-          <legend className="mb-1 text-xs font-semibold uppercase tracking-wide text-ink-500">{label}</legend>
-          <div>
-            <Label htmlFor={`${k}_title`}>Title <span className="font-normal text-ink-500">({TITLE_MAX} max; the site adds &quot; | Top Tier&quot;)</span></Label>
-            <Input id={`${k}_title`} name={`${k}_title`} defaultValue={v.title} maxLength={TITLE_MAX} required />
-          </div>
-          <div>
-            <Label htmlFor={`${k}_description`}>Meta description <span className="font-normal text-ink-500">(50–{DESC_MAX})</span></Label>
-            <textarea id={`${k}_description`} name={`${k}_description`} defaultValue={v.description} maxLength={DESC_MAX} rows={3} required className={textareaClass} />
-          </div>
-        </fieldset>
-      ))}
-    </div>
-  );
+/** The rows of a page change's review table: title, description, H1 and the page copy it adds. */
+function changeRows(c: MetaChange): { field: string; now: string; proposed: React.ReactNode; length?: number }[] {
+  const p = c.proposed;
+  return [
+    { field: "Title", now: c.current.title, proposed: p.title, length: p.title.length },
+    { field: "Description", now: c.current.description, proposed: p.description, length: p.description.length },
+    ...(p.h1 !== undefined ? [{ field: "H1", now: c.current.h1 ?? "", proposed: p.h1, length: p.h1.length }] : []),
+    ...(p.intro ? [{ field: "Intro", now: "the page's own intro", proposed: <div className="space-y-2">{p.intro.map((x, i) => <p key={i}>{x}</p>)}</div> }] : []),
+    ...(p.sections ?? []).map((x, i) => ({ field: `New section ${i + 1}`, now: "", proposed: (
+      <div className="space-y-2"><p className="font-semibold">{x.heading}</p>{x.paragraphs.map((y, j) => <p key={j}>{y}</p>)}</div>
+    ) })),
+    ...(p.faqs ?? []).map((f, i) => ({ field: `New FAQ ${i + 1}`, now: "", proposed: <div><p className="font-semibold">{f.question}</p><p>{f.answer}</p></div> })),
+  ];
 }
 
 /** The links an internal-link change adds, and any the pull request could not place automatically. */
@@ -125,6 +121,8 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
     newPage && canEdit ? loadNewContext(supabase, newPage, fromDraft, onlyLang) : Promise.resolve(null),
   ]);
   const who = (id: string | null) => { if (id === AUTOMATION_USER) return "Automation"; const p = (people ?? []).find((x) => x.id === id); return p?.full_name || p?.email || "someone"; };
+  const editValues = selected && selected.status === "draft" && canEdit && selected.page_id && selected.kind === "meta"
+    ? await loadEditValues(supabase, selected.changes) : null;
   const { data: enPages } = canEdit && !newPage && !selected
     ? await supabase.from("seo_pages").select("id, path").eq("locale", "en").eq("in_sitemap", true).is("removed_at", null).not("alternate_page_id", "is", null).order("path").limit(2000)
     : { data: null };
@@ -152,7 +150,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
               );
             })}
           </nav>
-          {canEdit && <Link href="/approvals?new=pick" className="block rounded-lg border border-dashed border-ink-300 px-3 py-2 text-center text-sm font-medium text-ink-700 hover:bg-white">+ New title/description change</Link>}
+          {canEdit && <Link href="/approvals?new=pick" className="block rounded-lg border border-dashed border-ink-300 px-3 py-2 text-center text-sm font-medium text-ink-700 hover:bg-white">+ New page change</Link>}
           <ul className="space-y-1">
             {!list.length && <li><EmptyState title="Nothing here" /></li>}
             {list.map((c) => (
@@ -198,7 +196,8 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                   <input type="hidden" name="page_id" value={newCtx.en.id} />
                   {newCtx.fromDraft && <input type="hidden" name="content_draft_id" value={newCtx.fromDraft} />}
                   <p className="text-xs text-ink-500">Now: <bdi>{newCtx.en.title ?? "–"}</bdi> · <bdi>{newCtx.ar.title ?? "–"}</bdi></p>
-                  <MetaFields en={newCtx.proposed.en} ar={newCtx.proposed.ar} />
+                  <Unfilled v={newCtx.values} />
+                  <ChangeFields v={newCtx.values} />
                   <div>
                     <Label htmlFor="reason">Why (shown to the approver and in the pull request)</Label>
                     <textarea id="reason" name="reason" rows={2} defaultValue={newCtx.reason} maxLength={4000} className={textareaClass} />
@@ -234,20 +233,20 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                         <tr><th className="px-3 py-2 text-start font-medium">Page</th><th className="px-3 py-2 text-start font-medium">Field</th><th className="px-3 py-2 text-start font-medium">Now</th><th className="px-3 py-2 text-start font-medium">Proposed</th></tr>
                       </thead>
                       <tbody className="divide-y divide-ink-100 align-top">
-                        {selected.changes.flatMap((c) => { const fields = c.proposed.h1 !== undefined ? (["title", "description", "h1"] as const) : (["title", "description"] as const); return fields.map((f, i) => (
-                          <tr key={`${c.page_id}-${f}`}>
+                        {selected.changes.flatMap((c) => { const rows = changeRows(c); return rows.map((r, i) => (
+                          <tr key={`${c.page_id}-${r.field}`}>
                             {i === 0 && (
-                              <td rowSpan={fields.length} className="px-3 py-2">
+                              <td rowSpan={rows.length} className="px-3 py-2">
                                 <Badge className="me-1">{c.locale.toUpperCase()}</Badge>
                                 <a href={c.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-ink-900 hover:text-red-700" dir="auto">
                                   <bdi className="max-w-[14rem] truncate">{c.path}</bdi><ExternalLink className="size-3" aria-hidden />
                                 </a>
                               </td>
                             )}
-                            <td className="px-3 py-2 text-xs text-ink-500">{f === "title" ? "Title" : f === "h1" ? "H1" : "Description"}</td>
-                            <td className="px-3 py-2 text-ink-500 line-through decoration-ink-300" dir={c.locale === "ar" ? "rtl" : "ltr"}>{c.current[f] || "–"}</td>
+                            <td className="px-3 py-2 text-xs text-ink-500">{r.field}</td>
+                            <td className={cn("px-3 py-2 text-ink-500", r.length !== undefined && "line-through decoration-ink-300")} dir={c.locale === "ar" ? "rtl" : "ltr"}>{r.now || "–"}</td>
                             <td className="px-3 py-2 text-ink-950" dir={c.locale === "ar" ? "rtl" : "ltr"}>
-                              {c.proposed[f]} <span className="text-xs text-ink-400">({(c.proposed[f] ?? "").length})</span>
+                              {r.proposed} {r.length !== undefined && <span className="text-xs text-ink-400">({r.length})</span>}
                             </td>
                           </tr>
                         )); })}
@@ -266,6 +265,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                         {selected.last_check.results.map((r) => (
                           <li key={r.url} className={r.ok ? "text-success" : "text-ink-600"} dir="auto">
                             {r.ok ? "✓" : "…"} <bdi>{r.url}</bdi>: {r.error ?? (r.http_status ? `HTTP ${r.http_status}` : r.anchor ? <>link “<bdi>{r.anchor}</bdi>” {r.ok ? "is live" : "not live yet"}</> : <bdi>{r.title}</bdi>)}
+                            {!!r.missing?.length && <span className="block text-ink-500">Page copy not live yet: {r.missing.join(", ")}</span>}
                           </li>
                         ))}
                       </ul>
@@ -317,15 +317,15 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                 </CardBody>
               </Card>
 
-              {selected.status === "draft" && canEdit && selected.page_id && selected.kind === "meta" && (
+              {selected.status === "draft" && canEdit && selected.page_id && selected.kind === "meta" && editValues && (
                 <Card>
                   <CardHeader title="Edit draft" />
                   <CardBody>
                     <ActionForm action={updateChangeRequest} className="space-y-5">
                       <input type="hidden" name="id" value={selected.id} />
                       <input type="hidden" name="page_id" value={selected.page_id} />
-                      <MetaFields en={selected.changes.find((c) => c.locale === "en")?.proposed ?? { title: "", description: "" }}
-                        ar={selected.changes.find((c) => c.locale === "ar")?.proposed ?? { title: "", description: "" }} />
+                      <Unfilled v={editValues!} />
+                      <ChangeFields v={editValues!} idPrefix="edit-" />
                       <div>
                         <Label htmlFor="reason-edit">Why</Label>
                         <textarea id="reason-edit" name="reason" rows={2} defaultValue={selected.reason} maxLength={4000} className={textareaClass} />
@@ -363,33 +363,57 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
 }
 
 type Db = Awaited<ReturnType<typeof requireUser>>["supabase"];
-interface PageLite { id: string; path: string; title: string | null; meta_description: string | null; alternate_page_id: string | null; locale: string }
+interface PageLite { id: string; path: string; title: string | null; meta_description: string | null; h1: string | null; page_type: string; alternate_page_id: string | null; locale: string }
+
+/** The parts of the form that still have a [placeholder] or "...": saving is blocked until they are filled in or unticked. */
+function Unfilled({ v }: { v: ChangeFormValues }) {
+  const parts = unfilledParts(v);
+  if (!parts.length) return null;
+  return (
+    <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-warning">
+      Fill in every [placeholder] or &ldquo;…&rdquo; before saving (or untick that part): {parts.join(", ")}.
+    </p>
+  );
+}
 
 /**
  * Data for the "new change" form: the English page, its Arabic page, and the starting values (AI draft or current).
- * With `onlyLang` (a technical-audit fix for one language), the AI draft is used for that language only and the other
- * keeps what it shows now.
+ * With `onlyLang` (a technical-audit fix for one language), the AI draft's title and description are used for that
+ * language only and the other keeps what it shows now; the H1 and page copy are not touched.
  */
 async function loadNewContext(db: Db, pageId: string, draftId: string | null, onlyLang: "en" | "ar" | null = null) {
-  const cols = "id, path, title, meta_description, alternate_page_id, locale";
+  const cols = "id, path, title, meta_description, h1, page_type, alternate_page_id, locale";
   const { data: p } = await db.from("seo_pages").select(cols).eq("id", pageId).maybeSingle<PageLite>();
   if (!p) return { error: "Page not found." };
   if (!p.alternate_page_id) return { error: `${p.path} has no linked ${p.locale === "en" ? "Arabic" : "English"} version, so it cannot be changed yet (English and Arabic change together).` };
   const { data: q } = await db.from("seo_pages").select(cols).eq("id", p.alternate_page_id).maybeSingle<PageLite>();
   if (!q) return { error: "The other-language page was not found." };
   const en = p.locale === "en" ? p : q, ar = p.locale === "en" ? q : p;
-  let proposed = { en: { title: en.title ?? "", description: en.meta_description ?? "" }, ar: { title: ar.title ?? "", description: ar.meta_description ?? "" } };
+  const bodyAllowed = bodyAllowedFor(en.page_type) && bodyAllowedFor(ar.page_type);
+  let values = formFromPages(en, ar, bodyAllowed);
   let reason = "", fromDraft: string | null = null;
   if (draftId) {
     const { data: d } = await db.from("content_drafts").select("id, page_id, rationale, en, ar").eq("id", draftId).maybeSingle();
     if (d && (d.page_id === en.id || d.page_id === ar.id)) {
-      const L = (x: { title: string; meta_description: string }) => ({ title: x.title, description: x.meta_description });
-      proposed = { en: onlyLang === "ar" ? proposed.en : L(d.en), ar: onlyLang === "en" ? proposed.ar : L(d.ar) };
+      const draftValues = formFromDraft(d.en as DraftLang, d.ar as DraftLang, bodyAllowed);
+      values = onlyLang
+        ? { ...values, [onlyLang]: { ...values[onlyLang], title: draftValues[onlyLang].title, description: draftValues[onlyLang].description } }
+        : draftValues;
       reason = d.rationale;
       fromDraft = d.id;
     }
   }
-  return { en, ar, proposed, reason, fromDraft };
+  return { en, ar, values, reason, fromDraft };
+}
+
+/** Values for editing a draft page change. */
+async function loadEditValues(db: Db, changes: MetaChange[]): Promise<ChangeFormValues | null> {
+  const en = changes.find((c) => c.locale === "en"), ar = changes.find((c) => c.locale === "ar");
+  if (!en || !ar) return null;
+  const { data: pages } = await db.from("seo_pages").select("id, page_type, h1").in("id", [en.page_id, ar.page_id]);
+  const row = (id: string) => (pages ?? []).find((x) => x.id === id);
+  const bodyAllowed = bodyAllowedFor(row(en.page_id)?.page_type) && bodyAllowedFor(row(ar.page_id)?.page_type);
+  return formFromChange(en.proposed, ar.proposed, bodyAllowed, { en: row(en.page_id)?.h1 ?? "", ar: row(ar.page_id)?.h1 ?? "" });
 }
 
 function ConsolidateTable({ changes, skipped }: { changes: ConsolidateChange[]; skipped: { from_path: string; problem: string }[] }) {

@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { AiConfigError, BudgetExceededError, claudeClient } from "@/lib/ai/claude";
-import { writeDraft, type DraftInput } from "@/lib/ai/drafts";
+import { writeDraft, writeFinalCopy, type DraftInput } from "@/lib/ai/drafts";
 import { META_ISSUE_CHECKS } from "@/lib/audit/analyze";
 import { requireRole, requireUser } from "@/lib/auth";
 import { periodRange } from "@/lib/periods";
@@ -86,6 +86,61 @@ export async function draftMetaFix(_: ActionState, formData: FormData): Promise<
   const r = await writePageDraft(ctx, f.data.page_id, [META_ISSUE_CHECKS[f.data.issue]]);
   if ("error" in r) return { ok: false, message: r.error };
   redirect(`/approvals?new=${f.data.page_id}&draft=${r.id}&lang=${page.locale}`);
+}
+
+type DraftSection = { heading: string; summary: string; paragraphs?: string[] };
+type DraftLang = { sections?: DraftSection[] } & Record<string, unknown>;
+
+/**
+ * "Write final copy": Claude turns the draft's section briefs into finished English and Arabic paragraphs, using only
+ * facts from the pages (unknown facts stay as [placeholders]). Saved on the draft; nothing changes on the website.
+ */
+export async function writeDraftFinalCopy(_: ActionState, formData: FormData): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const id = z.uuid().safeParse(formData.get("id"));
+  if (!id.success) return { ok: false, message: "Invalid draft." };
+  const db = ctx.supabase;
+  const { data: d } = await db.from("content_drafts").select("id, page_id, status, en, ar").eq("id", id.data).maybeSingle();
+  if (!d) return { ok: false, message: "Draft not found." };
+  if (d.status === "discarded") return { ok: false, message: "This draft is discarded." };
+  const en = d.en as DraftLang, ar = d.ar as DraftLang;
+  if (!en.sections?.length || !ar.sections?.length) return { ok: false, message: "This draft has no sections to write." };
+  const { data: page } = await db.from("seo_pages").select("id, path, locale, alternate_page_id").eq("id", d.page_id).maybeSingle();
+  if (!page) return { ok: false, message: "Page not found." };
+  const ids = [page.id, page.alternate_page_id].filter((x): x is string => !!x);
+  const [{ data: pages }, { data: texts }] = await Promise.all([
+    db.from("seo_pages").select("id, locale").in("id", ids),
+    db.from("page_content").select("page_id, text").in("page_id", ids),
+  ]);
+  const textOf = (locale: string) => {
+    const pid = (pages ?? []).find((p) => p.locale === locale)?.id;
+    return (texts ?? []).find((t) => t.page_id === pid)?.text ?? "";
+  };
+  if (!textOf("en") && !textOf("ar")) return { ok: false, message: "Run the technical audit first so the page's text is available." };
+
+  const admin = createAdminClient();
+  try {
+    const brief = (s: DraftSection[]) => s.map((x) => ({ heading: x.heading, summary: x.summary }));
+    const { copy, cost, model } = await writeFinalCopy(claudeClient(), db, admin, {
+      path: page.path, en: { sections: brief(en.sections) }, ar: { sections: brief(ar.sections) }, enText: textOf("en"), arText: textOf("ar"),
+    });
+    const merge = (l: DraftLang, c: typeof copy.en): DraftLang => ({
+      ...l, sections: (l.sections ?? []).map((s, i) => ({ ...s, heading: c[i].heading.trim() || s.heading, paragraphs: c[i].paragraphs.map((p) => p.trim()).filter(Boolean) })),
+    });
+    const { error } = await db.from("content_drafts").update({ en: merge(en, copy.en), ar: merge(ar, copy.ar), updated_by: ctx.user.id }).eq("id", d.id);
+    if (error) throw new Error(error.message);
+    await admin.from("activity_logs").insert({ actor_type: "ai", actor_id: ctx.user.id, actor_label: ctx.user.email, module: "content",
+      action: "content_draft.final_copy", entity_type: "content_draft", entity_id: d.id,
+      details: { page: page.path, model, cost_usd: Math.round(cost * 10000) / 10000 } });
+  } catch (e) {
+    if (e instanceof AiConfigError) return { ok: false, message: "The AI is not set up: ANTHROPIC_API_KEY is missing." };
+    if (e instanceof BudgetExceededError) return { ok: false, message: e.message };
+    console.error("final copy error", (e as Error).message);
+    return { ok: false, message: `The copy could not be written: ${(e as Error).message}` };
+  }
+  revalidatePath(`/content/${d.page_id}`);
+  return { ok: true, message: "Final copy written. Check it, fill in any [placeholders], then propose the change." };
 }
 
 const statusSchema = z.object({ id: z.uuid(), status: z.string() });

@@ -13,6 +13,21 @@ Arabic (or English) counterpart. Also merge **"CI: i18n check, lint and producti
 so every dashboard pull request is checked before anyone can merge it. Optionally, in `top-tier` → Settings → Branches,
 protect `main` and require the CI check.
 
+For page copy (intro, extra sections and FAQs on service and sub-service pages), also merge the `top-tier` pull request
+**"SEO overrides: approved body copy (intro, sections, FAQs) on service pages"** (branch `feat/body-overrides`). Until it
+is merged, a page-copy change still opens a pull request, but the website ignores the copy and the live check fails.
+
+### Page copy
+
+On a Content optimisation page, an AI draft suggests the intro, sections (as briefs) and FAQs. **Write final copy** turns
+the section briefs into finished English and Arabic text from the page's own facts; anything it cannot know stays as a
+visible `[placeholder]`. **Propose this change** opens the change form with every part pre-filled: tick the parts to
+publish, edit them, and fill in every placeholder (saving is blocked while a ticked part has a `[placeholder]` or "…").
+The website's rules are checked before saving and again before the pull request: plain text, English and Arabic
+together with the same number of sections and FAQs, 1–3 intro paragraphs, up to 4 sections and 6 FAQs, and no
+sentence copied from another page's approved copy. The nightly automation still changes only titles, descriptions
+and H1s.
+
 ## 1. Create the App
 
 GitHub → your profile → **Settings → Developer settings → GitHub Apps → New GitHub App**

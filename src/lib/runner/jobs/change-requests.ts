@@ -1,4 +1,4 @@
-import { applyOverrides, checkLive, metaProblems, OVERRIDES_FILE, parseOverrides, pullRequestText, serializeOverrides, type MetaChange } from "@/lib/changes/meta";
+import { applyOverrides, checkLive, metaProblems, OVERRIDES_FILE, parseOverrides, pullRequestText, repeatedSentences, serializeOverrides, type MetaChange } from "@/lib/changes/meta";
 import { BASE_BRANCH, GitHubApiError, GitHubConfigError, websiteRepo, type WebsiteRepo } from "@/lib/github/app";
 import type { TaskContext, TaskHandler } from "../tasks";
 import { openLinkPullRequest, verifyLinks, type LinkCr } from "./link-changes";
@@ -126,6 +126,8 @@ async function openPullRequest(ctx: TaskContext, cr: Cr, getRepo: () => Promise<
   if (!onMain) return fail(cr, `The website has no ${OVERRIDES_FILE} yet: merge the "SEO title/description overrides" pull request on top-tier first, then move this change back to draft and submit it again.`);
   const next = applyOverrides(onMain.text, cr.changes, cr.id);
   if (next === serializeOverrides(parseOverrides(onMain.text))) return fail(cr, "The website already has exactly these titles and descriptions.");
+  const repeated = repeatedSentences(parseOverrides(next), cr.changes.map((c) => c.path));
+  if (repeated.length) return fail(cr, repeated.join(" "));
 
   if (!(await repo.branchSha(text.branch))) await repo.createBranch(text.branch, mainSha);
   const onBranch = await repo.readFile(OVERRIDES_FILE, text.branch);
@@ -158,7 +160,7 @@ async function verifyLive(ctx: TaskContext, cr: Cr, siteHost: string, update: Up
   const now = new Date().toISOString();
   if (allOk) {
     counts.verified++;
-    return update(cr, { status: "verified", verified_at: now, last_check_at: now, last_check: { results }, status_note: "Both pages show the new title and description" }, "change_request.verified");
+    return update(cr, { status: "verified", verified_at: now, last_check_at: now, last_check: { results }, status_note: "Both pages show the change" }, "change_request.verified");
   }
   const mergedAt = cr.merged_at ? new Date(cr.merged_at).getTime() : ctx.now().getTime();
   await update(cr, { last_check_at: now, last_check: { results } });
