@@ -36,24 +36,47 @@ const PROBLEM_TEXT: Record<string, string> = {
 };
 
 function problemsOf(m: ClusterMember): string[] {
-  const out = m.issues.filter((i) => PROBLEM_TEXT[i.code]).map((i) => PROBLEM_TEXT[i.code]);
+  const out = m.issues.filter((i) => PROBLEM_TEXT[i.code]).map((i) => {
+    const status = Number(i.details?.status);
+    if (i.code === "old_url_error" && status > 0) return `returns HTTP ${status}`;
+    if (i.code === "old_url_error" && typeof i.details?.error === "string") return `could not be checked (${i.details.error})`;
+    return PROBLEM_TEXT[i.code];
+  });
   if (m.inbound > 0) out.push(`linked from ${m.inbound} page(s) on the website`);
   return out;
 }
 
+/** Where the old-URL check found an old URL ends up (decoded path), if it redirects. */
+export function destinationOf(m: ClusterMember): string | null {
+  const to = m.issues.map((i) => i.details?.to).find((x): x is string => typeof x === "string");
+  if (!to) return null;
+  try { const u = new URL(to); try { return decodeURI(u.pathname); } catch { return u.pathname; } } catch { return to; }
+}
+
 /**
- * Groups old URLs by the live page they end on, English and Arabic destinations together. Old URLs without a live
- * destination (not redirected, an error, or landing on a page outside the sitemap) are returned as `unassigned`.
+ * Groups old URLs by the live page they end on, English and Arabic destinations together. Old URLs the check found
+ * without a live destination (not redirected, an error, or landing on a page outside the sitemap) are returned as
+ * `unassigned`; old URLs the check has not visited yet as `unchecked` (their destination is unknown, not missing).
  */
-export function buildClusters(input: ClusterInput): { clusters: Cluster[]; unassigned: MemberView[] } {
+export function buildClusters(input: ClusterInput): { clusters: Cluster[]; unassigned: MemberView[]; unchecked: MemberView[] } {
   const targets = new Map(input.targets.map((t) => [t.id, t]));
   const clusterIdOf = (t: ClusterTarget) => (t.locale === "en" || !t.alternate_id || !targets.has(t.alternate_id) ? t.id : t.alternate_id);
   const byId = new Map<string, Cluster>();
   const unassigned: MemberView[] = [];
+  const unchecked: MemberView[] = [];
   for (const m of input.members) {
     const view: MemberView = { ...m, problems: problemsOf(m) };
     const t = m.target_id ? targets.get(m.target_id) : undefined;
-    if (!t || !t.live || m.issues.some((i) => NO_DESTINATION.has(i.code))) { if (view.problems.length || m.impressions > 0) unassigned.push(view); continue; }
+    if (!t || !t.live || m.issues.some((i) => NO_DESTINATION.has(i.code))) {
+      if (!(m.impressions > 0) && !view.problems.length && !m.issues.some((i) => NO_DESTINATION.has(i.code))) continue;   // Google no longer shows it
+      if (!m.checked_at && !m.issues.length) { unchecked.push(view); continue; }
+      if (!m.issues.some((i) => NO_DESTINATION.has(i.code))) {
+        const dest = destinationOf(m);
+        view.problems.unshift(dest ? `redirects to ${dest}, which is not a page in the sitemap` : "has no live destination");
+      }
+      unassigned.push(view);
+      continue;
+    }
     const id = clusterIdOf(t);
     let c = byId.get(id);
     if (!c) {
@@ -75,7 +98,8 @@ export function buildClusters(input: ClusterInput): { clusters: Cluster[]; unass
   for (const c of clusters) c.members.sort((a, b) => b.impressions - a.impressions || a.path.localeCompare(b.path));
   clusters.sort((a, b) => Number(b.needsConsolidation) - Number(a.needsConsolidation) || b.impressions - a.impressions || a.id.localeCompare(b.id));
   unassigned.sort((a, b) => b.impressions - a.impressions || a.path.localeCompare(b.path));
-  return { clusters, unassigned };
+  unchecked.sort((a, b) => b.impressions - a.impressions || a.path.localeCompare(b.path));
+  return { clusters, unassigned, unchecked };
 }
 
 /** Pages the automation leaves alone while their cluster needs consolidating (their impressions are still moving). */

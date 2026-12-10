@@ -73,7 +73,12 @@ export function nearDuplicates(pages: TextPage[], threshold = 0.8): NearDuplicat
 
 export interface OldUrl { id: string; url: string; impressions: number; clicks: number }
 /** Compares URLs without a trailing slash or case differences (percent-encoding is upper or lower case). */
-export const urlKey = (u: string) => u.replace(/\/$/, "").toLowerCase();
+/** URLs compared without a trailing slash, case or percent-encoding (an Arabic path may come encoded or not). */
+export const urlKey = (u: string) => {
+  let x = u;
+  try { x = decodeURI(u); } catch { /* keep as is */ }
+  return x.replace(/\/+$/, "").toLowerCase();
+};
 
 /**
  * Issues for an old URL (not in the sitemap) that still had Search Console impressions, from fetching it.

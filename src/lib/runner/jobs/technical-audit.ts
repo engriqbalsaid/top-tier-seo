@@ -8,6 +8,7 @@ import { addDays, isoDate } from "@/lib/seo/dates";
 import type { Locale } from "@/lib/seo/urls";
 import type { TaskContext, TaskHandler } from "../tasks";
 import { firstThenRest, idsParam, loadSettings, numParam } from "./common";
+import { importSitemap } from "./index-inspection";
 import { placeable, websiteTexts } from "./link-changes";
 
 interface PageRow { id: string; url: string; locale: Locale; page_type: string }
@@ -20,6 +21,7 @@ interface PageRow { id: string; url: string; locale: Locale; page_type: string }
 export const technicalAudit: TaskHandler = async (ctx) => {
   const settings = await loadSettings(ctx.db);
   const site = new URL(settings.site_url);
+  if (ctx.params.only === "old_urls") return oldUrlsOnly(ctx, site);
   const max = numParam(ctx.params, "max_pages", 200, 1, 2000);
   const concurrency = numParam(ctx.params, "concurrency", 3, 1, 6);
   // pages a Refresh button asked for come first, then the pages audited longest ago
@@ -77,6 +79,28 @@ export const technicalAudit: TaskHandler = async (ctx) => {
   };
 };
 
+/**
+ * "Check old URLs now": re-imports the sitemap (so pages the website added since are known), then checks every old URL
+ * Google still shows (default up to 2,000, never-checked first) and records where each one really ends up. No crawl.
+ */
+async function oldUrlsOnly(ctx: TaskContext, site: URL) {
+  const counts: Record<string, number> = {};
+  const errors: { page: string; message: string }[] = [];
+  if (!ctx.dryRun) {
+    try { Object.assign(counts, await importSitemap(ctx, site)); } catch (e) { errors.push({ page: "(sitemap)", message: (e as Error).message }); }
+  }
+  if (!ctx.signal.aborted && !ctx.dryRun) {
+    try {
+      Object.assign(counts, await checkOldUrls(ctx, site, numParam(ctx.params, "max_old_urls", 2000, 1, 5000), numParam(ctx.params, "concurrency", 6, 1, 8)));
+    } catch (e) { errors.push({ page: "(old URLs)", message: (e as Error).message }); }
+  }
+  return {
+    status: ctx.signal.aborted ? "partial" as const : errors.length && counts.old_urls_checked == null ? "failed" as const : errors.length ? "partial" as const : "succeeded" as const,
+    counts, errors,
+    summary: `Checked ${counts.old_urls_checked ?? 0} old URL(s)` + (counts.sitemap_urls != null ? ` after importing ${counts.sitemap_urls} sitemap URL(s)` : ""),
+  };
+}
+
 /** Compares the text of every crawled sitemap page with the others in its language and records near_duplicate issues. */
 async function refreshNearDuplicates(ctx: TaskContext): Promise<Record<string, number>> {
   const [pagesRes, contentRes] = await Promise.all([
@@ -107,7 +131,9 @@ async function checkOldUrls(ctx: TaskContext, site: URL, max: number, concurrenc
     ctx.db.from("seo_pages").select("url").eq("in_sitemap", true).is("removed_at", null).limit(10000),
   ]);
   for (const r of [candRes, liveRes]) if (r.error) throw new Error(r.error.message);
-  const live = new Set(((liveRes.data ?? []) as { url: string }[]).map((p) => urlKey(p.url)));
+  // live pages by a key that ignores trailing slashes, case and percent-encoding, to the URL as the inventory stores it
+  const liveUrl = new Map(((liveRes.data ?? []) as { url: string }[]).map((p) => [urlKey(p.url), p.url]));
+  const live = new Set(liveUrl.keys());
   const queue = ((candRes.data ?? []) as { page_id: string; url: string; impressions: number; clicks: number }[])
     .map((c): OldUrl => ({ id: c.page_id, url: c.url, impressions: Number(c.impressions), clicks: Number(c.clicks) }));
   const rows: { page_id: string; final_url: string | null; issues: unknown[] }[] = [];
@@ -115,7 +141,9 @@ async function checkOldUrls(ctx: TaskContext, site: URL, max: number, concurrenc
     for (let u = queue.shift(); u && !ctx.signal.aborted; u = queue.shift()) {
       try {
         const { info } = await fetchOwnPage(u.url, site.hostname, { fetchImpl: ctx.fetch, signal: ctx.signal });
-        rows.push({ page_id: u.id, final_url: info.redirectChain.length && !info.offsiteRedirect ? info.finalUrl : null, issues: classifyOldUrl(u, info, live) });
+        // the final URL as the inventory stores it, so the database links the old URL to its live page
+        const final = info.redirectChain.length && !info.offsiteRedirect ? liveUrl.get(urlKey(info.finalUrl)) ?? info.finalUrl : null;
+        rows.push({ page_id: u.id, final_url: final, issues: classifyOldUrl(u, info, live) });
       } catch (e) {
         if (ctx.signal.aborted) break;
         rows.push({ page_id: u.id, final_url: null, issues: classifyOldUrl(u, null, live, (e as Error).message) });
