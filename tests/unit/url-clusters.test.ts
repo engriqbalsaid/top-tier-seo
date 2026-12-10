@@ -53,6 +53,23 @@ describe("buildClusters", () => {
     expect(unassigned.map((m) => [m.id, m.problems])).toEqual([["m5", ["still loads (HTTP 200) instead of redirecting"]]]);
   });
 
+  it("keeps unchecked old URLs apart, and says where a checked one goes when that page is not in the sitemap", () => {
+    const r = buildClusters({ targets: [...targets, target("gone", "/services/retired", "en", null, { live: false })], members: [
+      member("u1", "/services/electrical-dubai/home-rewiring", null, { checked_at: null, issues: [], impressions: 1569 }),
+      member("u2", "/services/never-shown", null, { checked_at: null, issues: [], impressions: 0 }),
+      member("c1", "/services/old-retired", "gone", { issues: [{ code: "old_url_impressions", severity: "warning", details: { to: `${SITE}/services/retired`, target_in_sitemap: false } }] }),
+      member("c2", "/ar/خدمات/قديم", null, { issues: [{ code: "old_url_impressions", severity: "warning", details: { to: `${SITE}${encodeURI("/ar/خدمات/جديد")}` } }] }),
+    ] });
+    expect(r.unchecked.map((m) => m.id)).toEqual(["u1"]);
+    expect(r.unassigned.map((m) => [m.id, m.problems])).toEqual([
+      ["c2", ["redirects to /ar/خدمات/جديد, which is not a page in the sitemap"]],
+      ["c1", ["redirects to /services/retired, which is not a page in the sitemap"]],
+    ]);
+    expect(r.clusters).toEqual([]);
+    const err = buildClusters({ targets, members: [member("e1", "/services/x", null, { issues: [{ code: "old_url_error", severity: "warning", details: { status: 404 } }] })] });
+    expect(err.unassigned[0].problems).toEqual(["returns HTTP 404"]);
+  });
+
   it("an internal link to an old URL needs consolidating too", () => {
     const r = buildClusters({ targets, members: [member("m4", "/services/ac-cleaning/jumeirah", "en2", { inbound: 2, linked_from: ["/blog/a", "/blog/b"] })] });
     expect(r.clusters[0]).toMatchObject({ needsConsolidation: true });

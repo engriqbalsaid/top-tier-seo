@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { fetchOwnPage } from "@/lib/audit/fetch-page";
+import { urlKey } from "@/lib/audit/findings";
 import { requireRole } from "@/lib/auth";
 import { normalizePath } from "@/lib/seo/urls";
 import { assignChanges, consolidateProblems, consolidationChanges, type ConsolidateChange } from "@/lib/seo/url-clusters";
@@ -60,10 +62,48 @@ export async function assignOldUrl(_: ActionState, formData: FormData): Promise<
   if (!member) return { ok: false, message: "This URL no longer needs a destination. Refresh the page." };
   let path: string;
   try { path = normalizePath(target.data.startsWith("http") ? new URL(target.data).pathname : target.data); } catch { return { ok: false, message: "That is not a valid page address." }; }
+  // check the old URL again right now: if it already reaches a live page in one permanent redirect, there is nothing to draft
+  const live = await liveDestination(ctx.supabase, member.url);
+  if (live) return { ok: false, message: `${member.path} already redirects to ${live} in one permanent 301, so it needs nothing. Use "Check old URLs now" to update this list.` };
   const { data: page } = await ctx.supabase.from("seo_pages").select("id, path, url, locale")
     .eq("path", path).eq("in_sitemap", true).is("removed_at", null).maybeSingle<{ id: string; path: string; url: string; locale: string }>();
   if (!page) return { ok: false, message: `${path} is not a page in the sitemap.` };
   if (page.locale !== member.locale) return { ok: false, message: `Redirect ${member.locale === "ar" ? "an Arabic" : "an English"} URL to a page in the same language.` };
   return saveDraft(ctx, page.id, `Redirect ${member.path} to ${page.path}`, assignChanges(member, page),
     String(formData.get("reason") ?? "") || `Google still shows ${member.path} (${member.impressions} impressions in 28 days), which ${member.problems[0] ?? "has no destination"}.`);
+}
+
+type Db = Exclude<Awaited<ReturnType<typeof requireRole>>, { error: string }>["supabase"];
+
+/** The live sitemap page an old URL reaches in one permanent redirect right now, or null (best effort: null if it cannot be fetched). */
+async function liveDestination(db: Db, url: string): Promise<string | null> {
+  const { data: settings } = await db.from("seo_settings").select("site_url").maybeSingle<{ site_url: string }>();
+  if (!settings?.site_url) return null;
+  try {
+    const { info } = await fetchOwnPage(url, new URL(settings.site_url).hostname, { fetchImpl: fetch, signal: AbortSignal.timeout(20_000) });
+    if (info.status !== 200 || info.redirectChain.length !== 1 || !(info.redirectStatuses ?? []).every((s) => s === 301 || s === 308)) return null;
+    const final = new URL(info.finalUrl);
+    let path = final.pathname;
+    try { path = decodeURI(path); } catch { /* keep */ }
+    const { data: pages } = await db.from("seo_pages").select("url, path").eq("in_sitemap", true).is("removed_at", null)
+      .in("path", [...new Set([path, normalizePath(path)])]);
+    return (pages ?? []).find((p) => urlKey(p.url) === urlKey(final.href))?.path ?? null;
+  } catch { return null; }
+}
+
+/**
+ * "Check old URLs now": re-imports the sitemap and checks every old URL Google still shows (where it really ends up),
+ * in the background, without the full audit. The list then shows only old URLs that truly have no live destination.
+ */
+export async function checkOldUrlsNow(): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const { data: running } = await ctx.supabase.from("research_runs").select("id").eq("status", "running").eq("mode", "technical_audit")
+    .gte("started_at", new Date(Date.now() - 35 * 60_000).toISOString()).limit(1);
+  if (running?.length) return { ok: false, message: "A technical audit is already running. This list updates when it finishes." };
+  const { runTaskInBackground } = await import("@/lib/run-in-app");
+  runTaskInBackground("technical_audit", "manual", { only: "old_urls" });
+  await ctx.supabase.rpc("log_activity", { p_module: "technical", p_action: "old_urls.check", p_entity_type: "page", p_entity_id: null, p_details: {} });
+  revalidatePath("/technical");
+  return { ok: true, message: "Checking every old URL (a few minutes). Refresh the page afterwards." };
 }

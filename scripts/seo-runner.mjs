@@ -92239,22 +92239,23 @@ async function readSitemaps(ctx, rootUrl, siteHost) {
   }
   return { urls, sitemaps: [rootUrl, ...children2] };
 }
+async function importSitemap(ctx, site) {
+  const { urls, sitemaps } = await readSitemaps(ctx, new URL("/sitemap.xml", site.origin).href, site.hostname);
+  const entries = sitemapEntries(urls, site.origin);
+  if (ctx.dryRun) return { sitemap_urls: entries.length };
+  const { data: data2, error: error62 } = await ctx.db.rpc("ingest_sitemap", { p_entries: entries, p_sitemap_urls: sitemaps });
+  if (error62) throw new Error(error62.message);
+  const r = data2;
+  ctx.log("sitemap_imported", { urls: entries.length, added: r.added, removed: r.removed });
+  return { sitemap_urls: entries.length, sitemap_added: r.added, sitemap_removed: r.removed };
+}
 var indexInspection = async (ctx) => {
   const settings = await loadSettings(ctx.db);
   const site = new URL(settings.site_url);
   const errors2 = [];
   const counts = {};
   try {
-    const { urls, sitemaps } = await readSitemaps(ctx, new URL("/sitemap.xml", site.origin).href, site.hostname);
-    const entries = sitemapEntries(urls, site.origin);
-    counts.sitemap_urls = entries.length;
-    if (!ctx.dryRun) {
-      const { data: data2, error: error62 } = await ctx.db.rpc("ingest_sitemap", { p_entries: entries, p_sitemap_urls: sitemaps });
-      if (error62) throw new Error(error62.message);
-      const r = data2;
-      Object.assign(counts, { sitemap_added: r.added, sitemap_removed: r.removed });
-      ctx.log("sitemap_imported", { urls: entries.length, added: r.added, removed: r.removed });
-    }
+    Object.assign(counts, await importSitemap(ctx, site));
   } catch (e) {
     errors2.push({ step: "sitemap", message: e.message });
   }
@@ -128502,20 +128503,49 @@ var PROBLEM_TEXT = {
   old_url_error: "returns an error"
 };
 function problemsOf(m) {
-  const out = m.issues.filter((i) => PROBLEM_TEXT[i.code]).map((i) => PROBLEM_TEXT[i.code]);
+  const out = m.issues.filter((i) => PROBLEM_TEXT[i.code]).map((i) => {
+    const status = Number(i.details?.status);
+    if (i.code === "old_url_error" && status > 0) return `returns HTTP ${status}`;
+    if (i.code === "old_url_error" && typeof i.details?.error === "string") return `could not be checked (${i.details.error})`;
+    return PROBLEM_TEXT[i.code];
+  });
   if (m.inbound > 0) out.push(`linked from ${m.inbound} page(s) on the website`);
   return out;
+}
+function destinationOf(m) {
+  const to = m.issues.map((i) => i.details?.to).find((x) => typeof x === "string");
+  if (!to) return null;
+  try {
+    const u = new URL(to);
+    try {
+      return decodeURI(u.pathname);
+    } catch {
+      return u.pathname;
+    }
+  } catch {
+    return to;
+  }
 }
 function buildClusters(input2) {
   const targets = new Map(input2.targets.map((t) => [t.id, t]));
   const clusterIdOf = (t) => t.locale === "en" || !t.alternate_id || !targets.has(t.alternate_id) ? t.id : t.alternate_id;
   const byId = /* @__PURE__ */ new Map();
   const unassigned = [];
+  const unchecked = [];
   for (const m of input2.members) {
     const view = { ...m, problems: problemsOf(m) };
     const t = m.target_id ? targets.get(m.target_id) : void 0;
     if (!t || !t.live || m.issues.some((i) => NO_DESTINATION.has(i.code))) {
-      if (view.problems.length || m.impressions > 0) unassigned.push(view);
+      if (!(m.impressions > 0) && !view.problems.length && !m.issues.some((i) => NO_DESTINATION.has(i.code))) continue;
+      if (!m.checked_at && !m.issues.length) {
+        unchecked.push(view);
+        continue;
+      }
+      if (!m.issues.some((i) => NO_DESTINATION.has(i.code))) {
+        const dest = destinationOf(m);
+        view.problems.unshift(dest ? `redirects to ${dest}, which is not a page in the sitemap` : "has no live destination");
+      }
+      unassigned.push(view);
       continue;
     }
     const id = clusterIdOf(t);
@@ -128539,7 +128569,8 @@ function buildClusters(input2) {
   for (const c of clusters) c.members.sort((a, b) => b.impressions - a.impressions || a.path.localeCompare(b.path));
   clusters.sort((a, b) => Number(b.needsConsolidation) - Number(a.needsConsolidation) || b.impressions - a.impressions || a.id.localeCompare(b.id));
   unassigned.sort((a, b) => b.impressions - a.impressions || a.path.localeCompare(b.path));
-  return { clusters, unassigned };
+  unchecked.sort((a, b) => b.impressions - a.impressions || a.path.localeCompare(b.path));
+  return { clusters, unassigned, unchecked };
 }
 function pagesNeedingConsolidation(clusters) {
   return new Set(clusters.filter((c) => c.needsConsolidation).flatMap((c) => c.pages.map((p) => p.id)));
@@ -129685,7 +129716,14 @@ function nearDuplicates(pages, threshold = 0.8) {
   });
   return out;
 }
-var urlKey = (u) => u.replace(/\/$/, "").toLowerCase();
+var urlKey = (u) => {
+  let x = u;
+  try {
+    x = decodeURI(u);
+  } catch {
+  }
+  return x.replace(/\/+$/, "").toLowerCase();
+};
 function classifyOldUrl(u, info, live, error62) {
   const base = { impressions: u.impressions, clicks: u.clicks };
   if (!info) return [{ code: "old_url_error", severity: "warning", details: { ...base, error: error62 ?? "could not be fetched" } }];
@@ -131213,6 +131251,7 @@ function buildSuggestions(pages, targets, existing, o = { perTarget: 3, max: 300
 var technicalAudit = async (ctx) => {
   const settings = await loadSettings(ctx.db);
   const site = new URL(settings.site_url);
+  if (ctx.params.only === "old_urls") return oldUrlsOnly(ctx, site);
   const max = numParam(ctx.params, "max_pages", 200, 1, 2e3);
   const concurrency = numParam(ctx.params, "concurrency", 3, 1, 6);
   const ids = idsParam(ctx.params).slice(0, max);
@@ -131274,6 +131313,30 @@ var technicalAudit = async (ctx) => {
     summary: `Audited ${audited} page(s): ${opened} new issue(s), ${resolved} resolved${failed ? `, ${failed} unreachable` : ""}` + (findings.near_duplicates != null ? `; ${findings.near_duplicates} near-duplicate page(s)` : "") + (findings.old_urls_checked != null ? `; ${findings.old_urls_checked} old URL(s) with impressions checked` : "") + (suggestions != null ? `; ${suggestions} link suggestion(s)` : "")
   };
 };
+async function oldUrlsOnly(ctx, site) {
+  const counts = {};
+  const errors2 = [];
+  if (!ctx.dryRun) {
+    try {
+      Object.assign(counts, await importSitemap(ctx, site));
+    } catch (e) {
+      errors2.push({ page: "(sitemap)", message: e.message });
+    }
+  }
+  if (!ctx.signal.aborted && !ctx.dryRun) {
+    try {
+      Object.assign(counts, await checkOldUrls(ctx, site, numParam(ctx.params, "max_old_urls", 2e3, 1, 5e3), numParam(ctx.params, "concurrency", 6, 1, 8)));
+    } catch (e) {
+      errors2.push({ page: "(old URLs)", message: e.message });
+    }
+  }
+  return {
+    status: ctx.signal.aborted ? "partial" : errors2.length && counts.old_urls_checked == null ? "failed" : errors2.length ? "partial" : "succeeded",
+    counts,
+    errors: errors2,
+    summary: `Checked ${counts.old_urls_checked ?? 0} old URL(s)` + (counts.sitemap_urls != null ? ` after importing ${counts.sitemap_urls} sitemap URL(s)` : "")
+  };
+}
 async function refreshNearDuplicates(ctx) {
   const [pagesRes, contentRes] = await Promise.all([
     ctx.db.from("seo_pages").select("id, locale, path").eq("in_sitemap", true).is("removed_at", null).not("last_audited_at", "is", null).limit(5e3),
@@ -131301,14 +131364,16 @@ async function checkOldUrls(ctx, site, max, concurrency) {
     ctx.db.from("seo_pages").select("url").eq("in_sitemap", true).is("removed_at", null).limit(1e4)
   ]);
   for (const r2 of [candRes, liveRes]) if (r2.error) throw new Error(r2.error.message);
-  const live = new Set((liveRes.data ?? []).map((p) => urlKey(p.url)));
+  const liveUrl = new Map((liveRes.data ?? []).map((p) => [urlKey(p.url), p.url]));
+  const live = new Set(liveUrl.keys());
   const queue = (candRes.data ?? []).map((c) => ({ id: c.page_id, url: c.url, impressions: Number(c.impressions), clicks: Number(c.clicks) }));
   const rows = [];
   const worker = async () => {
     for (let u = queue.shift(); u && !ctx.signal.aborted; u = queue.shift()) {
       try {
         const { info } = await fetchOwnPage(u.url, site.hostname, { fetchImpl: ctx.fetch, signal: ctx.signal });
-        rows.push({ page_id: u.id, final_url: info.redirectChain.length && !info.offsiteRedirect ? info.finalUrl : null, issues: classifyOldUrl(u, info, live) });
+        const final = info.redirectChain.length && !info.offsiteRedirect ? liveUrl.get(urlKey(info.finalUrl)) ?? info.finalUrl : null;
+        rows.push({ page_id: u.id, final_url: final, issues: classifyOldUrl(u, info, live) });
       } catch (e) {
         if (ctx.signal.aborted) break;
         rows.push({ page_id: u.id, final_url: null, issues: classifyOldUrl(u, null, live, e.message) });

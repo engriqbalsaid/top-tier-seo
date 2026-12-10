@@ -35,6 +35,18 @@ export async function readSitemaps(ctx: TaskContext, rootUrl: string, siteHost: 
   return { urls, sitemaps: [rootUrl, ...children] };
 }
 
+/** Imports the website's sitemap into the page inventory (EN/AR pairs, added and removed pages). */
+export async function importSitemap(ctx: TaskContext, site: URL): Promise<Record<string, number>> {
+  const { urls, sitemaps } = await readSitemaps(ctx, new URL("/sitemap.xml", site.origin).href, site.hostname);
+  const entries = sitemapEntries(urls, site.origin);
+  if (ctx.dryRun) return { sitemap_urls: entries.length };
+  const { data, error } = await ctx.db.rpc("ingest_sitemap", { p_entries: entries, p_sitemap_urls: sitemaps });
+  if (error) throw new Error(error.message);
+  const r = data as { added: number; removed: number };
+  ctx.log("sitemap_imported", { urls: entries.length, added: r.added, removed: r.removed });
+  return { sitemap_urls: entries.length, sitemap_added: r.added, sitemap_removed: r.removed };
+}
+
 /**
  * Daily: imports the sitemap into the page inventory (EN/AR pairs, added/removed pages), then inspects the
  * pages checked longest ago with the URL Inspection API (default 200 per day; Google allows 2,000).
@@ -47,16 +59,7 @@ export const indexInspection: TaskHandler = async (ctx) => {
 
   // 1. sitemap
   try {
-    const { urls, sitemaps } = await readSitemaps(ctx, new URL("/sitemap.xml", site.origin).href, site.hostname);
-    const entries = sitemapEntries(urls, site.origin);
-    counts.sitemap_urls = entries.length;
-    if (!ctx.dryRun) {
-      const { data, error } = await ctx.db.rpc("ingest_sitemap", { p_entries: entries, p_sitemap_urls: sitemaps });
-      if (error) throw new Error(error.message);
-      const r = data as { added: number; removed: number };
-      Object.assign(counts, { sitemap_added: r.added, sitemap_removed: r.removed });
-      ctx.log("sitemap_imported", { urls: entries.length, added: r.added, removed: r.removed });
-    }
+    Object.assign(counts, await importSitemap(ctx, site));
   } catch (e) {
     errors.push({ step: "sitemap", message: (e as Error).message });
   }

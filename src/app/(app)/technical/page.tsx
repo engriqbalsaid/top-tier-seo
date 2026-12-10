@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { draftMetaFix } from "@/app/actions/ai";
-import { assignOldUrl, proposeConsolidation } from "@/app/actions/consolidate";
+import { assignOldUrl, checkOldUrlsNow, proposeConsolidation } from "@/app/actions/consolidate";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Pager, pageRange, parsePage } from "@/components/pager";
 import { CircleAlert, Info, TriangleAlert } from "lucide-react";
@@ -155,7 +155,7 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
         </Card>
       )}
 
-      {clusterData && <Clusters clusters={clusterData.clusters} unassigned={clusterData.unassigned} canEdit={canEdit} />}
+      {clusterData && <Clusters clusters={clusterData.clusters} unassigned={clusterData.unassigned} unchecked={clusterData.unchecked} canEdit={canEdit} />}
 
       <div className="mt-6 grid gap-6 xl:grid-cols-2">
         <SiteList title={`Duplicate titles (${s?.duplicate_titles.length ?? 0})`} description="Pages in the same language sharing a title compete with each other."
@@ -277,7 +277,7 @@ function SiteList({ title, description, items }: { title: string; description: s
 const btn = "h-8 px-3 text-xs";
 
 /** Duplicate-pattern clusters: each live page with the old URLs Google still shows for it (English and Arabic together). */
-function Clusters({ clusters, unassigned, canEdit }: { clusters: Cluster[]; unassigned: MemberView[]; canEdit: boolean }) {
+function Clusters({ clusters, unassigned, unchecked, canEdit }: { clusters: Cluster[]; unassigned: MemberView[]; unchecked: MemberView[]; canEdit: boolean }) {
   const needs = clusters.filter((c) => c.needsConsolidation);
   const clean = clusters.filter((c) => !c.needsConsolidation);
   const oldUrls = clusters.reduce((n, c) => n + c.members.length, 0);
@@ -285,9 +285,21 @@ function Clusters({ clusters, unassigned, canEdit }: { clusters: Cluster[]; unas
     <Card className="mt-6" id="clusters">
       <CardHeader title={`Duplicate URL clusters: ${fmtInt(needs.length)} need consolidating`}
         description={`${fmtInt(clusters.length)} page(s) still have old URLs in Google (${fmtInt(oldUrls)} old URLs with Search Console impressions in the last 28 days of data, actual), grouped by the page each one ends on. ` +
-          "A cluster needs consolidating when an old URL takes more than one hop or a temporary redirect, or the website still links to it. Consolidate drafts one change (one-hop 301s and link updates, English and Arabic together) for the Approval center; the website changes only after approval and a merged pull request."} />
+          "A cluster needs consolidating when an old URL takes more than one hop or a temporary redirect, or the website still links to it. Consolidate drafts one change (one-hop 301s and link updates, English and Arabic together) for the Approval center; the website changes only after approval and a merged pull request. " +
+          "Old URLs that already reach their page in one 301 need nothing: Google drops them from its results as it recrawls them."}
+        action={canEdit ? (
+          <ActionForm action={checkOldUrlsNow} className="flex flex-col items-end gap-1">
+            <SubmitButton variant="secondary" className={btn} pendingText="Starting…">Check old URLs now</SubmitButton>
+          </ActionForm>
+        ) : undefined} />
       <CardBody className="space-y-5">
-        {!clusters.length && !unassigned.length && <EmptyState title="No old URLs with impressions yet">The technical audit checks them on its next run.</EmptyState>}
+        {!clusters.length && !unassigned.length && !unchecked.length && <EmptyState title="No old URLs with impressions yet">The technical audit checks them on its next run.</EmptyState>}
+        {unchecked.length > 0 && (
+          <p className="rounded-lg bg-ink-50 px-3 py-2 text-sm text-ink-700">
+            {fmtInt(unchecked.length)} old URL(s) with impressions have not been checked yet, so where they go is not known (they are not listed as problems).
+            {canEdit ? " Use “Check old URLs now” to check them all; it takes a few minutes." : " The next technical audit checks them."}
+          </p>
+        )}
         {needs.length > 0 && (
           <ul className="divide-y divide-ink-100 rounded-lg border border-ink-100 text-sm">
             {needs.slice(0, 30).map((c) => (
@@ -316,13 +328,13 @@ function Clusters({ clusters, unassigned, canEdit }: { clusters: Cluster[]; unas
         {unassigned.length > 0 && (
           <div>
             <h3 className="text-sm font-medium text-ink-900">Old URLs without a destination ({fmtInt(unassigned.length)})</h3>
-            <p className="text-xs text-ink-500">Google still shows these, but they do not redirect to a live page. Choose the page each should go to (same language); the dashboard drafts a one-hop 301.</p>
+            <p className="text-xs text-ink-500">Google still shows these, and the last check found they do not reach a live page. Choose the page each should go to (same language); the dashboard checks the URL again and drafts a one-hop 301 only if it still needs one.</p>
             <ul className="mt-2 divide-y divide-ink-100 rounded-lg border border-ink-100 text-sm">
               {unassigned.slice(0, 30).map((m) => (
                 <li key={m.id} className="flex flex-wrap items-start gap-3 px-4 py-2.5">
                   <div className="min-w-0 flex-1" dir="auto">
                     <a href={m.url} target="_blank" rel="noreferrer" className="text-ink-900 hover:text-red-700"><Badge className="me-1.5">{m.locale.toUpperCase()}</Badge><bdi>{m.path}</bdi></a>
-                    <p className="text-xs text-ink-500">{fmtInt(m.impressions)} impressions · {m.problems.join(", ") || "lands on a page outside the sitemap"}</p>
+                    <p className="text-xs text-ink-500">{fmtInt(m.impressions)} impressions · {m.problems.join(", ")}{m.checked_at ? ` · checked ${formatDubai(m.checked_at)}` : ""}</p>
                   </div>
                   {canEdit && (
                     <ActionForm action={assignOldUrl} className="flex shrink-0 flex-wrap items-start gap-2">

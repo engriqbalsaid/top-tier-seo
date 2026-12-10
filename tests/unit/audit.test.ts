@@ -197,6 +197,29 @@ describe("technical_audit job", () => {
     expect(calls.find((c) => c.fn === "record_findings")?.args).toMatchObject({ p_codes: ["near_duplicate"], p_issues: [] });
   });
 
+  it("checks only old URLs on request: imports the sitemap first, then links each old URL to its live page", async () => {
+    const AR_NEW = "/ar/خدمات/جديد";
+    const { db, calls } = fakeDb({
+      seo_settings: { site_url: `${SITE}/`, gsc_site_url: null, ga4_property_id: null },
+      seo_pages: [{ id: "p1", url: `${SITE}/services/home-rewiring-dubai` }, { id: "p2", url: `${SITE}${AR_NEW}` }],
+    }, { ingest_sitemap: { added: 1, removed: 0 }, record_old_url_checks: { opened: 0, resolved: 2, resolved_stale: 0 },
+      old_url_candidates: [{ page_id: "o1", url: `${SITE}/services/electrical-dubai/home-rewiring`, impressions: 1569, clicks: 4 },
+        { page_id: "o2", url: `${SITE}${encodeURI("/ar/خدمات/قديم")}`, impressions: 407, clicks: 1 }] });
+    const sitemap = `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${SITE}/services/home-rewiring-dubai</loc></url></urlset>`;
+    const fetchImpl = (async (u: URL) => u.pathname === "/sitemap.xml" ? new Response(sitemap, { status: 200 })
+      : u.pathname === "/services/electrical-dubai/home-rewiring" ? new Response(null, { status: 301, headers: { location: `${SITE}/services/home-rewiring-dubai` } })
+      : decodeURI(u.pathname) === "/ar/خدمات/قديم" ? new Response(null, { status: 301, headers: { location: encodeURI(AR_NEW) } })
+      : new Response(goodPage, { status: 200, headers: { "content-type": "text/html" } })) as unknown as typeof fetch;
+    const r = await technicalAudit(ctx(db, fetchImpl, { params: { only: "old_urls" } }));
+    expect(r).toMatchObject({ status: "succeeded", counts: { sitemap_urls: 1, old_urls_checked: 2 } });
+    expect(calls.map((c) => c.fn)).toEqual(["ingest_sitemap", "old_url_candidates", "record_old_url_checks"]);   // no crawl
+    expect(calls.find((c) => c.fn === "old_url_candidates")?.args).toEqual({ p_days: 28, p_limit: 2000 });
+    const rows = calls.find((c) => c.fn === "record_old_url_checks")!.args.p_rows as { page_id: string; final_url: string; issues: { severity: string }[] }[];
+    // the final URL as the inventory stores it (the Arabic redirect arrives percent-encoded), and both are a clean 301 to a live page
+    expect(rows.map((x) => [x.page_id, x.final_url, x.issues[0].severity])).toEqual(expect.arrayContaining([
+      ["o1", `${SITE}/services/home-rewiring-dubai`, "info"], ["o2", `${SITE}${AR_NEW}`, "info"]]));
+  });
+
   it("asks for the sitemap first when there are no pages", async () => {
     const { db } = fakeDb({ seo_settings: { site_url: `${SITE}/` }, seo_pages: [] });
     expect((await technicalAudit(ctx(db, fetch))).summary).toMatch(/index_inspection/);
