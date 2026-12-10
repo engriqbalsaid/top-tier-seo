@@ -4,10 +4,14 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { AiConfigError, BudgetExceededError, claudeClient } from "@/lib/ai/claude";
+import { createHash } from "node:crypto";
+import { suggestFromCompetitors } from "@/lib/ai/competitor-suggestions";
 import { writeDraft, writeFinalCopy, type DraftInput } from "@/lib/ai/drafts";
 import { META_ISSUE_CHECKS } from "@/lib/audit/analyze";
 import { requireRole, requireUser } from "@/lib/auth";
 import { periodRange } from "@/lib/periods";
+import { isoDate } from "@/lib/seo/dates";
+import { loadKeywordComparison } from "@/lib/seo/keyword-compare";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { ActionState } from "./types";
 
@@ -17,7 +21,7 @@ type EditorCtx = Exclude<Awaited<ReturnType<typeof requireRole>>, { error: strin
  * Writes an English + Arabic draft for one page with Claude and saves it (takes about a minute). `extraChecks` adds
  * problems the draft must fix (e.g. a title the technical audit found too long). Returns the draft's ID or a message.
  */
-async function writePageDraft(ctx: EditorCtx, pageId: string, extraChecks: string[] = []): Promise<{ id: string; path: string } | { error: string }> {
+async function writePageDraft(ctx: EditorCtx, pageId: string, extraChecks: string[] = [], extra: Pick<DraftInput, "competitors"> = {}): Promise<{ id: string; path: string } | { error: string }> {
   const db = ctx.supabase;
   const { data: page } = await db.from("seo_pages").select("id, url, path, locale, page_type, title, meta_description, h1, word_count, alternate_page_id")
     .eq("id", pageId).maybeSingle();
@@ -35,7 +39,7 @@ async function writePageDraft(ctx: EditorCtx, pageId: string, extraChecks: strin
   const scored = ((scores ?? []) as { page_id: string; failed: string[] }[]).find((s) => s.page_id === page.id)?.failed ?? [];
   const input: DraftInput = {
     page, alternatePath: alt?.path ?? null, headings: (content.headings ?? []) as DraftInput["headings"], text: content.text,
-    queries: (queries ?? []) as DraftInput["queries"], failedChecks: [...new Set([...scored, ...extraChecks])],
+    queries: (queries ?? []) as DraftInput["queries"], failedChecks: [...new Set([...scored, ...extraChecks])], ...extra,
   };
 
   const admin = createAdminClient();
@@ -48,7 +52,8 @@ async function writePageDraft(ctx: EditorCtx, pageId: string, extraChecks: strin
     if (error) throw new Error(error.message);
     await admin.from("activity_logs").insert({ actor_type: "ai", actor_id: ctx.user.id, actor_label: ctx.user.email, module: "content",
       action: "content_draft.created", entity_type: "content_draft", entity_id: saved.id,
-      details: { page: page.path, cost_usd: Math.round(cost * 10000) / 10000, ...(extraChecks.length ? { fixes: extraChecks } : {}) } });
+      details: { page: page.path, cost_usd: Math.round(cost * 10000) / 10000, ...(extraChecks.length ? { fixes: extraChecks } : {}),
+        ...(extra.competitors ? { outranked_for: extra.competitors.query } : {}) } });
     return { id: saved.id, path: page.path };
   } catch (e) {
     if (e instanceof AiConfigError) return { error: "The AI is not set up: ANTHROPIC_API_KEY is missing." };
@@ -166,6 +171,7 @@ export async function setRecommendationStatus(_: ActionState, formData: FormData
   if (error || !count) return { ok: false, message: "Could not update the recommendation." };
   await ctx.supabase.rpc("log_activity", { p_module: "recommendations", p_action: `recommendation.${p.data.status}`, p_entity_type: "seo_recommendation", p_entity_id: p.data.id, p_details: {} });
   revalidatePath("/assistant");
+  revalidatePath("/keywords/[id]", "page");
   revalidatePath("/");
   return { ok: true };
 }
@@ -176,4 +182,94 @@ export async function archiveConversation(formData: FormData) {
   const id = z.uuid().safeParse(formData.get("id"));
   if (id.success) await supabase.from("ai_conversations").update({ archived: true }).eq("id", id.data); // RLS: owner only
   redirect("/assistant");
+}
+
+// ---------------------------------------------------------------- pages that outrank ours
+
+/** Our ranking page for a keyword (from the latest daily check), as a page in the inventory. */
+async function rankingPageId(ctx: EditorCtx, keywordId: string): Promise<string | null> {
+  const { data } = await ctx.supabase.from("keyword_rank_history").select("page_id").eq("keyword_id", keywordId).eq("device", "desktop")
+    .not("page_id", "is", null).order("checked_on", { ascending: false }).limit(1).maybeSingle();
+  return (data as { page_id: string } | null)?.page_id ?? null;
+}
+
+/**
+ * "Get suggestions": Claude compares our ranking page with the pages above it for one keyword (what the weekly
+ * competitor_pages job measured) and lists specific changes. Saved as recommendations; earlier suggestions for the
+ * keyword that nobody acted on are replaced (marked dismissed). Nothing changes on the website.
+ */
+export async function getCompetitorSuggestions(_: ActionState, formData: FormData): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const id = z.uuid().safeParse(formData.get("keyword_id"));
+  if (!id.success) return { ok: false, message: "Invalid keyword." };
+  const c = await loadKeywordComparison(ctx.supabase, id.data, isoDate(new Date()));
+  if (!c) return { ok: false, message: "Your site is not in the latest stored Google results for this keyword, or no site ranks above it." };
+  const above = c.above.filter((a) => a.measured);
+  if (!c.ours.measured || !above.length) {
+    return { ok: false, message: "The pages have not been measured yet. Run the competitor_pages job (Settings → Scheduled jobs) and try again." };
+  }
+  const admin = createAdminClient();
+  try {
+    const { result, cost, model } = await suggestFromCompetitors(claudeClient(), ctx.supabase, admin, {
+      keyword: c.keyword, locale: c.locale, ours: c.ours, above, gaps: c.gaps.map((g) => g.text),
+    });
+    const pageId = await rankingPageId(ctx, id.data);
+    const { data: old } = await admin.from("seo_recommendations").update({ status: "dismissed" })
+      .eq("keyword_id", id.data).eq("module", "competitors").eq("source", "ai").eq("status", "open").select("id");
+    const recs = result.suggestions.map((x) => ({
+      source: "ai", module: "competitors", title: x.title.slice(0, 200), rationale: `[${x.kind}] ${x.rationale}`.slice(0, 4000),
+      page_id: pageId, keyword_id: id.data, impact: x.impact, effort: x.effort, created_by: ctx.user.id,
+      dedupe_key: `competitors:${id.data}:${createHash("sha1").update(x.title.toLowerCase().trim()).digest("hex").slice(0, 16)}`,
+    }));
+    const { error: e1 } = await admin.from("seo_recommendations").upsert(recs, { onConflict: "company_id,dedupe_key" });
+    if (e1) throw new Error(e1.message);
+    // the same suggestion again: one just replaced above opens again; an accepted or done one keeps its status
+    const replaced = (old ?? []).map((o) => o.id as string);
+    if (replaced.length) {
+      await admin.from("seo_recommendations").update({ status: "open" }).in("id", replaced).in("dedupe_key", recs.map((x) => x.dedupe_key));
+    }
+    const { error: e2 } = await admin.from("competitor_analyses").upsert({
+      keyword_id: id.data, page_id: pageId, checked_on: c.checked_on, summary: result.summary.slice(0, 2000),
+      missing_topics: result.missing_topics.slice(0, 10).map((t) => t.slice(0, 200)), gaps: c.gaps.map((g) => g.text),
+      compared_urls: [c.ours.url, ...above.map((a) => a.url)], model, cost_usd: cost, created_by: ctx.user.id, created_at: new Date().toISOString(),
+    }, { onConflict: "keyword_id" });
+    if (e2) throw new Error(e2.message);
+    await admin.from("activity_logs").insert({ actor_type: "ai", actor_id: ctx.user.id, actor_label: ctx.user.email, module: "competitors",
+      action: "competitor.suggestions", entity_type: "keyword", entity_id: id.data,
+      details: { keyword: c.keyword, compared: above.length, suggestions: recs.length, replaced: old?.length ?? 0, cost_usd: Math.round(cost * 10000) / 10000 } });
+  } catch (e) {
+    if (e instanceof AiConfigError) return { ok: false, message: "The AI is not set up: ANTHROPIC_API_KEY is missing." };
+    if (e instanceof BudgetExceededError) return { ok: false, message: e.message };
+    console.error("competitor suggestions error", (e as Error).message);
+    return { ok: false, message: `The suggestions could not be written: ${(e as Error).message}` };
+  }
+  revalidatePath(`/keywords/${id.data}`);
+  return { ok: true, message: "Suggestions written. Review them below." };
+}
+
+/**
+ * "Write content draft": an English + Arabic draft for our ranking page that uses the comparison (measured gaps, missing
+ * topics and the suggestions not dismissed). It opens on the page's Content page; publishing still needs approval.
+ */
+export async function draftFromCompetitors(_: ActionState, formData: FormData): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const id = z.uuid().safeParse(formData.get("keyword_id"));
+  if (!id.success) return { ok: false, message: "Invalid keyword." };
+  const [c, pageId] = await Promise.all([loadKeywordComparison(ctx.supabase, id.data, isoDate(new Date())), rankingPageId(ctx, id.data)]);
+  if (!c) return { ok: false, message: "Your site is not in the latest stored Google results for this keyword." };
+  if (!pageId) return { ok: false, message: "The ranking page is not in the page inventory; run the sitemap import first." };
+  const [{ data: analysis }, { data: recs }] = await Promise.all([
+    ctx.supabase.from("competitor_analyses").select("missing_topics").eq("keyword_id", id.data).maybeSingle(),
+    ctx.supabase.from("seo_recommendations").select("title").eq("keyword_id", id.data).eq("module", "competitors").in("status", ["open", "accepted"])
+      .order("impact", { ascending: false }).limit(10),
+  ]);
+  const r = await writePageDraft(ctx, pageId, [], { competitors: {
+    query: c.keyword, position: c.ours.position, above: c.above.map((a) => ({ position: a.position, domain: a.domain })),
+    gaps: c.gaps.map((g) => g.text), topics: (analysis as { missing_topics: string[] } | null)?.missing_topics ?? [],
+    suggestions: ((recs ?? []) as { title: string }[]).map((x) => x.title),
+  } });
+  if ("error" in r) return { ok: false, message: r.error };
+  redirect(`/content/${pageId}`);
 }

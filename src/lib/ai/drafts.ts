@@ -37,6 +37,8 @@ export interface DraftInput {
   refocus?: { query: string; primaryPath: string };
   /** SEO opportunity: the search this page should win (band A: on page 1 without clicks; band B: on page 2). */
   opportunity?: { query: string; band: "A" | "B"; position: number; impressions: number; clicks: number };
+  /** Pages ranking above this one for a search: measured gaps, missing topics and accepted suggestions. */
+  competitors?: { query: string; position: number; above: { position: number; domain: string }[]; gaps: string[]; topics: string[]; suggestions: string[] };
 }
 
 export function draftPrompt(d: DraftInput): string {
@@ -58,6 +60,11 @@ export function draftPrompt(d: DraftInput): string {
     ...(d.opportunity ? ["", d.opportunity.band === "A"
       ? `PRIORITY SEARCH: "${d.opportunity.query}". The page is already on Google's first page for it (average position ${d.opportunity.position}, ${d.opportunity.impressions} impressions) but got ${d.opportunity.clicks} clicks. Make the title and meta description answer this search directly and give a clear reason to click (what is offered, where, why choose it), using the search's words naturally. Keep focus_query = "${d.opportunity.query}".`
       : `PRIORITY SEARCH: "${d.opportunity.query}". The page is on Google's second page for it (average position ${d.opportunity.position}, ${d.opportunity.impressions} impressions). Use the search's words naturally in the title, the H1 and the meta description so the page is clearly about it. Keep focus_query = "${d.opportunity.query}".`] : []),
+    ...(d.competitors ? ["", `OUTRANKED: for "${d.competitors.query}" this page is #${d.competitors.position} in Google Dubai, below ${d.competitors.above.map((a) => `#${a.position} ${a.domain}`).join(", ")}.`,
+      "Make this page the better answer for that search, using the comparison below. Cover the missing topics with this business's own facts; never copy the other sites. Keep focus_query = \"" + d.competitors.query + "\".",
+      ...(d.competitors.gaps.length ? ["Measured gaps:", ...d.competitors.gaps.map((g) => `- ${g}`)] : []),
+      ...(d.competitors.topics.length ? ["Topics the pages above cover and this page does not:", ...d.competitors.topics.map((t) => `- ${t}`)] : []),
+      ...(d.competitors.suggestions.length ? ["Suggested changes:", ...d.competitors.suggestions.map((t) => `- ${t}`)] : [])] : []),
     "",
     "Headings on the page:",
     ...d.headings.slice(0, 40).map((h) => `${"  ".repeat(h.level - 2)}H${h.level}: ${h.text}`),
