@@ -189,12 +189,45 @@ describe("competitor_pages job", () => {
     expect(calls.some((c) => c.fn === "delete:competitor_pages")).toBe(true);
   });
 
+  it("saves every 10 pages, so a run stopped early keeps its work", async () => {
+    const targets = Array.from({ length: 12 }, (_, i) => T(`https://site${i}.ae/ac`));
+    const { db, calls } = fakeDb(targets, []);
+    const ok = (async (input: string | URL) => new URL(String(input)).pathname === "/robots.txt" ? new Response("", { status: 404 })
+      : new Response("<html><body><main><h1>AC</h1><p>words here</p></main></body></html>", { status: 200, headers: { "content-type": "text/html" } })) as unknown as typeof fetch;
+    await competitorPages(ctx(db, ok, { concurrency: 1 }));
+    const saves = calls.filter((c) => c.fn === "upsert:competitor_pages").map((c) => (c.args as { rows: unknown[] }).rows.length);
+    expect(saves).toEqual([10, 2]);
+  });
+
+  it("sends the same columns for measured, blocked and failed pages in one batch", async () => {
+    // a key missing from some rows of a batch is sent as null, which the not-null headings / schema_types reject
+    const targets = [T("https://ok.ae/ac"), T("https://shut.ae/ac"), T("https://gone.ae/ac")];
+    const { db, calls } = fakeDb(targets, []);
+    const f = (async (input: string | URL) => {
+      const u = new URL(String(input));
+      if (u.pathname === "/robots.txt") return new Response(u.hostname === "shut.ae" ? "User-agent: *\nDisallow: /" : "", { status: u.hostname === "shut.ae" ? 200 : 404 });
+      if (u.hostname === "gone.ae") throw new Error("connection reset");
+      return new Response("<html><body><main><h1>AC</h1><p>words here</p></main></body></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }) as unknown as typeof fetch;
+    await competitorPages(ctx(db, f, { concurrency: 1 }));
+    const rows = calls.filter((c) => c.fn === "upsert:competitor_pages").flatMap((c) => (c.args as { rows: Record<string, unknown>[] }).rows);
+    expect(rows).toHaveLength(3);
+    const keys = rows.map((r) => Object.keys(r).sort().join(","));
+    expect(new Set(keys).size).toBe(1);
+    for (const r of rows) { expect(r.headings).toEqual(expect.any(Array)); expect(r.schema_types).toEqual(expect.any(Array)); }
+  });
+
   it("treats an unreachable robots.txt as do-not-crawl, and skips without stored results", async () => {
     const { db, calls } = fakeDb([T("https://rival.ae/ac")], []);
     const r = await competitorPages(ctx(db, (async () => new Response("", { status: 503 })) as unknown as typeof fetch));
     expect((calls.find((c) => c.fn === "upsert:competitor_pages")?.args as { rows: Record<string, unknown>[] }).rows[0])
       .toMatchObject({ blocked_by_robots: true, error: "robots.txt could not be read" });
     expect(r.counts).toMatchObject({ measured: 0, blocked_by_robots: 1 });
+    // internal addresses are never requested, not even for robots.txt
+    const internal = fakeDb([T("http://10.0.0.5/admin")], []);
+    const seen: string[] = [];
+    await competitorPages(ctx(internal.db, (async (u: string) => { seen.push(String(u)); return new Response(""); }) as unknown as typeof fetch));
+    expect(seen).toEqual([]);
     const empty = fakeDb([], []);
     expect((await competitorPages(ctx(empty.db, fetch))).status).toBe("skipped");
   });

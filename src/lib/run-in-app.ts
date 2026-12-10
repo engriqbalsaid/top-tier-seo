@@ -1,6 +1,8 @@
 import "server-only";
+import { headers } from "next/headers";
 import { after } from "next/server";
 import { timingSafeEqual, createHash } from "node:crypto";
+import { healthUrl, startKeepAlive } from "@/lib/keep-alive";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { jsonLog } from "@/lib/runner/log";
 import { runTask } from "@/lib/runner/run";
@@ -20,10 +22,18 @@ export function cronAuthorized(authorization: string | null, secret: string | un
 
 /**
  * Starts a job after the current response has been sent. The job takes the per-module lock, so a second
- * start while it is running is recorded as "locked" and does nothing.
+ * start while it is running is recorded as "locked" and does nothing. While it runs, the app requests its own
+ * health page once a minute so the hosting does not stop the idle app mid-job (see keep-alive.ts).
+ * Call it from a Server Function or Route Handler (the request headers give the app's address).
  */
 export function runTaskInBackground(taskKey: string, trigger: "api" | "manual", params?: Record<string, unknown>) {
   after(async () => {
+    let stop = () => {};
+    try {
+      const url = healthUrl(process.env.APP_URL, await headers().catch(() => null));
+      if (url) stop = startKeepAlive(url, { onError: (message) => jsonLog("keep_alive_failed", { task: taskKey, message }) });
+      else jsonLog("keep_alive_off", { task: taskKey, reason: "APP_URL is not set and the request address is unknown" });
+    } catch { /* never block the job */ }
     try {
       const outcome = await runTask(createAdminClient(), {
         taskKey, dryRun: false, force: true, maxMinutes: Math.min(Number(process.env.RUNNER_MAX_MINUTES ?? 25) || 25, 28),
@@ -32,6 +42,8 @@ export function runTaskInBackground(taskKey: string, trigger: "api" | "manual", 
       jsonLog("in_app_run_finished", { task: taskKey, status: outcome.status, summary: outcome.summary });
     } catch (e) {
       jsonLog("in_app_run_failed", { task: taskKey, message: (e as Error).message });
+    } finally {
+      stop();
     }
   });
 }

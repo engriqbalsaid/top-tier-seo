@@ -1,7 +1,13 @@
-import { CRAWLER_AGENT, fetchExternalPage, measurePage } from "@/lib/seo/competitor-page";
+import { CRAWLER_AGENT, fetchExternalPage, isPublicHost, measurePage } from "@/lib/seo/competitor-page";
 import { robotsAllows, robotsRules, type RobotsRule } from "@/lib/seo/robots";
 import type { TaskHandler } from "../tasks";
 import { numParam } from "./common";
+
+/** Values for a page that was not measured. Every row in one upsert must carry the same columns: a missing key in a
+ * mixed batch is sent as null (not the column default), which the not-null `headings` / `schema_types` reject. */
+const NOT_MEASURED = { final_url: null, title: null, meta_description: null, h1: null, headings: [], word_count: null,
+  faq_count: null, schema_types: [], images_total: null, images_missing_alt: null, internal_links: null, external_links: null,
+  modified_on: null, text_excerpt: null };
 
 interface Target { keyword_id: string; keyword: string; locale: "en" | "ar"; checked_on: string; position: number; url: string; domain: string; own: boolean }
 
@@ -9,7 +15,8 @@ interface Target { keyword_id: string; keyword: string; locale: "en" | "ar"; che
  * Weekly: measures the pages that rank above ours for each tracked keyword (Google's top 3 and the 2 just above our
  * page, from the latest daily check; directories and social sites left out), and our own ranking page the same way,
  * so the keyword page can compare them. Each page is fetched at most once per `refresh_days` (default 7), robots.txt
- * is respected, one request at a time per site with a pause, at most `max_pages` (default 300) per run.
+ * is respected, one request at a time per site with a pause, at most `max_pages` (default 300) per run. Results are saved
+ * every 10 pages, so a run stopped early keeps what it measured.
  * Needs the daily rank check (serp_results); no API keys.
  */
 export const competitorPages: TaskHandler = async (ctx) => {
@@ -52,11 +59,26 @@ export const competitorPages: TaskHandler = async (ctx) => {
     bySite.set(origin, [...(bySite.get(origin) ?? []), t]);
   }
 
+  // Results are saved every 10 pages, so a run that is stopped early keeps what it measured.
   const rows: Record<string, unknown>[] = [];
+  let pendingFrom = 0, saving: Promise<void> = Promise.resolve(), saveError: string | null = null;
+  const flush = (all = false) => {
+    if (ctx.dryRun || (!all && rows.length - pendingFrom < 10)) return saving;
+    const batch = rows.slice(pendingFrom);
+    pendingFrom = rows.length;
+    if (!batch.length) return saving;
+    saving = saving.then(async () => {
+      if (saveError) return;
+      const { error } = await ctx.db.from("competitor_pages").upsert(batch, { onConflict: "company_id,url" });
+      if (error) saveError = error.message;
+    });
+    return saving;
+  };
   const errors: { url: string; message: string }[] = [];
   let fetched = 0, blocked = 0;
   const robotsFor = async (origin: string): Promise<RobotsRule[] | "blocked"> => {
     try {
+      if (!isPublicHost(new URL(origin).hostname)) return "blocked";   // never request internal addresses
       const res = await ctx.fetch(`${origin}/robots.txt`, { headers: { "user-agent": CRAWLER_AGENT },
         signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(10_000)]) });
       if (res.status >= 500) return "blocked";        // RFC 9309: an unreachable robots.txt means do not crawl
@@ -71,11 +93,12 @@ export const competitorPages: TaskHandler = async (ctx) => {
     const rules = await robotsFor(origin);
     for (const t of list) {
       if (ctx.signal.aborted) return;
-      const base = { url: t.url, domain: t.domain, own: t.own, fetched_at: ctx.now().toISOString() };
+      const base = { ...NOT_MEASURED, url: t.url, domain: t.domain, own: t.own, fetched_at: ctx.now().toISOString() };
       const u = new URL(t.url);
       if (rules === "blocked" || !robotsAllows(rules, u.pathname + u.search)) {
         blocked++;
         rows.push({ ...base, blocked_by_robots: true, http_status: null, error: rules === "blocked" ? "robots.txt could not be read" : "blocked by robots.txt" });
+        void flush();
         continue;
       }
       try {
@@ -92,6 +115,7 @@ export const competitorPages: TaskHandler = async (ctx) => {
         errors.push({ url: t.url, message });
         rows.push({ ...base, blocked_by_robots: false, http_status: null, error: message });
       }
+      void flush();
       if (pause) await new Promise((r) => setTimeout(r, pause));
     }
   };
@@ -104,11 +128,9 @@ export const competitorPages: TaskHandler = async (ctx) => {
     }
   }));
 
+  await flush(true);
+  if (saveError) throw new Error(`Could not save measured pages: ${saveError}`);
   if (!ctx.dryRun) {
-    for (let i = 0; i < rows.length; i += 25) {
-      const { error } = await ctx.db.from("competitor_pages").upsert(rows.slice(i, i + 25), { onConflict: "company_id,url" });
-      if (error) throw new Error(`Could not save measured pages: ${error.message}`);
-    }
     await ctx.db.from("competitor_pages").delete().lt("fetched_at", new Date(ctx.now().getTime() - 120 * 86_400_000).toISOString());
   }
   const keywords = new Set(targets.map((t) => t.keyword_id)).size;
