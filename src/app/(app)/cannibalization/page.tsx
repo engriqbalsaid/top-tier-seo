@@ -35,7 +35,7 @@ export default async function CannibalizationPage({ searchParams }: { searchPara
   const f = parseFilters(sp);
   const { data: range } = await supabase.rpc("google_data_range");
   const last = (range as { gsc_last: string | null } | null)?.gsc_last;
-  const header = <PageHeader title="Cannibalization" description="Search queries where two or more of your pages in the same language share Google's impressions, so they compete with each other instead of one page ranking strongly."
+  const header = <PageHeader title="Cannibalization" description="Search queries where two or more of your pages in the same language share Google's impressions, so they compete with each other instead of one page ranking strongly. An old URL that redirects counts as the page it reaches (old URLs with no live destination are on Technical audit → Duplicate URL clusters, where “Check old URLs now” updates where each one goes)."
     action={canEdit ? <RefreshControl module="cannibalization" /> : undefined} />;
   if (!last) return <>{header}<NoDataYet source="Search Console" task="gsc_sync" /></>;
 
