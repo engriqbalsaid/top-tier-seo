@@ -130911,7 +130911,12 @@ async function serperSearch(o, q, hl, location2 = "Dubai,Dubai,United Arab Emira
   });
   const body = await res.json().catch(() => null);
   if (!res.ok || !body) throw new Error(`Serper HTTP ${res.status}: ${String(body?.message ?? "no response")}`);
-  const organic = (Array.isArray(body.organic) ? body.organic : []).map((r) => r).filter((r) => typeof r.position === "number" && typeof r.link === "string");
+  const organic = (Array.isArray(body.organic) ? body.organic : []).map((r) => r).filter((r) => typeof r.position === "number" && typeof r.link === "string").map((r) => ({
+    position: r.position,
+    link: r.link,
+    ...typeof r.title === "string" ? { title: r.title } : {},
+    ...typeof r.snippet === "string" ? { snippet: r.snippet } : {}
+  }));
   const features = [...new Set(Object.keys(body).filter((k) => FEATURES[k] && (Array.isArray(body[k]) ? body[k].length > 0 : !!body[k])).map((k) => FEATURES[k]))];
   return { organic, features, localPack: parseLocalPack(body) };
 }
@@ -130928,7 +130933,7 @@ async function serperTopResults(o, q, hl, pages = RANK_DEPTH_PAGES, onRequest) {
       localPack = res.localPack;
     }
     const offset = p > 1 && res.organic.every((r) => r.position <= 10) ? (p - 1) * 10 : 0;
-    for (const r of res.organic) organic.push({ position: r.position + offset, link: r.link });
+    for (const r of res.organic) organic.push({ ...r, position: r.position + offset });
     if (res.organic.length < 10 || o.signal?.aborted) break;
   }
   return { organic, features, localPack };
@@ -130941,6 +130946,13 @@ var hostMatches = (link, domain2) => {
     return false;
   }
 };
+function resultDomain(link) {
+  try {
+    return bareDomain(new URL(link).hostname) || null;
+  } catch {
+    return null;
+  }
+}
 function positionOf(organic, domain2) {
   const d = bareDomain(domain2);
   return organic.filter((r) => hostMatches(r.link, d)).sort((a, b) => a.position - b.position)[0] ?? null;
@@ -130956,6 +130968,8 @@ var rankTracking = async (ctx) => {
   const max = numParam(ctx.params, "max_keywords", 200, 1, 2e3);
   const pause = numParam(ctx.params, "pause_ms", 250, 0, 5e3);
   const pages = numParam(ctx.params, "pages", RANK_DEPTH_PAGES, 1, 10);
+  const maxAuto = numParam(ctx.params, "max_auto_competitors", 10, 0, 50);
+  const minKeywords = numParam(ctx.params, "auto_competitor_min_keywords", 3, 1, 50);
   const [{ data: kws, error: error62 }, { data: comps }, { data: biz }] = await Promise.all([
     ctx.db.from("seo_keywords").select("id, keyword, locale").eq("tracked", true).order("keyword").limit(max),
     ctx.db.from("competitors").select("id, domain").eq("active", true),
@@ -131001,7 +131015,19 @@ var rankTracking = async (ctx) => {
         local_pack_shown: page.localPack != null,
         local_pack_position: packPos,
         local_pack_top: (page.localPack ?? []).slice(0, 3).map((p) => p.title),
-        competitors: (comps ?? []).map((c) => ({ c, hit: positionOf(page.organic, c.domain) })).filter((x) => x.hit).map((x) => ({ competitor_id: x.c.id, position: x.hit.position, url: x.hit.link }))
+        competitors: (comps ?? []).map((c) => ({ c, hit: positionOf(page.organic, c.domain) })).filter((x) => x.hit).map((x) => ({ competitor_id: x.c.id, position: x.hit.position, url: x.hit.link })),
+        results: page.organic.flatMap((r) => {
+          const domain2 = resultDomain(r.link);
+          if (!domain2) return [];
+          return [{
+            position: r.position,
+            url: r.link.slice(0, 2e3),
+            domain: domain2,
+            title: r.title?.trim().slice(0, 300) || null,
+            snippet: r.snippet?.trim().slice(0, 600) || null,
+            own: domain2 === own2 || domain2.endsWith(`.${own2}`)
+          }];
+        })
       });
     } catch (e) {
       if (ctx.signal.aborted) break;
@@ -131014,6 +131040,29 @@ var rankTracking = async (ctx) => {
     for (let i = 0; i < rows.length; i += 50) {
       const { error: e } = await ctx.db.rpc("ingest_rankings", { p_rows: rows.slice(i, i + 50) });
       if (e) throw new Error(`ingest_rankings failed: ${e.message}`);
+    }
+  }
+  let added = [], autoError = null;
+  if (!ctx.dryRun && rows.length && maxAuto > 0) {
+    try {
+      const { data: data2, error: e } = await ctx.db.rpc("auto_add_competitors", { p_max: maxAuto, p_min_keywords: minKeywords, p_days: 28 });
+      if (e) throw new Error(e.message);
+      added = data2 ?? [];
+      for (const c of added) {
+        await ctx.db.rpc("backfill_competitor_positions", { p_competitor_id: c.id, p_days: 28 });
+        await ctx.db.from("activity_logs").insert({
+          actor_type: "system",
+          actor_label: "Rank tracking",
+          module: "competitors",
+          action: "competitor.auto_added",
+          entity_type: "competitor",
+          entity_id: c.id,
+          details: { domain: c.domain, keywords_above: c.keywords_above }
+        });
+      }
+    } catch (e) {
+      autoError = e.message;
+      ctx.log("auto_competitors_failed", { message: autoError });
     }
   }
   if (requests) await ctx.db.rpc("record_api_usage", { p_provider: "serper", p_operation: "search", p_requests: requests, p_units: requests, p_cost_usd: 0 });
@@ -131037,10 +131086,12 @@ var rankTracking = async (ctx) => {
       in_map_pack: inPack,
       in_map_pack_top3: inTop3,
       target_pages_set: targetsSet,
-      ...targetError ? { target_pages_error: targetError } : {}
+      competitors_added: added.length,
+      ...targetError ? { target_pages_error: targetError } : {},
+      ...autoError ? { auto_competitors_error: autoError } : {}
     },
     errors: errors2.slice(0, 10),
-    summary: `Checked ${rows.length} keyword(s): ${ranked} in Google's top ${pages * 10} for Dubai; map pack shown for ${packShown}, you are in the top 3 for ${inTop3}` + (packShown && !me.name && !me.cid ? " (set the Business Profile name in Settings so the listing is recognised even without a website link)" : "") + (targetsSet ? `; set ${targetsSet} target page(s)` : "")
+    summary: `Checked ${rows.length} keyword(s): ${ranked} in Google's top ${pages * 10} for Dubai; map pack shown for ${packShown}, you are in the top 3 for ${inTop3}` + (packShown && !me.name && !me.cid ? " (set the Business Profile name in Settings so the listing is recognised even without a website link)" : "") + (targetsSet ? `; set ${targetsSet} target page(s)` : "") + (added.length ? `; added ${added.length} competitor(s) found above you: ${added.map((c) => c.domain).join(", ")}` : "")
   };
 };
 

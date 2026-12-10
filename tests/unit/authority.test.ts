@@ -186,6 +186,7 @@ function fakeDb(tables: Record<string, unknown>, rpc: Record<string, unknown> = 
     };
     c.update = (p: Record<string, unknown>) => { c.in = (_k: string, ids: string[]) => { calls.push({ fn: `update:${t}`, args: { ...p, ids } }); return c; }; return c; };
     c.upsert = (rows: unknown, opts: unknown) => { calls.push({ fn: `upsert:${t}`, args: { rows, opts } }); return c; };
+    c.insert = (row: unknown) => { calls.push({ fn: `insert:${t}`, args: { row } }); return c; };
     c.maybeSingle = async () => result;
     c.then = (res: (v: unknown) => unknown) => Promise.resolve(result).then(res);
     return c;
@@ -320,7 +321,8 @@ describe("moz_weekly job", () => {
 describe("rank_tracking job", () => {
   it("records our position, competitor positions and features for each tracked keyword", async () => {
     const { db, calls } = fakeDb({ seo_settings: settings, seo_keywords: [{ id: "k1", keyword: "ac repair dubai", locale: "en" }], competitors: [{ id: "c1", domain: "rival.ae" }] });
-    const fetchImpl = (async () => json({ organic: [{ position: 2, link: "https://rival.ae/ac" }, { position: 5, link: "https://www.toptiertechservices.com/services/ac-maintenance-dubai" }], answerBox: { a: 1 } })) as unknown as typeof fetch;
+    const fetchImpl = (async () => json({ organic: [{ position: 2, link: "https://rival.ae/ac", title: " Rival AC ", snippet: "Fast AC repair" },
+      { position: 5, link: "https://www.toptiertechservices.com/services/ac-maintenance-dubai", title: "AC Maintenance Dubai" }, { position: 6, link: "not a url" }], answerBox: { a: 1 } })) as unknown as typeof fetch;
     const r = await rankTracking(ctx(db, fetchImpl, { params: { pause_ms: 0 } }));
     expect(r.status).toBe("succeeded");
     expect(calls.find((c) => c.fn === "ingest_rankings")?.args.p_rows).toEqual([{
@@ -328,7 +330,29 @@ describe("rank_tracking job", () => {
       ranking_url: "https://www.toptiertechservices.com/services/ac-maintenance-dubai", serp_features: ["answer_box"],
       local_pack_shown: false, local_pack_position: null, local_pack_top: [],
       competitors: [{ competitor_id: "c1", position: 2, url: "https://rival.ae/ac" }],
+      results: [
+        { position: 2, url: "https://rival.ae/ac", domain: "rival.ae", title: "Rival AC", snippet: "Fast AC repair", own: false },
+        { position: 5, url: "https://www.toptiertechservices.com/services/ac-maintenance-dubai", domain: "toptiertechservices.com", title: "AC Maintenance Dubai", snippet: null, own: true },
+      ],
     }]);
+    expect(calls.find((c) => c.fn === "auto_add_competitors")?.args).toEqual({ p_max: 10, p_min_keywords: 3, p_days: 28 });
+    expect(r.counts).toMatchObject({ competitors_added: 0 });
+  });
+
+  it("adds competitors found above us, fills in their positions and logs each one", async () => {
+    const { db, calls } = fakeDb({ seo_settings: settings, seo_keywords: [{ id: "k1", keyword: "ac repair dubai", locale: "en" }], competitors: [] },
+      { auto_add_competitors: [{ id: "c9", domain: "coolfix.ae", keywords_above: 4 }] });
+    const fetchImpl = (async () => json({ organic: [{ position: 1, link: "https://coolfix.ae/" }] })) as unknown as typeof fetch;
+    const r = await rankTracking(ctx(db, fetchImpl, { params: { pause_ms: 0, max_auto_competitors: 5 } }));
+    expect(calls.find((c) => c.fn === "auto_add_competitors")?.args).toMatchObject({ p_max: 5 });
+    expect(calls.find((c) => c.fn === "backfill_competitor_positions")?.args).toEqual({ p_competitor_id: "c9", p_days: 28 });
+    expect(calls.find((c) => c.fn === "insert:activity_logs")?.args.row).toMatchObject({ action: "competitor.auto_added", entity_id: "c9", details: { domain: "coolfix.ae", keywords_above: 4 } });
+    expect(r.counts).toMatchObject({ competitors_added: 1 });
+    expect(r.summary).toMatch(/added 1 competitor\(s\) found above you: coolfix\.ae/);
+    // switched off with max_auto_competitors 0
+    const off = fakeDb({ seo_settings: settings, seo_keywords: [{ id: "k1", keyword: "ac repair dubai", locale: "en" }], competitors: [] });
+    await rankTracking(ctx(off.db, fetchImpl, { params: { pause_ms: 0, max_auto_competitors: 0 } }));
+    expect(off.calls.some((c) => c.fn === "auto_add_competitors")).toBe(false);
   });
 
   it("records the Dubai map pack and finds the business by name, website or CID", async () => {

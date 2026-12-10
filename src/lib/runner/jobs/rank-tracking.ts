@@ -1,5 +1,5 @@
 import { bareDomain } from "@/lib/moz/client";
-import { localPackPosition, positionOf, RANK_DEPTH_PAGES, serperTopResults } from "@/lib/serp/serper";
+import { localPackPosition, positionOf, RANK_DEPTH_PAGES, resultDomain, serperTopResults } from "@/lib/serp/serper";
 import { isoDate } from "@/lib/seo/dates";
 import { assignTargetPages } from "@/lib/seo/target-pages";
 import { toPageRef } from "@/lib/seo/urls";
@@ -12,6 +12,8 @@ import { loadSettings, numParam } from "./common";
  * Desktop only (Serper has no device option; mobile positions come from Search Console). The first page also gives
  * the local (map) pack: whether Google shows one, its top 3, and our position in it (by Business Profile CID,
  * website or name from Settings).
+ * Every result is stored (serp_results), and afterwards the domains that rank above our page on several keywords are
+ * added as competitors automatically (up to max_auto_competitors, default 10; directories and ignored domains never).
  */
 export const rankTracking: TaskHandler = async (ctx) => {
   const apiKey = ctx.env.SERPER_API_KEY?.trim();
@@ -22,6 +24,8 @@ export const rankTracking: TaskHandler = async (ctx) => {
   const max = numParam(ctx.params, "max_keywords", 200, 1, 2000);
   const pause = numParam(ctx.params, "pause_ms", 250, 0, 5000);
   const pages = numParam(ctx.params, "pages", RANK_DEPTH_PAGES, 1, 10);
+  const maxAuto = numParam(ctx.params, "max_auto_competitors", 10, 0, 50);
+  const minKeywords = numParam(ctx.params, "auto_competitor_min_keywords", 3, 1, 50);
 
   const [{ data: kws, error }, { data: comps }, { data: biz }] = await Promise.all([
     ctx.db.from("seo_keywords").select("id, keyword, locale").eq("tracked", true).order("keyword").limit(max),
@@ -57,6 +61,12 @@ export const rankTracking: TaskHandler = async (ctx) => {
         competitors: ((comps ?? []) as { id: string; domain: string }[])
           .map((c) => ({ c, hit: positionOf(page.organic, c.domain) }))
           .filter((x) => x.hit).map((x) => ({ competitor_id: x.c.id, position: x.hit!.position, url: x.hit!.link })),
+        results: page.organic.flatMap((r) => {
+          const domain = resultDomain(r.link);
+          if (!domain) return [];
+          return [{ position: r.position, url: r.link.slice(0, 2000), domain, title: r.title?.trim().slice(0, 300) || null,
+            snippet: r.snippet?.trim().slice(0, 600) || null, own: domain === own || domain.endsWith(`.${own}`) }];
+        }),
       });
     } catch (e) {
       if (ctx.signal.aborted) break;
@@ -72,6 +82,22 @@ export const rankTracking: TaskHandler = async (ctx) => {
       if (e) throw new Error(`ingest_rankings failed: ${e.message}`);
     }
   }
+  // Competitors found automatically: domains above our page on several tracked keywords (no extra requests).
+  // A problem here is noted in the run's details but does not mark the rankings as failed.
+  let added: { id: string; domain: string; keywords_above: number }[] = [], autoError: string | null = null;
+  if (!ctx.dryRun && rows.length && maxAuto > 0) {
+    try {
+      const { data, error: e } = await ctx.db.rpc("auto_add_competitors", { p_max: maxAuto, p_min_keywords: minKeywords, p_days: 28 });
+      if (e) throw new Error(e.message);
+      added = (data ?? []) as typeof added;
+      for (const c of added) {
+        await ctx.db.rpc("backfill_competitor_positions", { p_competitor_id: c.id, p_days: 28 });
+        await ctx.db.from("activity_logs").insert({ actor_type: "system", actor_label: "Rank tracking", module: "competitors",
+          action: "competitor.auto_added", entity_type: "competitor", entity_id: c.id,
+          details: { domain: c.domain, keywords_above: c.keywords_above } });
+      }
+    } catch (e) { autoError = (e as Error).message; ctx.log("auto_competitors_failed", { message: autoError }); }
+  }
   if (requests) await ctx.db.rpc("record_api_usage", { p_provider: "serper", p_operation: "search", p_requests: requests, p_units: requests, p_cost_usd: 0 });
   // New keywords get a target page from today's evidence (never overwrites one set by a person).
   // A problem here is noted in the run's details but does not mark the rankings as failed.
@@ -83,10 +109,12 @@ export const rankTracking: TaskHandler = async (ctx) => {
   return {
     status: ctx.signal.aborted ? "partial" : errors.length === 0 ? "succeeded" : rows.length ? "partial" : "failed",
     counts: { keywords_checked: rows.length, ranked_in_depth: ranked, depth: pages * 10, requests, map_pack_shown: packShown, in_map_pack: inPack, in_map_pack_top3: inTop3,
-      target_pages_set: targetsSet, ...(targetError ? { target_pages_error: targetError } : {}) },
+      target_pages_set: targetsSet, competitors_added: added.length, ...(targetError ? { target_pages_error: targetError } : {}),
+      ...(autoError ? { auto_competitors_error: autoError } : {}) },
     errors: errors.slice(0, 10),
     summary: `Checked ${rows.length} keyword(s): ${ranked} in Google's top ${pages * 10} for Dubai; map pack shown for ${packShown}, you are in the top 3 for ${inTop3}` +
       (packShown && !me.name && !me.cid ? " (set the Business Profile name in Settings so the listing is recognised even without a website link)" : "") +
-      (targetsSet ? `; set ${targetsSet} target page(s)` : ""),
+      (targetsSet ? `; set ${targetsSet} target page(s)` : "") +
+      (added.length ? `; added ${added.length} competitor(s) found above you: ${added.map((c) => c.domain).join(", ")}` : ""),
   };
 };
