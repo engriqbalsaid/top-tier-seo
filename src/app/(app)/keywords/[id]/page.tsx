@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { draftFromCompetitors, getCompetitorSuggestions, setRecommendationStatus } from "@/app/actions/ai";
 import { deleteKeyword, updateKeyword } from "@/app/actions/seo";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { LineChart } from "@/components/charts/line-chart";
@@ -8,6 +9,8 @@ import { Badge, Card, CardBody, CardHeader, EmptyState, Label, PageHeader, Stat 
 import { requireUser, roleAtLeast } from "@/lib/auth";
 import { fmtInt } from "@/lib/format";
 import { addDays, isoDate } from "@/lib/seo/dates";
+import { loadKeywordComparison, type MeasuredRow } from "@/lib/seo/keyword-compare";
+import { containsKeyword } from "@/lib/seo/serp-compare";
 import { RANK_DEPTH_PAGES } from "@/lib/serp/serper";
 
 export const metadata: Metadata = { title: "Keyword" };
@@ -15,6 +18,23 @@ export const metadata: Metadata = { title: "Keyword" };
 const SOURCES: Record<string, string> = {
   manual: "added manually", gsc: "added from Search Console", moz: "added from Moz", ai: "suggested by the AI assistant", import: "imported", google_ads: "added from Google Ads Keyword Planner (earlier)",
 };
+
+const KINDS: Record<string, string> = {
+  content: "content", title_meta: "title & description", faq: "FAQs", schema: "structured data", internal_links: "internal links", trust: "trust", other: "other",
+};
+
+const REC_NEXT: Record<string, [string, string][]> = {
+  open: [["accepted", "Accept"], ["done", "Done"], ["dismissed", "Dismiss"]],
+  accepted: [["done", "Done"], ["dismissed", "Dismiss"]],
+  done: [["open", "Reopen"]],
+};
+
+/** What a measured page cell shows when the page could not be measured. */
+function notMeasured(p: MeasuredRow): string {
+  if (!p.fetched_at) return "not measured yet";
+  if (p.blocked_by_robots) return p.error === "robots.txt could not be read" ? "robots.txt unreadable" : "blocked by robots.txt";
+  return p.error ?? "could not be read";
+}
 
 const INTENTS = ["informational", "commercial", "transactional", "navigational", "local"] as const;
 
@@ -37,11 +57,20 @@ export default async function KeywordPage({ params }: { params: Promise<{ id: st
       .eq("keyword_id", id).order("checked_on", { ascending: false }).limit(50),
     supabase.rpc("keyword_device_series", { p_keyword_id: id, p_from: from, p_to: to }),
   ]);
-  const [{ data: serp }, { data: compList }] = await Promise.all([
+  const [{ data: serp }, { data: compList }, compare, { data: analysis }, { data: compRecs }] = await Promise.all([
     supabase.from("serp_results").select("checked_on, position, url, domain, title, own")
       .eq("keyword_id", id).eq("device", "desktop").order("checked_on", { ascending: false }).order("position").limit(RANK_DEPTH_PAGES * 10 * 2),
     supabase.from("competitors").select("domain, name, source"),
+    loadKeywordComparison(supabase, id, to),
+    supabase.from("competitor_analyses").select("summary, missing_topics, compared_urls, model, cost_usd, created_at").eq("keyword_id", id).maybeSingle(),
+    supabase.from("seo_recommendations").select("id, title, rationale, impact, effort, status, created_at")
+      .eq("keyword_id", id).eq("module", "competitors").in("status", ["open", "accepted", "done"]).order("impact", { ascending: false }).limit(20),
   ]);
+  const a = analysis as { summary: string; missing_topics: string[]; compared_urls: string[]; model: string | null; cost_usd: number; created_at: string } | null;
+  const recs = (compRecs ?? []) as { id: string; title: string; rationale: string; impact: number; effort: number; status: string }[];
+  const comparedRows = compare ? [...compare.above, compare.ours].sort((x, y) => x.position - y.position) : [];
+  const lastFetch = comparedRows.reduce<string | null>((m, p) => (p.fetched_at && (!m || p.fetched_at > m) ? p.fetched_at : m), null);
+  const canCompare = !!compare?.ours.measured && !!compare?.above.some((p) => p.measured);
   type SerpRow = { checked_on: string; position: number; url: string; domain: string; title: string | null; own: boolean };
   const serpAll = (serp ?? []) as SerpRow[];
   const serpDay = serpAll.length ? serpAll.filter((r) => r.checked_on === serpAll[0].checked_on) : [];
@@ -142,6 +171,117 @@ export default async function KeywordPage({ params }: { params: Promise<{ id: st
             )}
           </CardBody>
         </Card>
+
+        {compare && (
+          <Card className="xl:col-span-2">
+            <CardHeader title="Why they outrank you"
+              description={`Your page and the pages above it for "${k.keyword}": Google's top 3 and the 2 just above you. Actual values read from each page by the weekly competitor_pages job${lastFetch ? ` (last measured ${lastFetch.slice(0, 10)})` : ""}; robots.txt is respected.`} />
+            <CardBody className="space-y-5">
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[860px] text-sm">
+                  <thead className="border-b border-ink-100 text-xs uppercase tracking-wide text-ink-500">
+                    <tr>
+                      <th className="w-12 px-2 py-2 text-end font-medium">#</th>
+                      <th className="px-2 py-2 text-start font-medium">Page</th>
+                      <th className="px-2 py-2 text-end font-medium">Words</th>
+                      <th className="px-2 py-2 text-end font-medium" title="H2 and H3 headings">Sections</th>
+                      <th className="px-2 py-2 text-end font-medium">FAQs</th>
+                      <th className="px-2 py-2 text-end font-medium">Images</th>
+                      <th className="px-2 py-2 text-start font-medium" title="Whether every word of the keyword is in the title / H1">Keyword in</th>
+                      <th className="px-2 py-2 text-start font-medium">Structured data</th>
+                      <th className="px-2 py-2 text-start font-medium">Updated</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-ink-100">
+                    {comparedRows.map((p) => (
+                      <tr key={p.url} className={p.own ? "bg-red-50/60" : ""}>
+                        <td className="px-2 py-2 text-end font-medium tabular-nums">{p.position}</td>
+                        <td className="w-[24%] max-w-0 px-2 py-2">
+                          <p className="truncate font-medium text-ink-900">{p.own ? "Your page" : p.domain}</p>
+                          <a href={p.url} target="_blank" rel="noopener noreferrer nofollow" className="block truncate text-xs text-ink-500 hover:underline" dir="ltr">{p.url}</a>
+                        </td>
+                        {p.measured ? (
+                          <>
+                            <td className="px-2 py-2 text-end tabular-nums">{fmtInt(p.word_count ?? 0)}</td>
+                            <td className="px-2 py-2 text-end tabular-nums">{p.headings.filter((h) => h.level <= 3).length}</td>
+                            <td className="px-2 py-2 text-end tabular-nums">{p.faq_count ?? 0}</td>
+                            <td className="px-2 py-2 text-end tabular-nums">{p.images_total ?? 0}</td>
+                            <td className="px-2 py-2 text-xs">{[containsKeyword(p.title, k.keyword) && "title", containsKeyword(p.h1, k.keyword) && "H1"].filter(Boolean).join(", ") || "–"}</td>
+                            <td className="px-2 py-2 text-xs text-ink-600">{p.schema_types.slice(0, 5).join(", ") || "none"}</td>
+                            <td className="px-2 py-2 text-xs tabular-nums text-ink-600">{p.modified_on ?? "–"}</td>
+                          </>
+                        ) : (
+                          <td colSpan={7} className="px-2 py-2 text-xs text-ink-500">{notMeasured(p)}</td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div>
+                <p className="mb-2 flex items-center gap-2 text-sm font-medium text-ink-900">Gaps found by measuring <Badge>measured</Badge></p>
+                {!canCompare ? (
+                  <p className="text-sm text-ink-600">Appears once your page and at least one page above it are measured (weekly competitor_pages job{compare.pending ? `; ${compare.pending} page(s) waiting` : ""}).</p>
+                ) : !compare.gaps.length ? (
+                  <p className="text-sm text-ink-600">No clear gap in length, sections, FAQs, structured data, keyword use, images or freshness. The difference is likely in topics, links or authority: ask for AI suggestions.</p>
+                ) : (
+                  <ul className="list-disc space-y-1 ps-5 text-sm text-ink-700">{compare.gaps.map((g) => <li key={g.code}>{g.text}</li>)}</ul>
+                )}
+              </div>
+
+              <div>
+                <p className="mb-2 flex items-center gap-2 text-sm font-medium text-ink-900">Suggestions <Badge tone="warning">AI suggestion</Badge></p>
+                {a ? (
+                  <div className="space-y-3">
+                    <p className="text-sm text-ink-700" dir="auto">{a.summary}</p>
+                    {a.missing_topics.length > 0 && (
+                      <div className="text-sm"><span className="text-ink-600">Topics they cover and you do not: </span>
+                        {a.missing_topics.map((t) => <Badge key={t} className="me-1 mt-1">{t}</Badge>)}</div>
+                    )}
+                    <ul className="space-y-3">
+                      {recs.map((r) => (
+                        <li key={r.id} className="border-b border-ink-100 pb-3 last:border-0">
+                          <p className="text-sm font-medium text-ink-900" dir="auto">{r.title}</p>
+                          <p className="mt-0.5 text-xs text-ink-600" dir="auto">{r.rationale.replace(/^\[[a-z_]+\]\s*/, "")}</p>
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            {KINDS[r.rationale.match(/^\[([a-z_]+)\]/)?.[1] ?? ""] && <Badge>{KINDS[r.rationale.match(/^\[([a-z_]+)\]/)![1]]}</Badge>}
+                            <Badge tone={r.impact >= 4 ? "brand" : "neutral"}>impact {r.impact}</Badge>
+                            <Badge>effort {r.effort}</Badge>
+                            {r.status !== "open" && <Badge tone="success">{r.status}</Badge>}
+                            {canEdit && (REC_NEXT[r.status] ?? []).map(([st, label]) => (
+                              <ActionForm key={st} action={setRecommendationStatus} hideSuccess className="inline-block">
+                                <input type="hidden" name="id" value={r.id} />
+                                <input type="hidden" name="status" value={st} />
+                                <SubmitButton variant="ghost" className="h-6 px-2 text-xs">{label}</SubmitButton>
+                              </ActionForm>
+                            ))}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="text-xs text-ink-500">Written by AI on {a.created_at.slice(0, 10)} from {a.compared_urls.length} pages (${Number(a.cost_usd).toFixed(2)}). Check each suggestion before acting on it.</p>
+                  </div>
+                ) : (
+                  <p className="text-sm text-ink-600">Not asked yet. Claude compares the measured pages (titles, headings, FAQs, structured data and text) and lists specific changes for your page.</p>
+                )}
+                {canEdit && (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <ActionForm action={getCompetitorSuggestions}>
+                      <input type="hidden" name="keyword_id" value={k.id} />
+                      <SubmitButton variant="secondary" disabled={!canCompare} pendingText="Comparing pages… (about a minute)">{a ? "Get new suggestions" : "Get suggestions"}</SubmitButton>
+                    </ActionForm>
+                    <ActionForm action={draftFromCompetitors}>
+                      <input type="hidden" name="keyword_id" value={k.id} />
+                      <SubmitButton disabled={!canCompare} pendingText="Writing English + Arabic draft… (about a minute)">Write content draft</SubmitButton>
+                    </ActionForm>
+                  </div>
+                )}
+                {canEdit && <p className="mt-2 text-xs text-ink-500">Each click is one Claude call, counted against the monthly AI budget and logged. New suggestions replace the ones nobody acted on. The draft opens on the page&apos;s Content page; nothing goes to the website without approval.</p>}
+              </div>
+            </CardBody>
+          </Card>
+        )}
 
         <Card>
           <CardHeader title="Competitors on this keyword" description={latestComp.length ? `Latest check ${latestComp[0].checked_on}` : undefined} />

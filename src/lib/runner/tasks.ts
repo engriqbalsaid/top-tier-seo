@@ -7,6 +7,7 @@ import { mozWeekly } from "./jobs/moz-weekly";
 import { aiVisibility } from "./jobs/ai-visibility";
 import { autoOptimize } from "./jobs/auto-optimize";
 import { changeRequests } from "./jobs/change-requests";
+import { competitorPages } from "./jobs/competitor-pages";
 import { indexSubmit } from "./jobs/index-submit";
 import { gbpSync } from "./jobs/gbp-sync";
 import { napCheck } from "./jobs/nap-check";
@@ -59,4 +60,5 @@ export const TASK_HANDLERS: Record<string, TaskHandler> = {
   auto_optimize: autoOptimize,
   gbp_sync: gbpSync,
   nap_check: napCheck,
+  competitor_pages: competitorPages,
 };

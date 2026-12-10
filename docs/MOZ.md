@@ -92,6 +92,17 @@ check and Search Console differ by 10 places or more.
   (Facebook, Dubizzle, Yellow Pages, government sites…) are listed separately and never added. **Not a competitor** /
   **Ignore** pauses a site and stops it from being added again; nothing is deleted. Each keyword's page lists the
   sites above you in Google Dubai from the latest check.
+* **Why they outrank you** (each keyword's page): the weekly `competitor_pages` job (Mon 07:30 Dubai, no API key;
+  enable it in Settings → Scheduled jobs) fetches, for every tracked keyword where you rank, Google's top 3 and the 2
+  pages just above yours (directories and social sites left out) plus your own page, and measures each the same way:
+  words, H2/H3 sections, FAQs, structured data, images, keyword in title / H1 and update date. It respects robots.txt
+  (blocked pages are listed as blocked), sends one request at a time per site, re-measures a page at most weekly and
+  stops at 300 pages a run (params `max_pages`, `refresh_days`, `top`, `near`). Gaps that at least half of the pages
+  above you share are listed as *measured*.
+  **Get suggestions** sends the measured pages to Claude and saves its specific changes as recommendations (labelled
+  *AI suggestion*; one call per click, within the monthly AI budget, logged). **Write content draft** writes an English
+  + Arabic draft for your ranking page from the comparison; it goes through the usual review and approval, nothing is
+  published automatically. Other sites' text is used only to compare topics and is never copied.
 * **Backlinks → Link gap:** record what you decide for each site (contacting, won, not suitable) with notes. Spam and
   link-network domains are left out (listed under the table; **Keep** puts one back).
 * **Backlinks → Flagged toxic:** referring domains flagged by the rules (Moz spam score ≥ 30%, `.site`/`.cfd`/`.shop`,

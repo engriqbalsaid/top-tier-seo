@@ -85,6 +85,7 @@ curl -fsS -X POST -H "Authorization: Bearer YOUR_CRON_SECRET" "https://seo.topti
 | `gbp_sync` | `15 2 * * *` | 06:15 daily (Business Profile metrics, reviews, posts; `docs/GOOGLE.md`) |
 | `index_inspection` | `0 3 * * *` | 07:00 daily |
 | `index_submit` | `30 3 * * *` | 07:30 daily (sitemap to Google, unindexed pages to IndexNow) |
+| `competitor_pages` | `30 3 * * 1` | Mon 07:30 (measures the pages ranking above yours; `docs/MOZ.md`) |
 | `moz_weekly` | `0 5 * * 0` | Sun 09:00 (backlinks, Domain Authority, keyword volumes and keyword ideas) |
 | `technical_audit` | `0 */2 * * 6,0` | every 2 h at weekends (re-checks the pages audited longest ago) |
 | `pagespeed` | `0 6 * * 6` | Sat 10:00 |
