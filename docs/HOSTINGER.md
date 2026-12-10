@@ -100,6 +100,13 @@ Only jobs **enabled** in Settings run this way (others answer "disabled"). The c
 and the job continues in the background. Note that the secret is visible to anyone with access to your hPanel cron
 list; if that is a concern, use option B.
 
+Hostinger stops a Node.js app that has had no requests for a few minutes, which used to cut in-app jobs off about
+5 minutes after the request that started them (runs closed as "timeout" with part of the work done). While a job
+runs in the web app (this call or **Run now**), the app now requests its own `/api/health` page once a minute through
+`APP_URL` (or, if that is not set, the address the starting request came to), so it stays up for the job's full
+25 minutes. If runs started this way still stop after about 5 minutes, use option B for the long jobs
+(`index_inspection`, `technical_audit`, `moz_weekly`, `competitor_pages`).
+
 ### Option B: the standalone runner
 
 `scripts/seo-runner.mjs` runs a job directly with Node, outside the web app. It is useful if the web app restarts

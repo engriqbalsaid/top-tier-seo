@@ -130300,6 +130300,22 @@ function robotsAllows(rules, pathAndQuery) {
 }
 
 // src/lib/runner/jobs/competitor-pages.ts
+var NOT_MEASURED = {
+  final_url: null,
+  title: null,
+  meta_description: null,
+  h1: null,
+  headings: [],
+  word_count: null,
+  faq_count: null,
+  schema_types: [],
+  images_total: null,
+  images_missing_alt: null,
+  internal_links: null,
+  external_links: null,
+  modified_on: null,
+  text_excerpt: null
+};
 var competitorPages = async (ctx) => {
   const maxPages = numParam(ctx.params, "max_pages", 300, 1, 2e3);
   const refreshDays = numParam(ctx.params, "refresh_days", 7, 0, 90);
@@ -130338,10 +130354,24 @@ var competitorPages = async (ctx) => {
     bySite.set(origin, [...bySite.get(origin) ?? [], t]);
   }
   const rows = [];
+  let pendingFrom = 0, saving = Promise.resolve(), saveError = null;
+  const flush = (all = false) => {
+    if (ctx.dryRun || !all && rows.length - pendingFrom < 10) return saving;
+    const batch = rows.slice(pendingFrom);
+    pendingFrom = rows.length;
+    if (!batch.length) return saving;
+    saving = saving.then(async () => {
+      if (saveError) return;
+      const { error: error62 } = await ctx.db.from("competitor_pages").upsert(batch, { onConflict: "company_id,url" });
+      if (error62) saveError = error62.message;
+    });
+    return saving;
+  };
   const errors2 = [];
   let fetched = 0, blocked = 0;
   const robotsFor = async (origin) => {
     try {
+      if (!isPublicHost(new URL(origin).hostname)) return "blocked";
       const res = await ctx.fetch(`${origin}/robots.txt`, {
         headers: { "user-agent": CRAWLER_AGENT },
         signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(1e4)])
@@ -130357,11 +130387,12 @@ var competitorPages = async (ctx) => {
     const rules = await robotsFor(origin);
     for (const t of list) {
       if (ctx.signal.aborted) return;
-      const base = { url: t.url, domain: t.domain, own: t.own, fetched_at: ctx.now().toISOString() };
+      const base = { ...NOT_MEASURED, url: t.url, domain: t.domain, own: t.own, fetched_at: ctx.now().toISOString() };
       const u = new URL(t.url);
       if (rules === "blocked" || !robotsAllows(rules, u.pathname + u.search)) {
         blocked++;
         rows.push({ ...base, blocked_by_robots: true, http_status: null, error: rules === "blocked" ? "robots.txt could not be read" : "blocked by robots.txt" });
+        void flush();
         continue;
       }
       try {
@@ -130378,6 +130409,7 @@ var competitorPages = async (ctx) => {
         errors2.push({ url: t.url, message });
         rows.push({ ...base, blocked_by_robots: false, http_status: null, error: message });
       }
+      void flush();
       if (pause) await new Promise((r) => setTimeout(r, pause));
     }
   };
@@ -130388,11 +130420,9 @@ var competitorPages = async (ctx) => {
       await doSite(s[0], s[1]);
     }
   }));
+  await flush(true);
+  if (saveError) throw new Error(`Could not save measured pages: ${saveError}`);
   if (!ctx.dryRun) {
-    for (let i = 0; i < rows.length; i += 25) {
-      const { error: error62 } = await ctx.db.from("competitor_pages").upsert(rows.slice(i, i + 25), { onConflict: "company_id,url" });
-      if (error62) throw new Error(`Could not save measured pages: ${error62.message}`);
-    }
     await ctx.db.from("competitor_pages").delete().lt("fetched_at", new Date(ctx.now().getTime() - 120 * 864e5).toISOString());
   }
   const keywords = new Set(targets.map((t) => t.keyword_id)).size;
