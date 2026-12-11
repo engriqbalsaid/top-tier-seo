@@ -10,6 +10,7 @@ import { writeDraft, writeFinalCopy, type DraftInput } from "@/lib/ai/drafts";
 import { META_ISSUE_CHECKS } from "@/lib/audit/analyze";
 import { requireRole, requireUser } from "@/lib/auth";
 import { periodRange } from "@/lib/periods";
+import { pageContentScore } from "@/lib/seo/content-score";
 import { isoDate } from "@/lib/seo/dates";
 import { loadKeywordComparison } from "@/lib/seo/keyword-compare";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -23,20 +24,22 @@ type EditorCtx = Exclude<Awaited<ReturnType<typeof requireRole>>, { error: strin
  */
 async function writePageDraft(ctx: EditorCtx, pageId: string, extraChecks: string[] = [], extra: Pick<DraftInput, "competitors"> = {}): Promise<{ id: string; path: string } | { error: string }> {
   const db = ctx.supabase;
-  const { data: page } = await db.from("seo_pages").select("id, url, path, locale, page_type, title, meta_description, h1, word_count, alternate_page_id")
-    .eq("id", pageId).maybeSingle();
+  const [{ data: page }, { data: range }] = await Promise.all([
+    db.from("seo_pages").select("id, url, path, locale, page_type, title, meta_description, h1, word_count, alternate_page_id")
+      .eq("id", pageId).maybeSingle(),
+    db.rpc("google_data_range"),
+  ]);
   if (!page) return { error: "Page not found." };
-  const { data: range } = await db.rpc("google_data_range");
   const last = (range as { gsc_last: string | null } | null)?.gsc_last;
   const r = last ? periodRange("3m", last) : { from: "2000-01-01", to: "2000-01-01" };
-  const [{ data: content }, { data: queries }, { data: scores }, { data: alt }] = await Promise.all([
+  const [{ data: content }, { data: queries }, score, { data: alt }] = await Promise.all([
     db.from("page_content").select("text, headings").eq("page_id", page.id).maybeSingle(),
     db.rpc("content_page_queries", { p_page_id: page.id, p_from: r.from, p_to: r.to }),
-    db.rpc("content_scores", { p_from: r.from, p_to: r.to }),
+    pageContentScore(db, page.id, r.from, r.to),
     page.alternate_page_id ? db.from("seo_pages").select("path").eq("id", page.alternate_page_id).maybeSingle() : Promise.resolve({ data: null }),
   ]);
   if (!content?.text) return { error: "Run the technical audit first so the page's text is available." };
-  const scored = ((scores ?? []) as { page_id: string; failed: string[] }[]).find((s) => s.page_id === page.id)?.failed ?? [];
+  const scored = score?.failed ?? [];
   const input: DraftInput = {
     page, alternatePath: alt?.path ?? null, headings: (content.headings ?? []) as DraftInput["headings"], text: content.text,
     queries: (queries ?? []) as DraftInput["queries"], failedChecks: [...new Set([...scored, ...extraChecks])], ...extra,

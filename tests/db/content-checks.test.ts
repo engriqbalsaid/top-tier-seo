@@ -36,4 +36,17 @@ describe("word-based content checks", () => {
     expect(await present("Bathroom Waterproofing Dubai: Signs and Repair", "waterproofing solutions for bathrooms")).toBe(false);  // "solutions" still missing
     expect(await present("Glass and Brass Repairs", "glass repairs")).toBe(true);
   });
+
+  it("gives the same answers on text normalised once (the faster path used by content scores)", async () => {
+    const cases: [string | null, string][] = [
+      ["Villa Maintenance Company in Motor City", "villa maintenance dubai"], ["Deep Cleaning Services in Mirdif", "floor cleaning mirdif"],
+      ["خدمات تركيب كاميرات المراقبة في دبي", "تركيب كاميرات مراقبة دبى"], ["أفضل شركة إصلاح سخانات", "اصلاح سخانات"],
+      ["Bathroom Waterproofing Dubai", "waterproofing bathrooms"], ["Glass and Brass Repairs", "glass repairs"],
+      [null, "ac repair"], ["AC repair", ""], ["AC repair", "the dubai"],
+    ];
+    for (const [text, phrase] of cases) {
+      const [{ v }] = (await db.query<{ v: boolean }>("select public.seo_terms_present(public.seo_text_norm($1), $2) v", [text, phrase])).rows;
+      expect([text, phrase, v]).toEqual([text, phrase, await present(text, phrase)]);
+    }
+  });
 });

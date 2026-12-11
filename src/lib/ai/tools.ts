@@ -7,6 +7,7 @@ import { z } from "zod";
 import { channelValue, periodRange, type ChannelKey, type PeriodKey } from "@/lib/periods";
 import { buildMetaChanges } from "@/lib/changes/build";
 import { metaProblems, metaWarnings } from "@/lib/changes/meta";
+import { pageContentScore } from "@/lib/seo/content-score";
 import { isoDate } from "@/lib/seo/dates";
 
 const PERIOD = { type: "string", enum: ["7d", "28d", "3m", "6m", "12m", "16m"], description: "Time period ending on the newest day with data" } as const;
@@ -178,14 +179,13 @@ const TOOLS: { [K in ToolName]: (input: z.infer<(typeof INPUTS)[K]>, ctx: ToolCo
       return { not_found: clean, similar_paths: (like ?? []).map((p) => p.path) };
     }
     const r = (await range(db, "gsc", "3m")) ?? { from: "2000-01-01", to: "2000-01-01" };
-    const [scores, queries, issues, inbound, alt] = await Promise.all([
-      db.rpc("content_scores", { p_from: r.from, p_to: r.to }),
+    const [score, queries, issues, inbound, alt] = await Promise.all([
+      pageContentScore(db, page.id, r.from, r.to),
       db.rpc("content_page_queries", { p_page_id: page.id, p_from: r.from, p_to: r.to }),
       db.from("audit_issues").select("issue_code, severity, details").eq("page_id", page.id).is("resolved_at", null),
       db.from("page_links").select("source_page_id", { count: "exact", head: true }).eq("target_page_id", page.id),
       page.alternate_page_id ? db.from("seo_pages").select("path").eq("id", page.alternate_page_id).maybeSingle() : Promise.resolve({ data: null }),
     ]);
-    const score = ((scores.data ?? []) as { page_id: string }[]).find((x) => x.page_id === page!.id) ?? null;
     return { page, content_score: score, queries_last_3_months: trim(queries.data, 25), open_issues: issues.data,
       internal_links_in: inbound.count, other_language_version: alt.data?.path ?? null };
   },

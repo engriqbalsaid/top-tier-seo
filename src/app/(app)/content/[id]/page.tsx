@@ -10,6 +10,7 @@ import { requireUser, roleAtLeast } from "@/lib/auth";
 import { CONTENT_CHECKS } from "@/lib/content-checks";
 import { ctr, fmtInt, fmtPct, fmtPos } from "@/lib/format";
 import { periodRange } from "@/lib/periods";
+import { pageContentScore } from "@/lib/seo/content-score";
 
 export const metadata: Metadata = { title: "Content: page" };
 
@@ -22,14 +23,16 @@ export default async function ContentDetail({ params }: { params: Promise<{ id: 
   if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
   const { supabase, profile } = await requireUser();
   const canEdit = roleAtLeast(profile?.role, "editor");
-  const { data: page } = await supabase.from("seo_pages")
-    .select("id, url, path, locale, page_type, title, meta_description, h1, word_count, alternate_page_id, last_audited_at").eq("id", id).maybeSingle();
+  const [{ data: page }, { data: range }] = await Promise.all([
+    supabase.from("seo_pages")
+      .select("id, url, path, locale, page_type, title, meta_description, h1, word_count, alternate_page_id, last_audited_at").eq("id", id).maybeSingle(),
+    supabase.rpc("google_data_range"),
+  ]);
   if (!page) notFound();
-  const { data: range } = await supabase.rpc("google_data_range");
   const last = (range as { gsc_last: string | null } | null)?.gsc_last;
   const { from, to } = last ? periodRange("3m", last) : { from: "2000-01-01", to: "2000-01-01" };
-  const [{ data: scores }, { data: queries }, { data: headings }, { data: inbound }, { data: drafts }] = await Promise.all([
-    supabase.rpc("content_scores", { p_from: from, p_to: to }),
+  const [s, { data: queries }, { data: headings }, { data: inbound }, { data: drafts }] = await Promise.all([
+    pageContentScore(supabase, id, from, to),
     supabase.rpc("content_page_queries", { p_page_id: id, p_from: from, p_to: to }),
     supabase.from("page_content").select("headings").eq("page_id", id).maybeSingle(),
     supabase.from("page_links").select("source_page_id").eq("target_page_id", id),
@@ -37,7 +40,6 @@ export default async function ContentDetail({ params }: { params: Promise<{ id: 
       .eq("page_id", id).order("created_at", { ascending: false }).limit(5),
   ]);
   const aiReady = Boolean(process.env.ANTHROPIC_API_KEY);
-  const s = ((scores ?? []) as { page_id: string; score: number; failed: string[]; clicks: number; impressions: number; avg_position: number | null }[]).find((x) => x.page_id === id);
   const qs = (queries ?? []) as Q[];
   const striking = qs.filter((q) => q.avg_position != null && Number(q.avg_position) >= 4 && Number(q.avg_position) <= 20 && !q.in_text);
   const hs = ((headings?.headings ?? []) as { level: number; text: string }[]);
