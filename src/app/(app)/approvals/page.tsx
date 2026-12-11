@@ -167,7 +167,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
         <div className="min-w-0 space-y-6">
           {sp.new === "pick" && canEdit && (
             <Card>
-              <CardHeader title="New change: choose a page" description="English pages with a linked Arabic version. Both pages change together." />
+              <CardHeader title="New change: choose a page" description="English pages with a linked Arabic version. Change one language or both; the other keeps what it shows now." />
               <CardBody>
                 <form action="/approvals" className="flex flex-wrap items-end gap-2">
                   <div className="min-w-0 flex-1">

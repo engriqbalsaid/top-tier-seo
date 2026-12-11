@@ -65,11 +65,12 @@ export function formFromDraft(en: DraftLang, ar: DraftLang, bodyAllowed: boolean
     faqs: (d.faqs ?? []).map((f) => ({ question: f.question, answer: f.answer })),
   });
   const E = lang(en), A = lang(ar);
-  const written = (i: number) => !!E.sections[i]?.body && !!A.sections[i]?.body;
+  // a part written in one language is ticked too: saving translates it into the other
+  const written = (i: number) => !!E.sections[i]?.body || !!A.sections[i]?.body;
   let taken = 0;
   const sections = Array.from({ length: Math.max(E.sections.length, A.sections.length) }, (_, i) => written(i) && taken++ < SECTIONS_MAX);
-  const faqs = Array.from({ length: Math.max(E.faqs.length, A.faqs.length) }, (_, i) => i < FAQS_MAX && !!E.faqs[i] && !!A.faqs[i]);
-  return pad({ en: E, ar: A, include: { h1: !!(E.h1 && A.h1), intro: !!(E.intro && A.intro), sections, faqs }, bodyAllowed });
+  const faqs = Array.from({ length: Math.max(E.faqs.length, A.faqs.length) }, (_, i) => i < FAQS_MAX && (!!E.faqs[i] || !!A.faqs[i]));
+  return pad({ en: E, ar: A, include: { h1: !!(E.h1 || A.h1), intro: !!(E.intro || A.intro), sections, faqs }, bodyAllowed });
 }
 
 /** Values for editing a draft change request: what it proposes, ticked. */
