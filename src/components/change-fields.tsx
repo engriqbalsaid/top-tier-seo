@@ -34,23 +34,27 @@ export function ChangeFields({ v, idPrefix = "" }: { v: ChangeFormValues; idPref
   const id = (s: string) => `${idPrefix}${s}`;
   return (
     <div className="space-y-5">
+      <p className="text-xs text-ink-500">
+        Change one language or both. A title, description or H1 left empty keeps what that page shows now. Page copy written
+        in one language only is translated into the other when you save; check it before submitting for approval.
+      </p>
       <div className="grid gap-5 lg:grid-cols-2">
         {LANGS.map(([k, label]) => (
           <fieldset key={k} className="min-w-0 space-y-3" dir={k === "ar" ? "rtl" : "ltr"} lang={k}>
             <legend className="mb-1 text-xs font-semibold uppercase tracking-wide text-ink-500">{label}</legend>
             <div>
               <Label htmlFor={id(`${k}_title`)}>Title <span className="font-normal text-ink-500">({TITLE_MAX} max; the site adds &quot; | Top Tier&quot;)</span></Label>
-              <Input id={id(`${k}_title`)} name={`${k}_title`} defaultValue={v[k].title} maxLength={TITLE_MAX} required />
+              <Input id={id(`${k}_title`)} name={`${k}_title`} defaultValue={v[k].title} maxLength={TITLE_MAX} />
             </div>
             <div>
               <Label htmlFor={id(`${k}_description`)}>Meta description <span className="font-normal text-ink-500">(50–{DESC_MAX})</span></Label>
-              <textarea id={id(`${k}_description`)} name={`${k}_description`} defaultValue={v[k].description} maxLength={DESC_MAX} rows={3} required className={textareaClass} />
+              <textarea id={id(`${k}_description`)} name={`${k}_description`} defaultValue={v[k].description} maxLength={DESC_MAX} rows={3} className={textareaClass} />
             </div>
           </fieldset>
         ))}
       </div>
 
-      <Part name="include_h1" checked={v.include.h1} title="Change the H1" hint="the page's main heading, English and Arabic together">
+      <Part name="include_h1" checked={v.include.h1} title="Change the H1" hint="the page's main heading; leave a language empty to keep its H1">
         {PART_LANGS.map(([k, label]) => (
           <Side key={k} k={k}>
             <Label htmlFor={id(`${k}_h1`)}><bdi>{label} H1 <span className="font-normal text-ink-500">(10–{H1_MAX})</span></bdi></Label>
@@ -64,7 +68,8 @@ export function ChangeFields({ v, idPrefix = "" }: { v: ChangeFormValues; idPref
           <div>
             <p className="text-sm font-semibold text-ink-900">Page copy</p>
             <p className="text-xs text-ink-500">
-              Tick the parts to publish; unticked parts stay as the page shows them now. Separate paragraphs with a blank line
+              Tick the parts to publish; unticked parts stay as the page shows them now. A part written in one language only is
+              translated into the other when you save. Separate paragraphs with a blank line
               ({PARAGRAPH_MIN}–{PARAGRAPH_MAX} characters each). Plain text only: every [placeholder] and &ldquo;…&rdquo; must be filled in before it can be saved.
             </p>
           </div>

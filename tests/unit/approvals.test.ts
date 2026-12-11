@@ -38,8 +38,11 @@ describe("title/description changes", () => {
     expect(p).toMatch(/English title must be 10-70/);
     expect(p).toMatch(/must be written in Arabic/);
     expect(p).toMatch(/must not contain < or >/);
-    const same = changes(); same[0].proposed = { ...same[0].current };
-    expect(metaProblems(same).join(" ")).toMatch(/English: nothing changes/);
+    // one language may stay as it is; both unchanged is a no-op
+    const enOnly = changes(); enOnly[1].current = { ...enOnly[1].proposed };   // the Arabic page keeps what it shows now
+    expect(metaProblems(enOnly)).toEqual([]);
+    const same = changes(); same.forEach((c) => { c.proposed = { ...c.current }; });
+    expect(metaProblems(same)).toContain("Nothing changes: write the new English or Arabic text.");
   });
 
   it("edit only the two keys of the overrides file, sorted, keeping other entries", () => {

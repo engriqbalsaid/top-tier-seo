@@ -89,7 +89,11 @@ export function overrideKey(path: string): string {
   return base.length > 1 ? base.replace(/\/$/, "") : base;
 }
 
-/** Problems that would stop the change (the website's check would fail, or a language is missing). */
+/**
+ * Problems that would stop the change (the website's check would fail, or a page is missing). Either language may stay
+ * as it is, and the H1 may change on one page only; page copy changes on both pages together (translate-copy.ts fills in
+ * a language left empty).
+ */
 export function metaProblems(changes: MetaChange[]): string[] {
   const out: string[] = [];
   const locales = new Set(changes.map((c) => c.locale));
@@ -113,11 +117,12 @@ export function metaProblems(changes: MetaChange[]): string[] {
       out.push(`${lang}: body copy (intro, sections, FAQs) can only be changed on service and sub-service pages.`);
     }
     if (body) out.push(...bodyProblems(lang, c.locale === "ar", c.proposed));
-    if (!body && t === c.current.title.trim() && d === c.current.description.trim() && (h === undefined || h === (c.current.h1 ?? "").trim())) out.push(`${lang}: nothing changes.`);
   }
-  if (changes.some((c) => c.proposed.h1 !== undefined) && !changes.every((c) => c.proposed.h1 !== undefined)) {
-    out.push("An H1 change needs the English and the Arabic H1 together.");
-  }
+  // One language may stay as it is (empty fields keep what that page shows now), but something must change.
+  const unchanged = (c: MetaChange) => !hasBody(c.proposed) && c.proposed.title.trim() === c.current.title.trim()
+    && c.proposed.description.trim() === c.current.description.trim()
+    && (c.proposed.h1 === undefined || c.proposed.h1.trim() === (c.current.h1 ?? "").trim());
+  if (changes.length && changes.every(unchanged)) out.push("Nothing changes: write the new English or Arabic text.");
   const [a, b] = [changes.find((c) => c.locale === "en")?.proposed, changes.find((c) => c.locale === "ar")?.proposed];
   if (a && b) {
     for (const part of BODY_PARTS) {

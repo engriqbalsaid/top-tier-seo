@@ -3,12 +3,16 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { AiConfigError, BudgetExceededError, claudeClient } from "@/lib/ai/claude";
+import { translateCopy } from "@/lib/ai/translate-copy";
 import { requireRole } from "@/lib/auth";
 import { buildLinkChanges, buildMetaChanges } from "@/lib/changes/build";
 import { linkProblems } from "@/lib/changes/links";
+import { missingCopy, withTranslation } from "@/lib/changes/fill";
 import { readChangeForm } from "@/lib/changes/form";
-import { hasBody, metaProblems, type MetaChange } from "@/lib/changes/meta";
+import { hasBody, metaProblems, type MetaChange, type MetaText } from "@/lib/changes/meta";
 import { changeProblems } from "@/lib/changes/problems";
+import { createAdminClient } from "@/lib/supabase/admin";
 import type { ActionState } from "./types";
 
 const Fields = z.object({
@@ -33,18 +37,57 @@ function changeTitle(changes: MetaChange[], path: string): string {
   return `${body ? "Page copy" : h1 ? "Title, description and H1" : "Title and description"}: ${path}`;
 }
 
+type EditorCtx = Exclude<Awaited<ReturnType<typeof requireRole>>, { error: string }>;
+type Written = { en: MetaText; ar: MetaText };
+
+/**
+ * Page copy written in one language and left empty in the other is translated with Claude, because the website changes
+ * page copy on the English and the Arabic page together. The result is saved in the draft for a person to check before
+ * submitting it for approval; each translation is in AI usage and the activity log.
+ */
+async function translateMissing(ctx: EditorCtx, pageId: string, form: Written): Promise<{ form: Written; translated: string[] } | { error: string }> {
+  const missing = missingCopy(form);
+  if (!missing.length) return { form, translated: [] };
+  const { data: page } = await ctx.supabase.from("seo_pages").select("path").eq("id", pageId).maybeSingle();
+  const admin = createAdminClient();
+  const translated: string[] = [];
+  try {
+    for (const m of missing) {
+      const { copy, cost, model } = await translateCopy(claudeClient(), ctx.supabase, admin, page?.path ?? "", m);
+      form = withTranslation(form, m, copy);
+      const into = m.to === "ar" ? "Arabic" : "English";
+      translated.push(into);
+      await admin.from("activity_logs").insert({ actor_type: "ai", actor_id: ctx.user.id, actor_label: ctx.user.email, module: "approvals",
+        action: "change_request.translated", entity_type: "seo_page", entity_id: pageId,
+        details: { page: page?.path ?? null, into, intro: !!m.intro, sections: m.sections.length, faqs: m.faqs.length, model, cost_usd: Math.round(cost * 10000) / 10000 } });
+    }
+  } catch (e) {
+    const into = missing[translated.length]?.to === "en" ? "English" : "Arabic";
+    if (e instanceof AiConfigError) return { error: `Write the ${into} page copy too: it cannot be translated automatically because ANTHROPIC_API_KEY is missing.` };
+    if (e instanceof BudgetExceededError) return { error: `Write the ${into} page copy too, or raise the AI budget: ${e.message}` };
+    console.error("change translation error", (e as Error).message);
+    return { error: `The ${into} page copy could not be translated (${(e as Error).message}). Write it yourself or try again.` };
+  }
+  return { form, translated };
+}
+
+/** Explains that empty fields kept the page's current text, when a check fails on one of them. */
+const keptNote = (kept: string[]) => kept.length ? ` (Empty fields keep what the page shows now: ${kept.join(", ")}.)` : "";
+
 /** Creates a draft change request (title, description and the ticked H1 / page copy, EN + AR). Nothing is sent anywhere yet. */
 export async function createChangeRequest(_: ActionState, formData: FormData): Promise<ActionState> {
   const ctx = await requireRole("editor");
   if (ctx.error) return { ok: false, message: ctx.error };
   const f = read(formData);
   if (!f.success) return { ok: false, message: "Please fill in all fields." };
-  const form = readChangeForm(formData);
-  if ("error" in form) return { ok: false, message: form.error };
-  const built = await buildMetaChanges(ctx.supabase, f.data.page_id, form);
+  const written = readChangeForm(formData);
+  if ("error" in written) return { ok: false, message: written.error };
+  const filled = await translateMissing(ctx, f.data.page_id, written);
+  if ("error" in filled) return { ok: false, message: filled.error };
+  const built = await buildMetaChanges(ctx.supabase, f.data.page_id, filled.form);
   if ("error" in built) return { ok: false, message: built.error };
   const problems = metaProblems(built.changes);
-  if (problems.length) return { ok: false, message: problems.join(" ") };
+  if (problems.length) return { ok: false, message: problems.join(" ") + keptNote(built.kept) };
 
   const draftId = f.data.content_draft_id || null;
   const { data, error } = await ctx.supabase.from("change_requests").insert({
@@ -55,7 +98,8 @@ export async function createChangeRequest(_: ActionState, formData: FormData): P
     return { ok: false, message: error.code === "23505" ? "This page already has an open change request. Finish or close it first." : `Could not save: ${error.message}` };
   }
   await ctx.supabase.rpc("log_activity", { p_module: "approvals", p_action: "change_request.created", p_entity_type: "change_request", p_entity_id: data.id,
-    p_details: { page: built.enPath, ...(built.changes.some((c) => hasBody(c.proposed)) ? { page_copy: true } : {}) } });
+    p_details: { page: built.enPath, ...(built.changes.some((c) => hasBody(c.proposed)) ? { page_copy: true } : {}),
+      ...(built.kept.length ? { kept: built.kept } : {}), ...(filled.translated.length ? { translated_into: filled.translated } : {}) } });
   revalidatePath("/approvals");
   redirect(`/approvals?cr=${data.id}`);
 }
@@ -68,17 +112,20 @@ export async function updateChangeRequest(_: ActionState, formData: FormData): P
   const f = read(formData);
   if (!id.success || !f.success) return { ok: false, message: "Please fill in all fields." };
   // the form carries every part (an H1 written by the automation is shown ticked, so it is kept unless unticked)
-  const form = readChangeForm(formData);
-  if ("error" in form) return { ok: false, message: form.error };
-  const built = await buildMetaChanges(ctx.supabase, f.data.page_id, form);
+  const written = readChangeForm(formData);
+  if ("error" in written) return { ok: false, message: written.error };
+  const filled = await translateMissing(ctx, f.data.page_id, written);
+  if ("error" in filled) return { ok: false, message: filled.error };
+  const built = await buildMetaChanges(ctx.supabase, f.data.page_id, filled.form);
   if ("error" in built) return { ok: false, message: built.error };
   const problems = metaProblems(built.changes);
-  if (problems.length) return { ok: false, message: problems.join(" ") };
+  if (problems.length) return { ok: false, message: problems.join(" ") + keptNote(built.kept) };
   const { data, error } = await ctx.supabase.from("change_requests").update({ changes: built.changes, reason: f.data.reason, title: changeTitle(built.changes, built.enPath) })
     .eq("id", id.data).eq("status", "draft").select("id");
   if (error || !data?.length) return { ok: false, message: error?.message ?? "Only a draft can be edited." };
   revalidatePath("/approvals");
-  return { ok: true, message: "Saved." };
+  return { ok: true, message: filled.translated.length
+    ? `Saved. The ${filled.translated.join(" and ")} page copy was translated automatically: check it before submitting.` : "Saved." };
 }
 
 const STEP = z.object({

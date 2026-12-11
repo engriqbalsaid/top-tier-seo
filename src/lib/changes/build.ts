@@ -1,12 +1,17 @@
 // Builds a page change (title, description, optional H1 and body copy) for a page and its other-language version from the page inventory.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { LinkChange } from "./links";
+import { keepEmptyFields } from "./fill";
 import { cleanBody, type MetaChange, type MetaText } from "./meta";
 
 interface PageRow { id: string; url: string; path: string; locale: string; page_type: string; title: string | null; meta_description: string | null; h1: string | null; alternate_page_id: string | null }
 
-export async function buildMetaChanges(db: SupabaseClient, pageId: string, proposed: { en: MetaText; ar: MetaText }):
-  Promise<{ changes: MetaChange[]; mainPageId: string; enPath: string } | { error: string }> {
+/**
+ * A title or description left empty keeps what that page shows now, and an empty H1 is left out (that page keeps its
+ * H1), so a change can be written for one language; `kept` lists those fields.
+ */
+export async function buildMetaChanges(db: SupabaseClient, pageId: string, written: { en: MetaText; ar: MetaText }):
+  Promise<{ changes: MetaChange[]; mainPageId: string; enPath: string; kept: string[] } | { error: string }> {
   const cols = "id, url, path, locale, page_type, title, meta_description, h1, alternate_page_id";
   const { data: page } = await db.from("seo_pages").select(cols).eq("id", pageId).is("removed_at", null).maybeSingle<PageRow>();
   if (!page) return { error: "Page not found." };
@@ -16,13 +21,14 @@ export async function buildMetaChanges(db: SupabaseClient, pageId: string, propo
   const { data: alt } = await db.from("seo_pages").select(cols).eq("id", page.alternate_page_id).is("removed_at", null).maybeSingle<PageRow>();
   if (!alt) return { error: "The other-language page was not found." };
   const en = page.locale === "en" ? page : alt, ar = page.locale === "en" ? alt : page;
+  const { kept, ...proposed } = keepEmptyFields(written, { en, ar });
   const change = (p: PageRow, locale: "en" | "ar"): MetaChange => ({
     page_id: p.id, path: p.path, url: p.url, locale, page_type: p.page_type,
     current: { title: p.title ?? "", description: p.meta_description ?? "", ...(proposed[locale].h1 !== undefined ? { h1: p.h1 ?? "" } : {}) },
     proposed: { title: proposed[locale].title.trim(), description: proposed[locale].description.trim(),
       ...(proposed[locale].h1 !== undefined ? { h1: proposed[locale].h1!.trim() } : {}), ...cleanBody(proposed[locale]) },
   });
-  return { changes: [change(en, "en"), change(ar, "ar")], mainPageId: en.id, enPath: en.path };
+  return { changes: [change(en, "en"), change(ar, "ar")], mainPageId: en.id, enPath: en.path, kept };
 }
 
 /** Link changes from internal-link suggestions (1-10), with the English address the website's link markup uses. */

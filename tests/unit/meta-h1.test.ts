@@ -10,11 +10,11 @@ const change = (locale: "en" | "ar", h1?: string): MetaChange => ({
 });
 
 describe("H1 in title/description changes", () => {
-  it("checks the H1's length and language, and needs both languages", () => {
+  it("checks the H1's length and language; the H1 may change on one page only", () => {
     expect(metaProblems([change("en", "Villa Maintenance in Dubai"), change("ar", "صيانة الفلل في دبي")])).toEqual([]);
     expect(metaProblems([change("en", "Short"), change("ar", "صيانة الفلل في دبي")])).toEqual(["English H1 must be 10-90 characters (now 5)."]);
     expect(metaProblems([change("en", "Villa Maintenance in Dubai"), change("ar", "Villa maintenance Dubai")])).toContain("The Arabic H1 must be written in Arabic.");
-    expect(metaProblems([change("en", "Villa Maintenance in Dubai"), change("ar")])).toContain("An H1 change needs the English and the Arabic H1 together.");
+    expect(metaProblems([change("en", "Villa Maintenance in Dubai"), change("ar")])).toEqual([]);
     expect(metaProblems([change("en"), change("ar")])).toEqual([]);   // no H1: unchanged behaviour
   });
 
