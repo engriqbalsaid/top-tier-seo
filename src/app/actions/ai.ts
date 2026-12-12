@@ -12,7 +12,7 @@ import { requireRole, requireUser } from "@/lib/auth";
 import { periodRange } from "@/lib/periods";
 import { pageContentScore } from "@/lib/seo/content-score";
 import { isoDate } from "@/lib/seo/dates";
-import { loadKeywordComparison } from "@/lib/seo/keyword-compare";
+import { loadKeywordComparison, MAX_SUGGESTION_KEYWORDS } from "@/lib/seo/keyword-compare";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { ActionState } from "./types";
 
@@ -206,6 +206,36 @@ export async function getCompetitorSuggestions(_: ActionState, formData: FormDat
   if (ctx.error) return { ok: false, message: ctx.error };
   const id = z.uuid().safeParse(formData.get("keyword_id"));
   if (!id.success) return { ok: false, message: "Invalid keyword." };
+  const r = await suggestForKeyword(ctx, id.data);
+  if (r.ok) { revalidatePath(`/keywords/${id.data}`); revalidatePath("/competitors/outranked"); }
+  return r;
+}
+
+/**
+ * "Get suggestions" for the keywords ticked on the Outranked keywords page (up to MAX_SUGGESTION_KEYWORDS, compared
+ * at the same time). Same as the button on each keyword's page; nothing changes on the website.
+ */
+export async function getCompetitorSuggestionsForMany(_: ActionState, formData: FormData): Promise<ActionState> {
+  const ctx = await requireRole("editor");
+  if (ctx.error) return { ok: false, message: ctx.error };
+  const ids = [...new Set(formData.getAll("keyword_id").map(String))];
+  if (!ids.length) return { ok: false, message: "Tick at least one keyword." };
+  if (ids.some((x) => !z.uuid().safeParse(x).success)) return { ok: false, message: "Invalid keyword." };
+  if (ids.length > MAX_SUGGESTION_KEYWORDS) return { ok: false, message: `Tick up to ${MAX_SUGGESTION_KEYWORDS} keywords at a time (each one is a separate AI comparison).` };
+  const { data: kws } = await ctx.supabase.from("seo_keywords").select("id, keyword").in("id", ids);
+  const name = new Map(((kws ?? []) as { id: string; keyword: string }[]).map((k) => [k.id, k.keyword]));
+  const results = await Promise.all(ids.map((id) => suggestForKeyword(ctx, id)));
+  const done = ids.filter((_, i) => results[i].ok);
+  for (const id of done) revalidatePath(`/keywords/${id}`);
+  revalidatePath("/competitors/outranked");
+  const failed = ids.flatMap((id, i) => (results[i].ok ? [] : [`"${name.get(id) ?? id}": ${results[i].message}`]));
+  if (!failed.length) return { ok: true, message: `Suggestions written for ${done.length} keyword${done.length === 1 ? "" : "s"}. Review them below.` };
+  return { ok: done.length > 0, message: [done.length ? `Suggestions written for ${done.length} keyword${done.length === 1 ? "" : "s"}.` : "", `Not written for ${failed.join("; ")}`].filter(Boolean).join(" ") };
+}
+
+/** Compares one keyword's pages with Claude and saves the suggestions (see getCompetitorSuggestions). */
+async function suggestForKeyword(ctx: EditorCtx, keywordId: string): Promise<{ ok: boolean; message: string }> {
+  const id = { data: keywordId };
   const c = await loadKeywordComparison(ctx.supabase, id.data, isoDate(new Date()));
   if (!c) return { ok: false, message: "Your site is not in the latest stored Google results for this keyword, or no site ranks above it." };
   const above = c.above.filter((a) => a.measured);
@@ -247,7 +277,6 @@ export async function getCompetitorSuggestions(_: ActionState, formData: FormDat
     console.error("competitor suggestions error", (e as Error).message);
     return { ok: false, message: `The suggestions could not be written: ${(e as Error).message}` };
   }
-  revalidatePath(`/keywords/${id.data}`);
   return { ok: true, message: "Suggestions written. Review them below." };
 }
 
