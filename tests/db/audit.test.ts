@@ -99,6 +99,22 @@ describe("content scores", () => {
       "select query, in_title, in_text from public.content_page_queries($1, '2026-11-01', '2026-11-30')", [id]));
     expect(qs).toEqual([{ query: "ac maintenance dubai", in_title: true, in_text: true }, { query: "duct cleaning price", in_title: false, in_text: false }]);
   });
+
+  it("scores one page on its own exactly as in the full list", async () => {
+    const all = await asUser(viewer, () => q<{ page_id: string }>("select * from public.content_scores('2026-11-01', '2026-11-30')"));
+    expect(all.length).toBeGreaterThan(1);
+    for (const row of all) {
+      const one = await asUser(viewer, () => q("select * from public.content_scores('2026-11-01', '2026-11-30', $1)", [row.page_id]));
+      expect(one).toEqual([row]);
+    }
+    expect(await asUser(viewer, () => q("select * from public.content_scores('2026-11-01', '2026-11-30', gen_random_uuid())"))).toEqual([]);
+    // signed-out visitors still cannot run it
+    const id = ids["/services/ac-maintenance-dubai"];
+    await as(db, "anon", null, async () => {
+      await expect(db.query("select * from public.content_scores('2026-11-01', '2026-11-30', $1)", [id])).rejects.toThrow(/permission denied/);
+      await expect(db.query("select public.seo_terms_present('a', 'a')")).rejects.toThrow(/permission denied/);
+    });
+  });
 });
 
 describe("internal link suggestions and PageSpeed", () => {
