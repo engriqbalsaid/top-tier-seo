@@ -7,7 +7,7 @@ import { AiConfigError, BudgetExceededError, claudeClient } from "@/lib/ai/claud
 import { createHash } from "node:crypto";
 import { suggestFromCompetitors } from "@/lib/ai/competitor-suggestions";
 import { writeDraft, writeFinalCopy, type DraftInput } from "@/lib/ai/drafts";
-import { META_ISSUE_CHECKS } from "@/lib/audit/analyze";
+import { ISSUE_DRAFT_CHECKS, issueFixKind } from "@/lib/audit/issue-actions";
 import { requireRole, requireUser } from "@/lib/auth";
 import { periodRange } from "@/lib/periods";
 import { pageContentScore } from "@/lib/seo/content-score";
@@ -79,21 +79,23 @@ export async function generateDraft(_: ActionState, formData: FormData): Promise
 }
 
 /**
- * Fix a technical-audit title / description issue with AI: Claude writes a new English + Arabic title and description,
- * then the "new change" form opens pre-filled with it (only the language with the issue changes; the other keeps
- * its current text). Nothing is saved as a change until a person checks it and submits it for approval.
+ * Fix a technical-audit issue with AI: Claude writes a new English + Arabic version (the title and description for a
+ * title / description issue; the page copy for thin, near-duplicate or Google-canonical pages), then the "new change"
+ * form opens pre-filled with it. For a title / description issue only the language with the issue changes; the other
+ * keeps its current text. Nothing is saved as a change until a person checks it and submits it for approval.
  */
 export async function draftMetaFix(_: ActionState, formData: FormData): Promise<ActionState> {
   const ctx = await requireRole("editor");
   if (ctx.error) return { ok: false, message: ctx.error };
-  const f = z.object({ page_id: z.uuid(), issue: z.string().refine((c) => Object.hasOwn(META_ISSUE_CHECKS, c)) }).safeParse(Object.fromEntries(formData));
+  const f = z.object({ page_id: z.uuid(), issue: z.string().refine((c) => Object.hasOwn(ISSUE_DRAFT_CHECKS, c)) }).safeParse(Object.fromEntries(formData));
   if (!f.success) return { ok: false, message: "Invalid request." };
   const { data: page } = await ctx.supabase.from("seo_pages").select("locale, alternate_page_id").eq("id", f.data.page_id).maybeSingle();
   if (!page) return { ok: false, message: "Page not found." };
   if (!page.alternate_page_id) return { ok: false, message: `This page has no linked ${page.locale === "en" ? "Arabic" : "English"} version, so it cannot be changed yet (English and Arabic change together).` };
-  const r = await writePageDraft(ctx, f.data.page_id, [META_ISSUE_CHECKS[f.data.issue]]);
+  const r = await writePageDraft(ctx, f.data.page_id, [ISSUE_DRAFT_CHECKS[f.data.issue]]);
   if ("error" in r) return { ok: false, message: r.error };
-  redirect(`/approvals?new=${f.data.page_id}&draft=${r.id}&lang=${page.locale}`);
+  const onlyLang = issueFixKind(f.data.issue) === "meta" ? `&lang=${page.locale}` : "";
+  redirect(`/approvals?new=${f.data.page_id}&draft=${r.id}${onlyLang}`);
 }
 
 type DraftSection = { heading: string; summary: string; paragraphs?: string[] };

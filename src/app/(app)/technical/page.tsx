@@ -8,7 +8,8 @@ import { CircleAlert, Info, TriangleAlert } from "lucide-react";
 import { NoDataYet } from "@/components/no-data";
 import { RefreshControl } from "@/components/refresh-control";
 import { Badge, Card, CardBody, CardHeader, EmptyState, Input, PageHeader, Stat } from "@/components/ui";
-import { ISSUE_INFO, META_ISSUE_CHECKS } from "@/lib/audit/analyze";
+import { ISSUE_INFO } from "@/lib/audit/analyze";
+import { issueEditable, issueFixHelp, issueFixKind } from "@/lib/audit/issue-actions";
 import { requireUser, roleAtLeast } from "@/lib/auth";
 import { fmtInt } from "@/lib/format";
 import { addDays } from "@/lib/seo/dates";
@@ -59,7 +60,8 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
 
   const code = typeof sp.issue === "string" && ISSUE_INFO[sp.issue] ? sp.issue : null;
   const canEdit = roleAtLeast(profile?.role, "editor");
-  const metaIssue = code !== null && Object.hasOwn(META_ISSUE_CHECKS, code);
+  const metaIssue = code !== null && issueFixKind(code) === "meta";
+  const editable = code !== null && issueEditable(code);
   const aiReady = Boolean(process.env.ANTHROPIC_API_KEY);
   const page = parsePage(sp);
   const { from: rowFrom, to: rowTo } = pageRange(page);
@@ -91,7 +93,7 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
       </div>
 
       <Card className="mt-6">
-        <CardHeader title="Issues by type" description="Select an issue to see the affected pages. Issues close automatically when a later crawl no longer finds them." />
+        <CardHeader title="Issues by type" description={`Select an issue to see the affected pages. Issues close automatically when a later crawl no longer finds them.${canEdit ? " Edit pages opens the affected pages with Fix with AI and Edit by hand; every edit goes to the Approval center first." : ""}`} />
         <CardBody className="overflow-x-auto p-0">
           {!o.by_code.length ? <div className="p-5"><EmptyState title="No page issues found" /></div> : (
             <table className="w-full min-w-[640px] text-sm">
@@ -103,7 +105,18 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
                       <a href={`/technical?issue=${c.code}#pages`} className="font-medium text-ink-900 hover:text-red-700">{ISSUE_INFO[c.code]?.title ?? c.code}</a>
                       <p className="text-xs text-ink-500">{ISSUE_INFO[c.code]?.fix}</p>
                     </td>
-                    <td className="px-4 py-2.5 text-end tabular-nums text-ink-800">{fmtInt(c.pages)} page(s)</td>
+                    <td className="whitespace-nowrap px-4 py-2.5 text-end tabular-nums text-ink-800">{fmtInt(c.pages)} page(s)</td>
+                    <td className="w-40 px-4 py-2.5 text-end">
+                      {issueEditable(c.code) ? (
+                        <a href={`/technical?issue=${c.code}#pages`}
+                          className="inline-flex h-8 items-center whitespace-nowrap rounded-lg border border-ink-200 bg-white px-3 text-xs font-medium text-ink-700 hover:bg-ink-50">
+                          {canEdit ? "Edit pages" : "View pages"}
+                        </a>
+                      ) : issueFixKind(c.code) === "redirect" ? (
+                        <a href="#clusters" className="whitespace-nowrap text-xs font-medium text-red-700 hover:underline">Fix with a 301 ↓</a>
+                      ) : issueFixKind(c.code) === "none" ? <span className="whitespace-nowrap text-xs text-ink-500">nothing to fix</span>
+                        : <span className="whitespace-nowrap text-xs text-ink-500" title="Fixed in the website code or hosting, not in a page's text">code fix</span>}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -115,34 +128,44 @@ export default async function TechnicalPage({ searchParams }: { searchParams: Pr
       {code && (
         <Card className="mt-6" id="pages">
           <CardHeader title={`${ISSUE_INFO[code].title}: ${(issueTotal ?? 0).toLocaleString("en")} page(s)`}
-            description={metaIssue && canEdit
-              ? `${ISSUE_INFO[code].fix} Fix with AI writes a new one with Claude; Edit by hand opens the form with the current text. Either way you check it first, and it reaches the website only after approval.`
-              : ISSUE_INFO[code].fix} />
+            description={canEdit && !["code", "none"].includes(issueFixKind(code))
+              ? `${ISSUE_INFO[code].fix} ${issueFixHelp(code, aiReady)}${editable ? " Either way you check it first, and it reaches the website only after approval." : ""}`
+              : `${ISSUE_INFO[code].fix}${issueFixKind(code) === "code" ? ` ${issueFixHelp(code, aiReady)}` : ""}`} />
           <CardBody className="p-0">
             <ul className="divide-y divide-ink-100 text-sm">
               {(issuePages ?? []).map((i) => {
                 const pg = i.seo_pages as unknown as { path: string; url: string; locale: string; title: string | null; meta_description: string | null; alternate_page_id: string | null } | null;
                 const current = code.startsWith("title") ? pg?.title : pg?.meta_description;
                 const openFix = fixes?.hidden.get(i.page_id);
-                const details = Object.entries((i.details ?? {}) as Record<string, unknown>).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(" → ") : String(v)}`).join(" · ");
+                const d = (i.details ?? {}) as Record<string, unknown>;
+                const googleCanonical = typeof d.google_canonical === "string" && /^https?:\/\//i.test(d.google_canonical) ? d.google_canonical : null;
+                const similarTo = typeof d.similar_to === "string" ? d.similar_to : null;
+                const details = Object.entries(d).filter(([k]) => !(k === "google_canonical" && googleCanonical) && !(k === "similar_to" && similarTo)).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(" → ") : String(v)}`).join(" · ");
                 return (
                   <li key={i.id} className="flex flex-wrap items-start gap-3 px-4 py-2.5">
                     <div className="min-w-0 flex-1">
                       <a href={pg?.url} target="_blank" rel="noreferrer" className="text-ink-900 hover:text-red-700"><Badge className="me-1.5">{pg?.locale.toUpperCase()}</Badge><bdi>{pg?.path}</bdi></a>
                       {openFix && <Badge tone="brand" className="ms-2">fix {openFix.label}</Badge>}
                       {metaIssue && current && <p className="mt-0.5 text-xs text-ink-700" dir="auto">Now ({current.length} characters): <bdi>{current}</bdi></p>}
+                      {googleCanonical && (
+                        <p className="mt-0.5 break-all text-xs text-ink-700">Google chose: <a href={googleCanonical} target="_blank" rel="noreferrer" className="text-red-700 hover:underline" dir="auto"><bdi>{googleCanonical}</bdi></a></p>
+                      )}
+                      {similarTo && <p className="mt-0.5 break-all text-xs text-ink-700" dir="auto">Mostly the same text as <bdi>{similarTo}</bdi></p>}
                       {details && <p className="mt-0.5 break-all text-xs text-ink-500">{details}</p>}
                     </div>
-                    {metaIssue && canEdit && !openFix && (pg?.alternate_page_id ? (
+                    {editable && canEdit && openFix && (
+                      <Link href="/approvals" className="shrink-0 text-xs font-medium text-red-700 hover:underline">Change waiting in the Approval center →</Link>
+                    )}
+                    {editable && canEdit && !openFix && (pg?.alternate_page_id ? (
                       <div className="flex shrink-0 flex-wrap items-start gap-2">
                         {aiReady && (
                           <ActionForm action={draftMetaFix} className="flex max-w-xs flex-col items-end gap-1">
                             <input type="hidden" name="page_id" value={i.page_id} />
                             <input type="hidden" name="issue" value={code} />
-                            <SubmitButton className="h-8 px-3 text-xs" pendingText="Writing… (about a minute)">Fix with AI</SubmitButton>
+                            <SubmitButton className="h-8 px-3 text-xs" pendingText={metaIssue ? "Writing… (about a minute)" : "Rewriting the page… (1–2 minutes)"}>Fix with AI</SubmitButton>
                           </ActionForm>
                         )}
-                        <Link href={`/approvals?new=${i.page_id}&lang=${pg.locale}`}
+                        <Link href={`/approvals?new=${i.page_id}${metaIssue ? `&lang=${pg.locale}` : ""}`}
                           className="inline-flex h-8 items-center rounded-lg border border-ink-200 bg-white px-3 text-xs font-medium text-ink-700 hover:bg-ink-50">Edit by hand</Link>
                       </div>
                     ) : <p className="shrink-0 text-xs text-ink-500">No linked {pg?.locale === "en" ? "Arabic" : "English"} page: English and Arabic change together.</p>)}
