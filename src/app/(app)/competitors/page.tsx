@@ -55,6 +55,7 @@ export default async function CompetitorsPage() {
   return (
     <>
       <PageHeader title="Competitors"
+        action={<Link href="/competitors/outranked" className="text-sm font-medium text-red-700 hover:underline">Keywords where they outrank you →</Link>}
         description="Domain Authority and linking domains from Moz (weekly), and who wins on your tracked keywords in Google Dubai (daily). Sites that rank above your page on 3 or more tracked keywords are added automatically after the daily rank check (up to 10; directories, social sites and ignored domains never are)." />
       <div className="grid gap-6 xl:grid-cols-3">
         <Card className="xl:col-span-2">

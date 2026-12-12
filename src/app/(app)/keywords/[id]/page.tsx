@@ -173,9 +173,10 @@ export default async function KeywordPage({ params }: { params: Promise<{ id: st
         </Card>
 
         {compare && (
-          <Card className="xl:col-span-2">
+          <Card className="xl:col-span-2 scroll-mt-6" id="why-they-outrank">
             <CardHeader title="Why they outrank you"
-              description={`Your page and the pages above it for "${k.keyword}": Google's top 3 and the 2 just above you. Actual values read from each page by the weekly competitor_pages job${lastFetch ? ` (last measured ${lastFetch.slice(0, 10)})` : ""}; robots.txt is respected.`} />
+              description={`Your page and the pages above it for "${k.keyword}": Google's top 3 and the 2 just above you. Actual values read from each page by the weekly competitor_pages job${lastFetch ? ` (last measured ${lastFetch.slice(0, 10)})` : ""}; robots.txt is respected.`}
+              action={<Link href="/competitors/outranked" className="text-sm font-medium text-red-700 hover:underline">All outranked keywords →</Link>} />
             <CardBody className="space-y-5">
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[860px] text-sm">
