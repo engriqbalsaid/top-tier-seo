@@ -15,6 +15,7 @@ export const MOZ_ENDPOINT = "https://api.moz.com/jsonrpc";
 export const MOZ_METHODS = {
   siteMetrics: "data.site.metrics.fetch",
   linkingDomains: "data.site.linking-domain.list",
+  linkList: "data.site.link.list",
   keywordMetrics: "data.keyword.metrics.fetch",
   keywordSuggestions: "data.keyword.suggestions.list",
 } as const;
@@ -143,8 +144,7 @@ export async function linkingDomains(o: MozOptions, domain: string, max: number,
   let nextToken: string | null = null;
   while (items.length < max) {
     const limit = Math.min(pageSize, max - items.length);
-    const data: Json = { site_query: { query: domain, scope: "domain" }, sort: "source_domain_authority", limit };
-    if (nextToken) data.next_token = nextToken;
+    const data: Json = { site_query: { query: domain, scope: "domain" }, options: { sort: "source_domain_authority" }, offset: { limit, ...(nextToken ? { token: nextToken } : {}) } };
     const result = await mozCall(o, MOZ_METHODS.linkingDomains, data);
     const list = itemsOf(result);
     if (!list) throw new MozShapeError(`Moz linking domains: no list in ${describe(result)}`);
@@ -160,7 +160,7 @@ export async function linkingDomains(o: MozOptions, domain: string, max: number,
         domain: found.domain,
         domain_authority: pick(w, ["domain_authority", "source_domain_authority"]) ?? pick(raw, ["domain_authority", "source_domain_authority"]) ?? pick(raw.site_metrics, ["domain_authority"]),
         spam_score: pick(w, ["spam_score", "source_spam_score"]) ?? pick(raw, ["spam_score", "source_spam_score"]) ?? pick(raw.site_metrics, ["spam_score"]),
-        links_count: pick(raw, ["links", "link_count", "pages_to_root_domain", "to_target_links"]) ?? pick(w, ["links", "link_count"]),
+        links_count: pick(raw, ["targeted_pages", "links", "link_count", "pages_to_root_domain", "to_target_links"]) ?? pick(w, ["links", "link_count"]),
       });
     }
     // Rows came back but none could be read: never drop them silently, say what Moz sent.
@@ -168,10 +168,78 @@ export async function linkingDomains(o: MozOptions, domain: string, max: number,
       throw new MozShapeError(`Moz linking domains: ${list.length} rows but no domain field found; a row looks like ${describe(list[0])}`
         + (isObj(list[0]) ? ` with nested ${Object.entries(list[0]).filter(([, v]) => isObj(v)).map(([k, v]) => `${k}: ${describe(v)}`).join("; ") || "nothing"}` : ""));
     }
-    nextToken = typeof result.next_token === "string" && result.next_token ? result.next_token : null;
+    nextToken = nextTokenOf(result);
     if (!nextToken || list.length < limit) return { items, complete: true };
   }
   return { items, complete: false };
+}
+
+/** The cursor for the next page: offset.token (Moz API v3), or next_token at the top level. */
+function nextTokenOf(result: Json): string | null {
+  const t = isObj(result.offset) ? result.offset.token : result.next_token;
+  return typeof t === "string" && t ? t : null;
+}
+
+const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+const flag = (v: unknown) => v === true || v === 1 || v === "1" || v === "true";
+const day = (v: unknown) => { const t = str(v); return t && /^\d{4}-\d{2}-\d{2}/.test(t) ? t.slice(0, 10) : null; };
+
+export interface LinkPage {
+  source_url: string; source_domain: string; source_title: string | null; target_url: string | null; anchor_text: string | null;
+  nofollow: boolean; domain_authority: number | null; page_authority: number | null; spam_score: number | null;
+  first_seen: string | null; last_seen: string | null;
+}
+
+/** One row of data.site.link.list: the linking page (source_site_metrics) and the page it links to (target_site_metrics). */
+export function linkPageOf(raw: unknown): LinkPage | null {
+  if (!isObj(raw)) return null;
+  const src = isObj(raw.source_site_metrics) ? raw.source_site_metrics : isObj(raw.source) ? raw.source : raw;
+  const tgt = isObj(raw.target_site_metrics) ? raw.target_site_metrics : isObj(raw.target) ? raw.target : {};
+  const page = str(src.page) ?? str(src.url) ?? str(raw.source_page) ?? str(raw.source_url);
+  if (!page) return null;
+  const url = /^https?:\/\//i.test(page) ? page : `https://${page}`;
+  let domain: string;
+  try { domain = bareDomain(str(src.root_domain) ?? str(raw.source_root_domain) ?? new URL(url).hostname); } catch { return null; }
+  const target = str(tgt.page) ?? str(raw.target_page) ?? str(raw.target_url);
+  return {
+    source_url: url.slice(0, 2000), source_domain: domain, source_title: str(src.title)?.slice(0, 300) ?? null,
+    target_url: target ? (/^https?:\/\//i.test(target) ? target : `https://${target}`).slice(0, 2000) : null,
+    anchor_text: str(raw.anchor_text)?.slice(0, 300) ?? null, nofollow: flag(raw.nofollow),
+    domain_authority: pick(src, ["domain_authority"]) ?? pick(raw, ["source_domain_authority"]),
+    page_authority: pick(src, ["page_authority"]) ?? pick(raw, ["source_page_authority"]),
+    spam_score: pick(src, ["spam_score"]) ?? pick(raw, ["source_spam_score"]),
+    first_seen: day(raw.date_first_seen), last_seen: day(raw.date_last_seen),
+  };
+}
+
+/**
+ * The pages linking to `domain`: the best link from each linking site (options.scope "domain"), strongest sites
+ * first, live external links only, up to `max` (Moz returns at most 50 per request; each row uses one row of quota).
+ */
+export async function linkPages(o: MozOptions, domain: string, max: number, pageSize = 50): Promise<LinkPage[]> {
+  const items: LinkPage[] = [];
+  let nextToken: string | null = null;
+  while (items.length < max) {
+    const limit = Math.min(pageSize, max - items.length);
+    const data: Json = {
+      site_query: { query: domain, scope: "domain" },
+      options: { scope: "domain", sort: "source_domain_authority", filters: ["external", "not_deleted"] },
+      offset: { limit, ...(nextToken ? { token: nextToken } : {}) },
+    };
+    const result = await mozCall(o, MOZ_METHODS.linkList, data);
+    const list = Array.isArray(result.links) ? result.links : itemsOf(result);
+    if (!list) throw new MozShapeError(`Moz link list: no list in ${describe(result)}`);
+    o.onRows?.(Math.max(list.length, 1));
+    const read = list.map(linkPageOf).filter((x): x is LinkPage => x !== null);
+    if (list.length > 0 && read.length === 0) {
+      throw new MozShapeError(`Moz link list: ${list.length} rows but no source page found; a row looks like ${describe(list[0])}`
+        + (isObj(list[0]) ? ` with nested ${Object.entries(list[0]).filter(([, v]) => isObj(v)).map(([k, v]) => `${k}: ${describe(v)}`).join("; ") || "nothing"}` : ""));
+    }
+    items.push(...read);
+    nextToken = nextTokenOf(result);
+    if (!nextToken || list.length < limit) break;
+  }
+  return items;
 }
 
 export interface KeywordMetrics { volume: number | null; difficulty: number | null; organic_ctr: number | null; priority: number | null }

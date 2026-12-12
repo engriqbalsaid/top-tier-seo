@@ -152,6 +152,7 @@ export async function setOpportunity(_: ActionState, formData: FormData): Promis
   if (error) return { ok: false, message: dbError(error) };
   await log(ctx, "backlinks", "opportunity.updated", "backlink_opportunity", null, parsed.data);
   revalidatePath("/backlinks");
+  revalidatePath("/backlinks/competitor-links");
   return { ok: true, message: "Saved." };
 }
 

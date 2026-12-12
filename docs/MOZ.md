@@ -46,6 +46,14 @@ track or dismiss them. Ideas already in your library or already suggested are no
 suggestions method is best evidence only (see step 4 above); if Moz answers in another shape, the run's problems
 show `moz_shape_error` with the fields Moz returned.
 
+**Competitor backlink pages.** Each week Moz's link list (`data.site.link.list`) gives, for each competitor, the
+page on each linking site that links to it (the best link per site, strongest sites first, live external links only).
+**Backlinks → Competitor backlinks: where to post** lists the ones on sites that do not link to you yet (spam, link
+networks, disavowed domains and competitors' own sites left out), with the page, its anchor text, follow / nofollow,
+a guessed site type and a Google search to find how to get listed or published there. The method and field names
+come from public documentation of Moz API v3; if Moz answers in another shape, the run's problems show
+`moz_shape_error` with the fields Moz returned.
+
 **Search volume and the UAE.** Moz's keyword data covers a limited set of markets, so volume and difficulty
 are requested for `en-US` by default (the market is shown with each figure). Treat them as a relative guide to
 demand and competition, not as UAE numbers. For real UAE demand, use the **Search Console impressions** shown
@@ -55,7 +63,8 @@ Quota use per weekly run, roughly: 1 row per measured domain, 1 row per linking 
 `max_linking_domains`, default 1,000, for your site and `max_competitor_linking_domains`, default 300, per
 competitor), 1 row per keyword measured (up to `max_keywords`, default 100), and for keyword ideas 1 row per suggestion
 (`max_idea_seeds` tracked keywords, default 3, × `suggestions_per_seed`, default 10) plus 1 row per idea measured
-(up to `max_ideas`, default 30; set it to 0 to turn ideas off). When few rows are left, lists are cut short rather than
+(up to `max_ideas`, default 30; set it to 0 to turn ideas off), and 1 row per competitor backlink page (up to
+`max_competitor_link_pages`, default 50, per competitor; 0 turns it off). When few rows are left, lists are cut short rather than
 skipped (your own linking domains first, then the rest shared between competitors), and only keywords in the
 market's language are measured (Moz has no Arabic data for `en-US`). A step is skipped only when no rows are left;
 its message shows the monthly quota from Settings and the rows used this month. The Backlinks page shows

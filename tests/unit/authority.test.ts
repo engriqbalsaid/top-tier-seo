@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { bareDomain, keywordMetrics, keywordSuggestions, linkingDomains, MOZ_ENDPOINT, MozApiError, MozShapeError, pick, siteMetrics } from "@/lib/moz/client";
+import { bareDomain, keywordMetrics, keywordSuggestions, linkingDomains, linkPageOf, linkPages, MOZ_ENDPOINT, MozApiError, MozShapeError, pick, siteMetrics } from "@/lib/moz/client";
 import { positionOf, serperSearch, serperTopResults } from "@/lib/serp/serper";
 import { MIN_IDEA_SEARCHES, mozIdeaRows, mozWeekly } from "@/lib/runner/jobs/moz-weekly";
 import { rankTracking } from "@/lib/runner/jobs/rank-tracking";
@@ -57,9 +57,10 @@ describe("Moz client", () => {
     const all = Array.from({ length: 120 }, (_, i) => ({ root_domain: `site${i}.ae`, domain_authority: 100 - i, spam_score: 1 }));
     const { fetchImpl, requests } = fakeMoz({
       "data.site.linking-domain.list": (d) => {
-        const start = d.next_token ? Number(d.next_token) : 0;
-        const page = all.slice(start, start + Number(d.limit));
-        return { linking_domains: page, next_token: start + page.length < all.length ? String(start + page.length) : null };
+        const off = d.offset as { limit: number; token?: string };
+        const start = off.token ? Number(off.token) : 0;
+        const page = all.slice(start, start + Number(off.limit));
+        return { linking_domains: page, offset: { token: start + page.length < all.length ? String(start + page.length) : null } };
       },
     });
     const full = await linkingDomains({ token: "t", fetchImpl }, "toptiertechservices.com", 1000);
@@ -69,6 +70,63 @@ describe("Moz client", () => {
     const capped = await linkingDomains({ token: "t", fetchImpl }, "toptiertechservices.com", 70);
     expect([capped.items.length, capped.complete]).toEqual([70, false]);
     expect(capped.items[0]).toEqual({ domain: "site0.ae", domain_authority: 100, spam_score: 1, links_count: null });
+    // Moz API v3: sort under options, page size and cursor under offset
+    expect(requests[0].body.params.data).toEqual({ site_query: { query: "toptiertechservices.com", scope: "domain" }, options: { sort: "source_domain_authority" }, offset: { limit: 50 } });
+    expect(requests[1].body.params.data.offset).toEqual({ limit: 50, token: "50" });
+  });
+
+  it("still follows a top-level next_token", async () => {
+    const { fetchImpl, requests } = fakeMoz({
+      "data.site.linking-domain.list": (d) => (d.offset as { token?: string }).token
+        ? { linking_domains: [{ root_domain: "b.ae" }] } : { linking_domains: [{ root_domain: "a.ae" }], next_token: "p2" },
+    });
+    const r = await linkingDomains({ token: "t", fetchImpl }, "x.com", 100, 1);
+    expect([r.items.map((i) => i.domain), r.complete, requests.length]).toEqual([["a.ae", "b.ae"], true, 2]);
+  });
+
+  it("lists the pages linking to a site, one per linking site, with paging", async () => {
+    const row = (i: number) => ({
+      source_site_metrics: { page: `blog${i}.ae/best-ac-companies`, root_domain: `blog${i}.ae`, title: ` Best AC companies ${i} `, domain_authority: 50 - i, page_authority: 30, spam_score: 1 },
+      target_site_metrics: { page: "rival.ae/ac-repair" }, anchor_text: "Rival AC", nofollow: i % 2 === 1,
+      date_first_seen: "2026-01-05", date_last_seen: "2026-11-20T00:00:00Z", date_disappeared: "",
+    });
+    const { fetchImpl, requests } = fakeMoz({
+      "data.site.link.list": (d) => {
+        const off = d.offset as { limit: number; token?: string };
+        const start = off.token ? Number(off.token) : 0;
+        const page = Array.from({ length: Math.min(off.limit, 7 - start) }, (_, k) => row(start + k));
+        return { links: page, offset: { token: start + page.length < 7 ? String(start + page.length) : "" } };
+      },
+    });
+    let rows = 0;
+    const pages = await linkPages({ token: "t", fetchImpl, onRows: (n) => { rows += n; } }, "rival.ae", 100, 3);
+    expect(pages).toHaveLength(7);
+    expect(requests).toHaveLength(3);
+    expect(rows).toBe(7);
+    expect(requests[0].body).toMatchObject({ method: "data.site.link.list", params: { data: {
+      site_query: { query: "rival.ae", scope: "domain" },
+      options: { scope: "domain", sort: "source_domain_authority", filters: ["external", "not_deleted"] }, offset: { limit: 3 } } } });
+    expect(requests[2].body.params.data.offset).toEqual({ limit: 3, token: "6" });
+    expect(pages[1]).toEqual({
+      source_url: "https://blog1.ae/best-ac-companies", source_domain: "blog1.ae", source_title: "Best AC companies 1", target_url: "https://rival.ae/ac-repair",
+      anchor_text: "Rival AC", nofollow: true, domain_authority: 49, page_authority: 30, spam_score: 1, first_seen: "2026-01-05", last_seen: "2026-11-20",
+    });
+    expect(await linkPages({ token: "t", fetchImpl }, "rival.ae", 2)).toHaveLength(2);
+  });
+
+  it("reads link rows with flat field names and drops rows without a page", () => {
+    expect(linkPageOf({ source_url: "http://www.Dir.ae/listing/1", source_domain_authority: "22", anchor_text: "", nofollow: "true" })).toMatchObject({
+      source_url: "http://www.Dir.ae/listing/1", source_domain: "dir.ae", domain_authority: 22, anchor_text: null, nofollow: true, target_url: null, first_seen: null });
+    expect(linkPageOf({ source_site_metrics: { title: "no page" } })).toBeNull();
+    expect(linkPageOf("x")).toBeNull();
+    expect(linkPageOf({ source_site_metrics: { page: "a.ae/" + "x".repeat(3000) } })?.source_url).toHaveLength(2000);
+  });
+
+  it("fails loudly when link rows cannot be read", async () => {
+    const { fetchImpl } = fakeMoz({ "data.site.link.list": () => ({ links: [{ weird: { x: 1 } }] }) });
+    await expect(linkPages({ token: "t", fetchImpl }, "x.com", 10)).rejects.toThrow(/Moz link list: 1 rows but no source page found/);
+    const empty = fakeMoz({ "data.site.link.list": () => ({ nothing: [] }) });
+    await expect(linkPages({ token: "t", fetchImpl: empty.fetchImpl }, "x.com", 10)).rejects.toThrow(/Moz link list: no list in \{nothing\}/);
   });
 
   it("accepts the alternative field names Moz uses", async () => {
@@ -208,6 +266,7 @@ describe("moz_weekly job", () => {
     "data.site.metrics.fetch": (d) => ({ site_metrics: { domain_authority: (d.site_query as { query: string }).query === "toptiertechservices.com" ? 20 : 30, root_domains_to_root_domain: 40 } }),
     "data.site.linking-domain.list": () => ({ linking_domains: [{ root_domain: "dir.ae", domain_authority: 30 }] }),
     "data.keyword.metrics.fetch": () => ({ keyword_metrics: { volume: 500, difficulty: 35 } }),
+    "data.site.link.list": () => ({ links: [{ source_site_metrics: { page: "https://dir.ae/ac", root_domain: "dir.ae", domain_authority: 30 } }] }),
   });
 
   it("skips without a token", async () => {
@@ -227,7 +286,11 @@ describe("moz_weekly job", () => {
     expect(calls.find((c) => c.fn === "ingest_referring_domains")?.args).toMatchObject({ p_complete: true, p_snapshot: "2026-11-29" });
     expect(calls.find((c) => c.fn === "ingest_competitor_linking_domains")?.args).toMatchObject({ p_competitor_id: "c1" });
     expect(calls.find((c) => c.fn === "ingest_keyword_metrics")?.args.p_rows).toEqual([{ keyword_id: "k1", search_volume: 500, difficulty: 35, locale: "en-US" }]);
-    expect(calls.find((c) => c.fn === "record_api_usage")?.args).toMatchObject({ p_provider: "moz", p_units: 5 });
+    expect(calls.find((c) => c.fn === "ingest_competitor_link_pages")?.args).toMatchObject({ p_competitor_id: "c1", p_snapshot: "2026-11-29",
+      p_rows: [expect.objectContaining({ source_url: "https://dir.ae/ac", source_domain: "dir.ae", domain_authority: 30 })] });
+    expect(r.counts).toMatchObject({ competitor_link_pages: 1, "competitor_link_pages_rival.ae": 1 });
+    expect(r.summary).toMatch(/1 competitor link page/);
+    expect(calls.find((c) => c.fn === "record_api_usage")?.args).toMatchObject({ p_provider: "moz", p_units: 6 });
   });
 
   it("fetches keyword volumes from Moz even for keywords Google Ads measured earlier", async () => {
@@ -272,12 +335,12 @@ describe("moz_weekly job", () => {
     const asked: number[] = [];
     const m = fakeMoz({
       "data.site.metrics.fetch": () => ({ site_metrics: { domain_authority: 4 } }),
-      "data.site.linking-domain.list": (d) => { asked.push(Number(d.limit)); return { linking_domains: many(Number(d.limit), "x") }; },
+      "data.site.linking-domain.list": (d) => { const n = Number((d.offset as { limit: number }).limit); asked.push(n); return { linking_domains: many(n, "x") }; },
     });
     const comps = [{ id: "c1", domain: "a.ae" }, { id: "c2", domain: "b.ae" }];
     const { db, calls } = fakeDb({ seo_settings: settings, competitors: comps, seo_keywords: [] },
       { moz_quota_status: { used: 0, limit: 30 }, ingest_referring_domains: { new: 0, lost: 0 } });
-    const r = await mozWeekly(ctx(db, m.fetchImpl, { params: { max_linking_domains: 10, max_ideas: 0, max_keywords: 0 } }));
+    const r = await mozWeekly(ctx(db, m.fetchImpl, { params: { max_linking_domains: 10, max_ideas: 0, max_keywords: 0, max_competitor_link_pages: 0 } }));
     // 3 rows for DA, 10 for our links, the remaining 17 split 8 / 9 between the two competitors
     expect(asked).toEqual([10, 8, 9]);
     expect(calls.filter((c) => c.fn === "ingest_competitor_linking_domains")).toHaveLength(2);
@@ -303,6 +366,36 @@ describe("moz_weekly job", () => {
     // Arabic keywords are not sent to an English market at all
     expect(m.requests.filter((q) => q.body.method === "data.keyword.metrics.fetch").map((q) => (q.body.params.data as { serp_query: { keyword: string } }).serp_query.keyword))
       .toEqual(["ac repair zz", "ac repair dubai"]);
+  });
+
+  it("shares the competitor link page budget, skips in a dry run and can be turned off", async () => {
+    const asked: number[] = [];
+    const m = fakeMoz({
+      "data.site.metrics.fetch": () => ({ site_metrics: { domain_authority: 4 } }),
+      "data.site.linking-domain.list": () => ({ linking_domains: [] }),
+      "data.site.link.list": (d) => { const n = Number((d.offset as { limit: number }).limit); asked.push(n);
+        return { links: Array.from({ length: n }, (_, i) => ({ source_site_metrics: { page: `https://s${i}.ae/p` } })) }; },
+    });
+    const comps = [{ id: "c1", domain: "a.ae" }, { id: "c2", domain: "b.ae" }];
+    const run = (params: Record<string, unknown>, extra: Partial<TaskContext> = {}, limit = 25) => {
+      const f = fakeDb({ seo_settings: settings, competitors: comps, seo_keywords: [] },
+        { moz_quota_status: { used: 0, limit }, ingest_referring_domains: { new: 0, lost: 0 } });
+      return { f, r: mozWeekly(ctx(f.db, m.fetchImpl, { params: { max_ideas: 0, max_keywords: 0, ...params }, ...extra })) };
+    };
+    // 25 rows: 3 for DA, 1 each for the three (empty) linking-domain lists, 19 left shared 9 / 10
+    const a = run({});
+    expect((await a.r).errors).toEqual([]);
+    expect(asked).toEqual([9, 10]);
+    expect(a.f.calls.filter((c) => c.fn === "ingest_competitor_link_pages").map((c) => c.args.p_competitor_id)).toEqual(["c1", "c2"]);
+    asked.length = 0;
+    const dry = run({ max_competitor_link_pages: 5 }, { dryRun: true }, 10_000);
+    expect((await dry.r).counts).toMatchObject({ competitor_link_pages: 10 });
+    expect(asked).toEqual([5, 5]);
+    expect(dry.f.calls.some((c) => c.fn === "ingest_competitor_link_pages")).toBe(false);
+    asked.length = 0;
+    const off = run({ max_competitor_link_pages: 0 });
+    expect((await off.r).counts?.competitor_link_pages).toBeUndefined();
+    expect(asked).toEqual([]);
   });
 
   it("keeps going when one step fails, and reports the shape problem", async () => {

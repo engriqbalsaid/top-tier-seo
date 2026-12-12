@@ -1,5 +1,5 @@
 import {
-  bareDomain, keywordMetrics, keywordSuggestions, linkingDomains, MozApiError, MozShapeError, siteMetrics, type MozOptions,
+  bareDomain, keywordMetrics, keywordSuggestions, linkingDomains, linkPages, MozApiError, MozShapeError, siteMetrics, type MozOptions,
 } from "@/lib/moz/client";
 import { isoDate } from "@/lib/seo/dates";
 import type { TaskContext, TaskHandler } from "../tasks";
@@ -18,6 +18,8 @@ export const MIN_IDEA_SEARCHES = 10;
  *   4. search volume and difficulty for keywords without fresh metrics (older than 30 days)
  *   5. keyword ideas: Moz suggestions for a few tracked keywords, saved with Moz volume and difficulty for people
  *      to track or dismiss (only ideas Moz has a volume for; nothing is invented)
+ *   6. competitor backlink pages: for each competitor, the page on each linking site that links to it (the best link
+ *      per site, strongest sites first), shown on Backlinks > Competitor backlinks with where to post
  * A failing step is recorded and the remaining steps still run.
  */
 export const mozWeekly: TaskHandler = async (ctx) => {
@@ -148,13 +150,31 @@ export const mozWeekly: TaskHandler = async (ctx) => {
     });
   }
 
+  // per competitor; 0 turns the step off. Each page is one Moz row; the budget left is shared between competitors.
+  const maxPages = numParam(ctx.params, "max_competitor_link_pages", 50, 0, 5000);
+  if (maxPages > 0) {
+    for (const [i, c] of comps.entries()) {
+      await step(`competitor_link_pages:${c.domain}`, 1, async () => {
+        const share = Math.max(Math.floor(Math.max(budget, 0) / (comps.length - i)), 1);
+        const pages = await linkPages(moz, c.domain, Math.min(maxPages, share));
+        if (!ctx.dryRun) {
+          const { error } = await ctx.db.rpc("ingest_competitor_link_pages", { p_competitor_id: c.id, p_rows: pages, p_snapshot: snapshot });
+          if (error) throw new Error(error.message);
+        }
+        counts[`competitor_link_pages_${c.domain}`] = pages.length;
+        counts.competitor_link_pages = Number(counts.competitor_link_pages ?? 0) + pages.length;
+      });
+    }
+  }
+
   if (requests) await ctx.db.rpc("record_api_usage", { p_provider: "moz", p_operation: "weekly", p_requests: requests, p_units: rowsUsed, p_cost_usd: 0 });
   counts.moz_rows_used = rowsUsed;
-  const anyDone = counts.domains_measured !== undefined || counts.linking_domains !== undefined || counts.keywords_measured !== undefined || counts.ideas_saved !== undefined;
+  const anyDone = counts.domains_measured !== undefined || counts.linking_domains !== undefined || counts.keywords_measured !== undefined || counts.ideas_saved !== undefined
+    || counts.competitor_link_pages !== undefined;
   return {
     status: ctx.signal.aborted ? "partial" : errors.length === 0 ? "succeeded" : anyDone ? "partial" : "failed",
     counts, errors,
-    summary: `DA ${counts.domain_authority ?? "–"}; ${counts.linking_domains ?? 0} linking domains (+${counts.referring_new ?? 0} / -${counts.referring_lost ?? 0}); ${counts.keywords_measured ?? 0} keywords${counts.keywords_without_moz_data ? ` (${counts.keywords_without_moz_data} without Moz data)` : ""}${counts.ideas_saved ? `; ${counts.ideas_saved} keyword idea(s)` : ""}; ${rowsUsed} Moz rows`,
+    summary: `DA ${counts.domain_authority ?? "–"}; ${counts.linking_domains ?? 0} linking domains (+${counts.referring_new ?? 0} / -${counts.referring_lost ?? 0}); ${counts.keywords_measured ?? 0} keywords${counts.keywords_without_moz_data ? ` (${counts.keywords_without_moz_data} without Moz data)` : ""}${counts.ideas_saved ? `; ${counts.ideas_saved} keyword idea(s)` : ""}${counts.competitor_link_pages ? `; ${counts.competitor_link_pages} competitor link page(s)` : ""}; ${rowsUsed} Moz rows`,
   };
 };
 

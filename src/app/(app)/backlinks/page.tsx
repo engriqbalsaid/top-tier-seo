@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { addCitation, setDomainReview, setOpportunity, updateCitation } from "@/app/actions/seo";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { LineChart } from "@/components/charts/line-chart";
@@ -55,7 +56,7 @@ export default async function BacklinksPage({ searchParams }: { searchParams: Pr
   if (view === "new") domainsQuery = domainsQuery.is("lost_on", null).gt("first_seen_on", since).order("first_seen_on", { ascending: false });
   if (view === "lost") domainsQuery = domainsQuery.gt("lost_on", since).order("lost_on", { ascending: false });
 
-  const [{ data: ov }, { data: series }, { data: domains }, { data: gap }, { data: quota }, { data: toxicRows }, { data: excludedRows }, { data: citationRows }, { data: liveDomains }] = await Promise.all([
+  const [{ data: ov }, { data: series }, { data: domains }, { data: gap }, { data: quota }, { data: toxicRows }, { data: excludedRows }, { data: citationRows }, { data: liveDomains }, { data: pageRows }] = await Promise.all([
     supabase.rpc("backlink_overview", { p_domain: OWN }),
     supabase.rpc("domain_metrics_series", { p_domain: OWN }),
     domainsQuery.limit(100),
@@ -65,6 +66,8 @@ export default async function BacklinksPage({ searchParams }: { searchParams: Pr
     supabase.rpc("link_gap_excluded", { p_min_competitors: 2, p_limit: 100 }),
     supabase.from("citation_sources").select("id, name, url, category, description, status, listing_url, notes, built_in").order("name"),
     supabase.from("referring_domains").select("domain").is("lost_on", null).limit(5000),
+    // linking pages per site, for the "pages" links in the Link gap (empty until the competitor_link_pages SQL is applied)
+    supabase.from("competitor_link_pages").select("source_domain").limit(10000),
   ]);
   const o = ov as Overview | null;
   const header = <PageHeader title="Backlinks" description="Domain Authority, linking domains and link opportunities from Moz, updated weekly; toxic domains, disavow.txt and local citations." />;
@@ -74,6 +77,8 @@ export default async function BacklinksPage({ searchParams }: { searchParams: Pr
   const order = Object.keys(CATEGORY_LABEL);
   const citations = ((citationRows ?? []) as Citation[]).sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category));
   const linking = new Set(((liveDomains ?? []) as { domain: string }[]).map((d) => d.domain));
+  const pagesBySite = new Map<string, number>();
+  for (const r of (pageRows ?? []) as { source_domain: string }[]) pagesBySite.set(r.source_domain, (pagesBySite.get(r.source_domain) ?? 0) + 1);
   if (!o?.latest && !o?.live) return <>{header}<NoDataYet source="Moz" task="moz_weekly" /><Citations citations={citations} linking={linking} canEdit={canEdit} /></>;
 
   const da = o.latest?.domain_authority, prevDa = o.previous?.domain_authority;
@@ -137,7 +142,8 @@ export default async function BacklinksPage({ searchParams }: { searchParams: Pr
       </div>
 
       <Card className="mt-6" id="link-gap">
-        <CardHeader title="Link gap" description="Sites linking to at least two of your competitors but not to you, strongest first. Spam and link-network domains are left out (listed below). Record what you decide for each." />
+        <CardHeader title="Link gap" description="Sites linking to at least two of your competitors but not to you, strongest first. Spam and link-network domains are left out (listed below). Record what you decide for each."
+          action={<Link href="/backlinks/competitor-links" className="text-sm font-medium text-red-700 hover:underline">Exact pages and where to post →</Link>} />
         <CardBody className="overflow-x-auto p-0">
           {!gaps.length ? <div className="p-5"><EmptyState title="No link gap yet">Add competitors; their linking domains are fetched in the weekly Moz run.</EmptyState></div> : (
             <table className="w-full min-w-[760px] text-sm">
@@ -157,7 +163,14 @@ export default async function BacklinksPage({ searchParams }: { searchParams: Pr
                       {g.spam_score != null && Number(g.spam_score) >= 30 && <p className="text-xs text-error">spam score {Math.round(Number(g.spam_score))}%</p>}
                     </td>
                     <td className="px-3 py-2 text-end tabular-nums">{g.domain_authority == null ? "–" : Math.round(Number(g.domain_authority))}</td>
-                    <td className="px-3 py-2 text-xs text-ink-600">{g.competitors.join(", ")}</td>
+                    <td className="px-3 py-2 text-xs text-ink-600">
+                      {g.competitors.join(", ")}
+                      {pagesBySite.has(g.domain) && (
+                        <Link href={`/backlinks/competitor-links?site=${encodeURIComponent(g.domain)}`} className="block font-medium text-red-700 hover:underline">
+                          {pagesBySite.get(g.domain)} page(s) and where to post →
+                        </Link>
+                      )}
+                    </td>
                     <td className="px-3 py-2">
                       {canEdit ? (
                         <ActionForm action={setOpportunity} hideSuccess className="flex flex-wrap items-center gap-2">
