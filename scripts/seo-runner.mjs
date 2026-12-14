@@ -113104,7 +113104,8 @@ the title, H1 and text) and the checks it fails. Write improvements that:
 - target the page's main query and the queries ranking 4-20 that the page does not yet cover, naturally (no stuffing);
 - keep facts that are on the page; never invent prices, guarantees, certifications, years in business or reviews; where
   a number would help but is not given, write a placeholder in square brackets, e.g. [price from AED ...];
-- title 30-60 characters with the main service and Dubai or the area near the start; meta description 120-160 characters
+- title 30-54 characters with the main service and Dubai or the area near the start, without the brand name (the website
+  adds " | Top Tier", and Google cuts titles over 65 characters); meta description 120-160 characters
   with a clear benefit and call to action; one H1;
 - Arabic: natural, fluent Modern Standard Arabic as used by UAE businesses, written for Arabic searchers (not a word-for-
   word translation), using the Arabic search terms people actually use; keep the brand name "Top Tier Technical Services".
@@ -113166,7 +113167,7 @@ something.`;
 
 // src/lib/ai/drafts.ts
 var Language = external_exports.object({
-  title: external_exports.string().describe("SEO title, 30-60 characters"),
+  title: external_exports.string().describe('SEO title without the brand name, 30-54 characters (the website adds " | Top Tier")'),
   meta_description: external_exports.string().describe("120-160 characters, with a call to action"),
   h1: external_exports.string(),
   intro: external_exports.string().describe("Opening paragraph, 60-120 words"),
@@ -127719,6 +127720,9 @@ var import_whatwg_mimetype = __toESM(require_mime_type(), 1);
 var OVERRIDES_FILE = "src/i18n/seo-overrides.json";
 var TITLE_MIN = 10;
 var TITLE_MAX = 70;
+var TITLE_SHOWN_MAX = 65;
+var BRAND_SUFFIX = { en: " | Top Tier", ar: " | \u062A\u0648\u0628 \u062A\u064A\u0631" };
+var TITLE_IDEAL = TITLE_SHOWN_MAX - BRAND_SUFFIX.en.length;
 var DESC_MIN = 50;
 var DESC_MAX = 170;
 var H1_MIN = 10;

@@ -1,7 +1,7 @@
 import { createVerify, generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { applyOverrides, checkLive, metaProblems, metaWarnings, overrideKey, pullRequestText, type MetaChange } from "@/lib/changes/meta";
+import { applyOverrides, checkLive, metaProblems, metaWarnings, overrideKey, pullRequestText, shownTitleLength, TITLE_IDEAL, type MetaChange } from "@/lib/changes/meta";
 import { appJwt, githubConfigFromEnv, GitHubConfigError, websiteRepo } from "@/lib/github/app";
 import { changeRequests } from "@/lib/runner/jobs/change-requests";
 import { runTool } from "@/lib/ai/tools";
@@ -28,6 +28,23 @@ describe("title/description changes", () => {
   it("accept a valid English + Arabic pair", () => {
     expect(metaProblems(changes())).toEqual([]);
     expect(metaWarnings(changes())).toEqual([]);
+  });
+
+  it("count the brand suffix the website adds when checking title length", () => {
+    expect(TITLE_IDEAL).toBe(54);
+    // " | Top Tier" (11) and " | توب تير" (10) are added unless the title already names the brand
+    expect(shownTitleLength("Industrial Painting Dubai | Warehouses & Steel", "en")).toBe(57);
+    expect(shownTitleLength("تسرب المياه من السقف في دبي: ماذا تفعل ومن يدفع؟", "ar")).toBe(58);
+    expect(shownTitleLength("Technical Services in Dubai | Top Tier Technical Services", "en")).toBe(57);
+
+    const c = changes();
+    c[0].proposed.title = "x".repeat(54);
+    expect(metaWarnings(c)).toEqual([]);
+    // 58 characters passed the old warning but shows as 69, which the Technical audit flags
+    c[0].proposed.title = "Swimming Pool Maintenance in Jumeirah Village Circle | JVC";
+    expect(metaWarnings(c).join(" ")).toMatch(/English title shows as 69 characters with "\| Top Tier" added; keep it to 65 or fewer/);
+    c[1].proposed.title = "تسرب المياه من السقف في دبي: ماذا تفعل ومن يتحمل التكلفة؟";
+    expect(metaWarnings(c).join(" ")).toMatch(/Arabic title shows as 67 characters/);
   });
 
   it("reject a single language, bad lengths, non-Arabic Arabic, markup and no-ops", () => {

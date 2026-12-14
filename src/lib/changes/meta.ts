@@ -4,8 +4,23 @@
 import * as cheerio from "cheerio";
 
 export const OVERRIDES_FILE = "src/i18n/seo-overrides.json";
-// Limits enforced by the website's `npm run i18n:check`. The site adds " | Top Tier" to every title.
-export const TITLE_MIN = 10, TITLE_MAX = 70, TITLE_IDEAL = 58;
+// Limits enforced by the website's `npm run i18n:check`. The site adds " | Top Tier" (" | توب تير" in Arabic) to every
+// title that does not already name the brand, and the Technical audit flags titles longer than TITLE_SHOWN_MAX as shown
+// on the page. TITLE_IDEAL is the longest English title that still fits once the suffix is added.
+export const TITLE_MIN = 10, TITLE_MAX = 70, TITLE_SHOWN_MAX = 65;
+const BRAND_SUFFIX = { en: " | Top Tier", ar: " | توب تير" } as const;
+export const TITLE_IDEAL = TITLE_SHOWN_MAX - BRAND_SUFFIX.en.length;
+
+/** True when the title already names the brand; the website then shows it as it is, without the suffix. */
+export function titleHasBrand(title: string): boolean {
+  return /top tier|توب تير/i.test(title);
+}
+
+/** Length of the title as the website shows it in the <title> tag (with " | Top Tier" added unless it names the brand). */
+export function shownTitleLength(title: string, locale: string): number {
+  const t = title.trim();
+  return titleHasBrand(t) ? t.length : t.length + BRAND_SUFFIX[locale === "ar" ? "ar" : "en"].length;
+}
 export const DESC_MIN = 50, DESC_MAX = 170;
 export const H1_MIN = 10, H1_MAX = 90;
 
@@ -161,7 +176,10 @@ export function metaWarnings(changes: MetaChange[]): string[] {
   return changes.flatMap((c) => {
     const lang = c.locale === "ar" ? "Arabic" : "English";
     const w: string[] = [];
-    if (c.proposed.title.trim().length > TITLE_IDEAL) w.push(`${lang} title is over ${TITLE_IDEAL} characters; with " | Top Tier" Google may cut it off.`);
+    const shown = shownTitleLength(c.proposed.title, c.locale);
+    if (shown > TITLE_SHOWN_MAX) {
+      w.push(`${lang} title shows as ${shown} characters${titleHasBrand(c.proposed.title) ? "" : ` with "${c.locale === "ar" ? BRAND_SUFFIX.ar.trim() : BRAND_SUFFIX.en.trim()}" added`}; keep it to ${TITLE_SHOWN_MAX} or fewer so Google does not cut it off (the Technical audit flags it).`);
+    }
     if (c.proposed.description.trim().length > 160) w.push(`${lang} description is over 160 characters; Google may cut it off.`);
     return w;
   });
