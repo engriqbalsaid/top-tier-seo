@@ -79,7 +79,7 @@ export const TOOL_DEFS: BetaTool[] = [
   },
   {
     name: "draft_change_request",
-    description: "Draft a new SEO title and meta description for a page AND its other-language version (English and Arabic together), as a DRAFT change request in the Approval center. It does not change the website: a person must submit it, an admin must approve it, and someone must merge the resulting pull request. Only when the user asks for it. Titles 10-70 characters (the site appends ' | Top Tier'; aim for under 58), descriptions 50-170. The Arabic must be natural Modern Standard Arabic for UAE searchers.",
+    description: "Draft a new SEO title and meta description for a page AND its other-language version (English and Arabic together), as a DRAFT change request in the Approval center. It does not change the website: a person must submit it, an admin must approve it, and someone must merge the resulting pull request. Only when the user asks for it. Titles 10-70 characters, best 54 or fewer and without the brand name (the site appends ' | Top Tier', and Google cuts titles over 65 characters), descriptions 50-170. The Arabic must be natural Modern Standard Arabic for UAE searchers.",
     input_schema: { type: "object", additionalProperties: false, required: ["page_path", "en_title", "en_description", "ar_title", "ar_description", "reason"],
       properties: {
         page_path: { type: "string", description: "Path of the English or Arabic page, e.g. /services/ac-maintenance-repair-dubai" },

@@ -38,7 +38,8 @@ the title, H1 and text) and the checks it fails. Write improvements that:
 - target the page's main query and the queries ranking 4-20 that the page does not yet cover, naturally (no stuffing);
 - keep facts that are on the page; never invent prices, guarantees, certifications, years in business or reviews; where
   a number would help but is not given, write a placeholder in square brackets, e.g. [price from AED ...];
-- title 30-60 characters with the main service and Dubai or the area near the start; meta description 120-160 characters
+- title 30-54 characters with the main service and Dubai or the area near the start, without the brand name (the website
+  adds " | Top Tier", and Google cuts titles over 65 characters); meta description 120-160 characters
   with a clear benefit and call to action; one H1;
 - Arabic: natural, fluent Modern Standard Arabic as used by UAE businesses, written for Arabic searchers (not a word-for-
   word translation), using the Arabic search terms people actually use; keep the brand name "Top Tier Technical Services".

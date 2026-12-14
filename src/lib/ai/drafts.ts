@@ -8,7 +8,7 @@ import { assertBudget, costOf, FALLBACK_BETA, MODEL, recordAiUsage, totalTokens 
 import { DRAFT_SYSTEM, FINAL_COPY_SYSTEM } from "./prompts";
 
 const Language = z.object({
-  title: z.string().describe("SEO title, 30-60 characters"),
+  title: z.string().describe("SEO title without the brand name, 30-54 characters (the website adds \" | Top Tier\")"),
   meta_description: z.string().describe("120-160 characters, with a call to action"),
   h1: z.string(),
   intro: z.string().describe("Opening paragraph, 60-120 words"),

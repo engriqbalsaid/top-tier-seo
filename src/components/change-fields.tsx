@@ -3,7 +3,7 @@
 import { Input, Label } from "@/components/ui";
 import type { ChangeFormValues } from "@/lib/changes/form";
 import {
-  ANSWER_MAX, DESC_MAX, FAQS_MAX, H1_MAX, HEADING_MAX, INTRO_MAX_PARAGRAPHS, PARAGRAPH_MAX, PARAGRAPH_MIN, QUESTION_MAX, SECTIONS_MAX, TITLE_MAX,
+  ANSWER_MAX, DESC_MAX, FAQS_MAX, H1_MAX, HEADING_MAX, INTRO_MAX_PARAGRAPHS, PARAGRAPH_MAX, PARAGRAPH_MIN, QUESTION_MAX, SECTIONS_MAX, TITLE_IDEAL, TITLE_MAX,
 } from "@/lib/changes/meta";
 
 const textareaClass = "w-full rounded-lg border border-ink-200 px-3 py-2 text-sm focus:border-red-600 focus:outline-none focus:ring-2 focus:ring-red-100";
@@ -43,7 +43,7 @@ export function ChangeFields({ v, idPrefix = "" }: { v: ChangeFormValues; idPref
           <fieldset key={k} className="min-w-0 space-y-3" dir={k === "ar" ? "rtl" : "ltr"} lang={k}>
             <legend className="mb-1 text-xs font-semibold uppercase tracking-wide text-ink-500">{label}</legend>
             <div>
-              <Label htmlFor={id(`${k}_title`)}>Title <span className="font-normal text-ink-500">({TITLE_MAX} max; the site adds &quot; | Top Tier&quot;)</span></Label>
+              <Label htmlFor={id(`${k}_title`)}>Title <span className="font-normal text-ink-500">({TITLE_MAX} max, best {TITLE_IDEAL} or fewer: the site adds &quot; | Top Tier&quot;)</span></Label>
               <Input id={id(`${k}_title`)} name={`${k}_title`} defaultValue={v[k].title} maxLength={TITLE_MAX} />
             </div>
             <div>
