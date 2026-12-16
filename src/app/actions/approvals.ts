@@ -14,7 +14,7 @@ import { hasBody, metaProblems, type MetaChange, type MetaText } from "@/lib/cha
 import { changeProblems } from "@/lib/changes/problems";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { ActionState } from "./types";
-import { currentSiteId, publishingBlocked } from "@/lib/site";
+import { currentPublishProfile, currentSiteId, publishingBlocked } from "@/lib/site";
 
 const Fields = z.object({
   page_id: z.uuid(),
@@ -83,13 +83,16 @@ export async function createChangeRequest(_: ActionState, formData: FormData): P
   if (blocked) return { ok: false, message: blocked };
   const f = read(formData);
   if (!f.success) return { ok: false, message: "Please fill in all fields." };
+  const profile = await currentPublishProfile();
+  if (!profile) return { ok: false, message: (await publishingBlocked()) ?? "Publishing is not set up for this website." };
   const written = readChangeForm(formData);
   if ("error" in written) return { ok: false, message: written.error };
-  const filled = await translateMissing(ctx, f.data.page_id, written);
+  // page copy left empty in one language is translated on the bilingual site only (others take no page copy)
+  const filled = profile.bilingual ? await translateMissing(ctx, f.data.page_id, written) : { form: written, translated: [] as string[] };
   if ("error" in filled) return { ok: false, message: filled.error };
-  const built = await buildMetaChanges(ctx.supabase, f.data.page_id, filled.form);
+  const built = await buildMetaChanges(ctx.supabase, f.data.page_id, filled.form, profile);
   if ("error" in built) return { ok: false, message: built.error };
-  const problems = metaProblems(built.changes);
+  const problems = metaProblems(built.changes, profile);
   if (problems.length) return { ok: false, message: problems.join(" ") + keptNote(built.kept) };
 
   const draftId = f.data.content_draft_id || null;
@@ -115,13 +118,16 @@ export async function updateChangeRequest(_: ActionState, formData: FormData): P
   const f = read(formData);
   if (!id.success || !f.success) return { ok: false, message: "Please fill in all fields." };
   // the form carries every part (an H1 written by the automation is shown ticked, so it is kept unless unticked)
+  const profile = await currentPublishProfile();
+  if (!profile) return { ok: false, message: (await publishingBlocked()) ?? "Publishing is not set up for this website." };
   const written = readChangeForm(formData);
   if ("error" in written) return { ok: false, message: written.error };
-  const filled = await translateMissing(ctx, f.data.page_id, written);
+  // page copy left empty in one language is translated on the bilingual site only (others take no page copy)
+  const filled = profile.bilingual ? await translateMissing(ctx, f.data.page_id, written) : { form: written, translated: [] as string[] };
   if ("error" in filled) return { ok: false, message: filled.error };
-  const built = await buildMetaChanges(ctx.supabase, f.data.page_id, filled.form);
+  const built = await buildMetaChanges(ctx.supabase, f.data.page_id, filled.form, profile);
   if ("error" in built) return { ok: false, message: built.error };
-  const problems = metaProblems(built.changes);
+  const problems = metaProblems(built.changes, profile);
   if (problems.length) return { ok: false, message: problems.join(" ") + keptNote(built.kept) };
   const { data, error } = await ctx.supabase.from("change_requests").update({ changes: built.changes, reason: f.data.reason, title: changeTitle(built.changes, built.enPath) })
     .eq("id", id.data).eq("status", "draft").select("id");
@@ -147,7 +153,9 @@ export async function setChangeRequestStatus(_: ActionState, formData: FormData)
 
   if (s.data.status === "pending_approval" || s.data.status === "approved") {
     const { data: cr } = await ctx.supabase.from("change_requests").select("kind, changes").eq("id", s.data.id).maybeSingle();
-    const problems = cr ? changeProblems(cr.kind, cr.changes) : ["Not found."];
+    const profile = await currentPublishProfile();
+    if (!profile) return { ok: false, message: (await publishingBlocked()) ?? "Publishing is not set up for this website." };
+    const problems = cr ? changeProblems(cr.kind, cr.changes, profile) : ["Not found."];
     if (problems.length) return { ok: false, message: problems.join(" ") };
   }
   const { data, error } = await ctx.supabase.from("change_requests")
@@ -188,7 +196,7 @@ export async function checkChangeRequestsNow(): Promise<ActionState> {
 export async function proposeLinkChange(_: ActionState, formData: FormData): Promise<ActionState> {
   const ctx = await requireRole("editor");
   if (ctx.error) return { ok: false, message: ctx.error };
-  const blocked = await publishingBlocked();
+  const blocked = await publishingBlocked("internal_link");
   if (blocked) return { ok: false, message: blocked };
   const ids = z.array(z.uuid()).min(1, "Tick at least one suggestion.").max(10, "Tick at most 10 suggestions per change.")
     .safeParse([...new Set(formData.getAll("ids").map(String))]);

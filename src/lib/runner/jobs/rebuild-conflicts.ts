@@ -8,7 +8,8 @@
 //
 // Only branches with nothing but this App's commits, GitHub Actions commits (the Arabic sync) and merges of main are
 // rebuilt. A commit a person made is never thrown away: the change request then says what to do instead.
-import { applyOverrides, OVERRIDES_FILE, parseOverrides, serializeOverrides, type MetaChange } from "@/lib/changes/meta";
+import { applyOverrides, parseOverrides, serializeOverrides, type MetaChange } from "@/lib/changes/meta";
+import { TOP_TIER_PROFILE, type PublishProfile } from "@/lib/changes/profiles";
 import { BASE_BRANCH, type PullRequest, type WebsiteRepo } from "@/lib/github/app";
 import type { LinkChange } from "@/lib/changes/links";
 import type { TaskContext } from "../tasks";
@@ -33,7 +34,8 @@ export type RebuildOutcome = "rebuilt" | "waiting" | "blocked" | "failed";
  * automation's own change) fails the change request when it cannot be rebuilt; otherwise it waits for a person.
  */
 export async function rebuildConflicted(ctx: TaskContext, repo: WebsiteRepo, cr: RebuildCr, pr: PullRequest,
-  update: Update, fail: Fail, strict: boolean, problem = "has conflicts with main"): Promise<RebuildOutcome> {
+  update: Update, fail: Fail, strict: boolean, problem = "has conflicts with main", profile: PublishProfile = TOP_TIER_PROFILE): Promise<RebuildOutcome> {
+  const OVERRIDES_FILE = profile.overridesFile;
   const branch = cr.branch ?? pr.head.ref;
   const stop = async (message: string): Promise<RebuildOutcome> => {
     if (strict) { await fail(cr, message); return "failed"; }

@@ -1,4 +1,5 @@
 import "server-only";
+import { profileFor, supports, TOP_TIER_PROFILE, type PublishFeature, type PublishProfile } from "@/lib/changes/profiles";
 import { cache } from "react";
 import { cookies } from "next/headers";
 import { COMPANY_ID } from "@/lib/constants";
@@ -57,8 +58,34 @@ export const currentSiteProfile = cache(async () => {
  * Why changes cannot be proposed for the current website, or null when they can. Change requests and AI page drafts
  * are only made for websites the dashboard publishes to (companies.publishing_enabled); the database refuses others too.
  */
-export async function publishingBlocked(): Promise<string | null> {
+export async function publishingBlocked(feature: PublishFeature = "meta"): Promise<string | null> {
   const site = await currentSite();
-  if (site?.publishing_enabled) return null;
-  return `Publishing changes to ${site?.name ?? "this website"} from the dashboard is not set up yet, so changes and AI page drafts cannot be made for it here.`;
+  const name = site?.name ?? "this website";
+  if (!site?.publishing_enabled || !profileFor(site.github_repo)) {
+    return `Publishing changes to ${name} from the dashboard is not set up yet, so changes and AI page drafts cannot be made for it here.`;
+  }
+  if (!supports(profileFor(site.github_repo), feature)) {
+    return `${FEATURE_LABEL[feature]} cannot be published to ${name} from the dashboard yet: only title and description changes can.`;
+  }
+  return null;
+}
+
+const FEATURE_LABEL: Record<PublishFeature, string> = {
+  meta: "Title and description changes", h1: "H1 changes", page_copy: "Page copy changes", internal_link: "Internal link changes",
+  consolidate: "URL consolidation", cannibalization: "Cannibalization fixes", ai_drafts: "AI page drafts", automation: "Automation",
+};
+
+/**
+ * How the current website takes changes, for showing forms: its publishing profile even while publishing is still off
+ * (so the form matches what will be published), Top Tier's when the site has none.
+ */
+export async function sitePublishProfile(): Promise<PublishProfile> {
+  const site = await currentSite();
+  return profileFor(site?.github_repo) ?? TOP_TIER_PROFILE;
+}
+
+/** The current website's publishing profile (null when publishing to it is not set up). */
+export async function currentPublishProfile() {
+  const site = await currentSite();
+  return site?.publishing_enabled ? profileFor(site.github_repo) : null;
 }

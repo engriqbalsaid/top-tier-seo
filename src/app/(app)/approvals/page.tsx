@@ -12,6 +12,8 @@ import { bodyAllowedFor, formFromChange, formFromDraft, formFromPages, unfilledP
 import { metaWarnings, type MetaChange } from "@/lib/changes/meta";
 import { AUTOMATION_USER } from "@/lib/automation/constants";
 import { changeProblems } from "@/lib/changes/problems";
+import type { PublishProfile } from "@/lib/changes/profiles";
+import { sitePublishProfile } from "@/lib/site";
 import { cn, formatDubai } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Approval center" };
@@ -105,6 +107,9 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
   const str = (k: string) => (typeof sp[k] === "string" && /^[0-9a-f-]{36}$/i.test(sp[k] as string) ? (sp[k] as string) : null);
   const selectedId = str("cr"), newPage = str("new"), fromDraft = str("draft");
   const onlyLang = sp.lang === "en" || sp.lang === "ar" ? sp.lang : null;
+  // how this website takes changes: English + Arabic with H1 and page copy (Top Tier), or one English page's title and description
+  const pub = await sitePublishProfile();
+  const englishOnly = !pub.bilingual;
 
   const { data: all } = await supabase.from("change_requests")
     .select("id, kind, status, title, reason, changes, source, created_by, created_at, updated_at, approved_by, approved_at, pr_number, pr_url, error, last_check, last_check_at, page_id, content_draft_id")
@@ -118,13 +123,17 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
     selected ? supabase.from("approval_events").select("from_status, to_status, actor_type, actor_id, note, created_at").eq("change_request_id", selected.id).order("created_at")
       : Promise.resolve({ data: [] }),
     supabase.from("profiles").select("id, email, full_name"),
-    newPage && canEdit ? loadNewContext(supabase, newPage, fromDraft, onlyLang) : Promise.resolve(null),
+    newPage && canEdit ? loadNewContext(supabase, newPage, fromDraft, onlyLang, pub) : Promise.resolve(null),
   ]);
   const who = (id: string | null) => { if (id === AUTOMATION_USER) return "Automation"; const p = (people ?? []).find((x) => x.id === id); return p?.full_name || p?.email || "someone"; };
   const editValues = selected && selected.status === "draft" && canEdit && selected.page_id && selected.kind === "meta"
-    ? await loadEditValues(supabase, selected.changes) : null;
+    ? await loadEditValues(supabase, selected.changes, pub) : null;
   const { data: enPages } = canEdit && !newPage && !selected
-    ? await supabase.from("seo_pages").select("id, path").eq("locale", "en").eq("in_sitemap", true).is("removed_at", null).not("alternate_page_id", "is", null).order("path").limit(2000)
+    ? await (() => {
+      const q = supabase.from("seo_pages").select("id, path").eq("locale", "en").eq("in_sitemap", true).is("removed_at", null);
+      // on the bilingual site only pages with a linked Arabic version can change
+      return (englishOnly ? q : q.not("alternate_page_id", "is", null)).order("path").limit(2000);
+    })()
     : { data: null };
 
   return (
@@ -195,9 +204,9 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                 <ActionForm action={createChangeRequest} className="space-y-5">
                   <input type="hidden" name="page_id" value={newCtx.en.id} />
                   {newCtx.fromDraft && <input type="hidden" name="content_draft_id" value={newCtx.fromDraft} />}
-                  <p className="text-xs text-ink-500">Now: <bdi>{newCtx.en.title ?? "–"}</bdi> · <bdi>{newCtx.ar.title ?? "–"}</bdi></p>
+                  <p className="text-xs text-ink-500">Now: <bdi>{newCtx.en.title ?? "–"}</bdi>{!englishOnly && <> · <bdi>{newCtx.ar.title ?? "–"}</bdi></>}</p>
                   <Unfilled v={newCtx.values} />
-                  <ChangeFields v={newCtx.values} />
+                  <ChangeFields v={newCtx.values} brandSuffix={pub.brandSuffix.en} englishOnly={englishOnly} />
                   <div>
                     <Label htmlFor="reason">Why (shown to the approver and in the pull request)</Label>
                     <textarea id="reason" name="reason" rows={2} defaultValue={newCtx.reason} maxLength={4000} className={textareaClass} />
@@ -254,8 +263,8 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                     </table>
                   </div>
                   )}
-                  {[...changeProblems(selected.kind, selected.changes).map((m) => ["error", m] as const),
-                    ...(selected.kind === "meta" ? metaWarnings(selected.changes) : []).map((m) => ["warning", m] as const)].map(([tone, m]) => (
+                  {[...changeProblems(selected.kind, selected.changes, pub).map((m) => ["error", m] as const),
+                    ...(selected.kind === "meta" ? metaWarnings(selected.changes, pub) : []).map((m) => ["warning", m] as const)].map(([tone, m]) => (
                     <p key={m} className={cn("text-xs", tone === "error" ? "text-error" : "text-warning")}>{m}</p>
                   ))}
                   {selected.last_check?.results && (
@@ -288,7 +297,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                         <Label htmlFor="note">Note (required to reject)</Label>
                         <textarea id="note" name="note" rows={2} maxLength={2000} className={textareaClass} />
                         <div className="flex flex-wrap gap-2">
-                          <SubmitButton name="status" value="approved" pendingText="Approving…" disabled={changeProblems(selected.kind, selected.changes).length > 0}>
+                          <SubmitButton name="status" value="approved" pendingText="Approving…" disabled={changeProblems(selected.kind, selected.changes, pub).length > 0}>
                             Approve and open pull request
                           </SubmitButton>
                           <SubmitButton name="status" value="rejected" variant="danger">Reject</SubmitButton>
@@ -325,7 +334,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                       <input type="hidden" name="id" value={selected.id} />
                       <input type="hidden" name="page_id" value={selected.page_id} />
                       <Unfilled v={editValues!} />
-                      <ChangeFields v={editValues!} idPrefix="edit-" />
+                      <ChangeFields v={editValues!} idPrefix="edit-" brandSuffix={pub.brandSuffix.en} englishOnly={englishOnly} />
                       <div>
                         <Label htmlFor="reason-edit">Why</Label>
                         <textarea id="reason-edit" name="reason" rows={2} defaultValue={selected.reason} maxLength={4000} className={textareaClass} />
@@ -381,10 +390,15 @@ function Unfilled({ v }: { v: ChangeFormValues }) {
  * With `onlyLang` (a technical-audit fix for one language), the AI draft's title and description are used for that
  * language only and the other keeps what it shows now; the H1 and page copy are not touched.
  */
-async function loadNewContext(db: Db, pageId: string, draftId: string | null, onlyLang: "en" | "ar" | null = null) {
+async function loadNewContext(db: Db, pageId: string, draftId: string | null, onlyLang: "en" | "ar" | null, pub: PublishProfile) {
   const cols = "id, path, title, meta_description, h1, page_type, alternate_page_id, locale";
   const { data: p } = await db.from("seo_pages").select(cols).eq("id", pageId).maybeSingle<PageLite>();
   if (!p) return { error: "Page not found." };
+  if (!pub.bilingual) {
+    // one English page, title and description (no AI drafts on this website yet)
+    if (p.locale !== "en") return { error: `${p.path} is not an English page.` };
+    return { en: p, ar: p, values: formFromPages(p, p, false), reason: "", fromDraft: null };
+  }
   if (!p.alternate_page_id) return { error: `${p.path} has no linked ${p.locale === "en" ? "Arabic" : "English"} version, so it cannot be changed yet (English and Arabic change together).` };
   const { data: q } = await db.from("seo_pages").select(cols).eq("id", p.alternate_page_id).maybeSingle<PageLite>();
   if (!q) return { error: "The other-language page was not found." };
@@ -407,8 +421,9 @@ async function loadNewContext(db: Db, pageId: string, draftId: string | null, on
 }
 
 /** Values for editing a draft page change. */
-async function loadEditValues(db: Db, changes: MetaChange[]): Promise<ChangeFormValues | null> {
+async function loadEditValues(db: Db, changes: MetaChange[], pub: PublishProfile): Promise<ChangeFormValues | null> {
   const en = changes.find((c) => c.locale === "en"), ar = changes.find((c) => c.locale === "ar");
+  if (!pub.bilingual) return en ? formFromChange(en.proposed, en.proposed, false, { en: "", ar: "" }) : null;
   if (!en || !ar) return null;
   const { data: pages } = await db.from("seo_pages").select("id, page_type, h1").in("id", [en.page_id, ar.page_id]);
   const row = (id: string) => (pages ?? []).find((x) => x.id === id);

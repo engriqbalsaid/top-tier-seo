@@ -1,4 +1,7 @@
 import { analyzePage, type Issue } from "@/lib/audit/analyze";
+import { profileFor, supports, TOP_TIER_PROFILE } from "@/lib/changes/profiles";
+import { COMPANY_ID } from "@/lib/constants";
+import { runnerSite } from "../sites";
 import { fetchOwnPage } from "@/lib/audit/fetch-page";
 import { classifyOldUrl, NEAR_DUPLICATE_CODES, nearDuplicates, urlKey, type OldUrl } from "@/lib/audit/findings";
 import { buildSuggestions, type Suggestion, type SuggestTarget } from "@/lib/audit/suggest";
@@ -191,7 +194,11 @@ async function auditOne(ctx: TaskContext, p: PageRow, site: URL, bilingual: bool
 type Texts = { files: Record<string, string>; ar: string };
 /** The website's text files from GitHub, or null when the GitHub App is not set up (suggestions are then not checked). */
 async function loadWebsiteTexts(ctx: TaskContext): Promise<Texts | null> {
-  try { return await websiteTexts(await websiteRepo(ctx.env, ctx.fetch, ctx.signal)); }
+  // only a website whose internal links the dashboard can edit (Top Tier); plain test clients count as Top Tier
+  const site = await runnerSite(ctx.db, ctx.siteId).catch(() => null);
+  const profile = site ? profileFor(site.github_repo) : ctx.siteId === COMPANY_ID ? TOP_TIER_PROFILE : null;
+  if (!profile || !supports(profile, "internal_link")) return null;
+  try { return await websiteTexts(await websiteRepo(ctx.env, ctx.fetch, ctx.signal, profile)); }
   catch (e) { ctx.log("link_suggestions_unchecked", { reason: (e as Error).message }); return null; }
 }
 

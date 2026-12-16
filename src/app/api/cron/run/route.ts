@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { COMPANY_ID } from "@/lib/constants";
 import { cronAuthorized, RUNNABLE_TASKS, runTaskForSitesInBackground } from "@/lib/run-in-app";
-import { canPublish, listRunnerSites, pickSites, PUBLISHING_TASKS } from "@/lib/runner/sites";
+import { canPublish, listRunnerSites, pickSites, PUBLISHING_TASKS, TASK_FEATURE } from "@/lib/runner/sites";
 
 export const dynamic = "force-dynamic";
 
@@ -35,7 +35,7 @@ export async function POST(req: NextRequest) {
   }
   const enabled: typeof sites = [];
   for (const site of sites) {
-    if (PUBLISHING_TASKS.has(task) && !canPublish(site)) continue;
+    if (PUBLISHING_TASKS.has(task) && !canPublish(site, TASK_FEATURE[task])) continue;
     const { data } = await createAdminClient(site.id).from("scheduled_tasks").select("enabled").eq("task_key", task).maybeSingle();
     if (data?.enabled) enabled.push(site);
   }

@@ -25,7 +25,7 @@ type EditorCtx = Exclude<Awaited<ReturnType<typeof requireRole>>, { error: strin
  * problems the draft must fix (e.g. a title the technical audit found too long). Returns the draft's ID or a message.
  */
 async function writePageDraft(ctx: EditorCtx, pageId: string, extraChecks: string[] = [], extra: Pick<DraftInput, "competitors"> = {}): Promise<{ id: string; path: string } | { error: string }> {
-  const blocked = await publishingBlocked();
+  const blocked = await publishingBlocked("ai_drafts");
   if (blocked) return { error: blocked };
   const db = ctx.supabase;
   const [{ data: page }, { data: range }] = await Promise.all([

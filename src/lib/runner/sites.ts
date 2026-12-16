@@ -1,6 +1,6 @@
 // The websites the scheduled jobs work through (public.companies). Runner-safe: no server-only imports.
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { REPO_NAME, REPO_OWNER } from "../github/app";
+import { profileFor, supports, type PublishFeature, type PublishProfile } from "../changes/profiles";
 
 export interface RunnerSite {
   id: string;
@@ -42,10 +42,18 @@ export function pickSites(sites: RunnerSite[], wanted: string | null | undefined
   return [one];
 }
 
-/** Whether jobs may change this site's live website through the GitHub App. */
-export function canPublish(site: Pick<RunnerSite, "publishing_enabled" | "github_repo"> | null): boolean {
-  return !!site?.publishing_enabled && site.github_repo === `${REPO_OWNER}/${REPO_NAME}`;
+/** The site's publishing profile, or null when publishing is off or its repository is not one the dashboard supports. */
+export function publishProfile(site: Pick<RunnerSite, "publishing_enabled" | "github_repo"> | null): PublishProfile | null {
+  return site?.publishing_enabled ? profileFor(site.github_repo) : null;
 }
+
+/** Whether jobs may change this site's live website through the GitHub App (optionally: with this feature). */
+export function canPublish(site: Pick<RunnerSite, "publishing_enabled" | "github_repo"> | null, feature: PublishFeature = "meta"): boolean {
+  return supports(publishProfile(site), feature);
+}
+
+/** The feature each publishing job needs. */
+export const TASK_FEATURE: Record<string, PublishFeature> = { change_requests: "meta", auto_optimize: "automation" };
 
 /** The names AI answers may use for the business: companies.brand_names, else the site's name. */
 export function brandNames(site: Pick<RunnerSite, "brand_names" | "name" | "short_name"> | null): string[] {

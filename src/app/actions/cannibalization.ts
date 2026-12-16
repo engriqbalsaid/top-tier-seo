@@ -34,7 +34,7 @@ interface Page { id: string; url: string; path: string; locale: string; page_typ
 export async function fixCannibalization(_: ActionState, formData: FormData): Promise<ActionState> {
   const ctx = await requireRole("editor");
   if (ctx.error) return { ok: false, message: ctx.error };
-  const blocked = await publishingBlocked();
+  const blocked = await publishingBlocked("cannibalization");
   if (blocked) return { ok: false, message: blocked };
   const parsed = fixSchema.safeParse({
     query_id: formData.get("query_id"), primary_page_id: formData.get("primary_page_id"),

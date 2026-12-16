@@ -87401,138 +87401,37 @@ async function sendEmail(fetchImpl, env, to, subject, html3) {
 }
 var esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-// src/lib/github/app.ts
-import { createSign } from "node:crypto";
-var REPO_OWNER = "engriqbalsaid";
-var REPO_NAME = "top-tier";
-var BASE_BRANCH = "main";
-var API = "https://api.github.com";
-var GitHubConfigError = class extends Error {
+// src/lib/changes/profiles.ts
+var TOP_TIER_PROFILE = {
+  repo: "engriqbalsaid/top-tier",
+  overridesFile: "src/i18n/seo-overrides.json",
+  bilingual: true,
+  brandSuffix: { en: " | Top Tier", ar: " | \u062A\u0648\u0628 \u062A\u064A\u0631" },
+  brand: /top tier|توب تير/i,
+  features: ["meta", "h1", "page_copy", "internal_link", "consolidate", "cannibalization", "ai_drafts", "automation"]
 };
-var GitHubApiError = class extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-  status;
-};
-function githubConfigFromEnv(env) {
-  const appId = env.GITHUB_APP_ID?.trim(), b64 = env.GITHUB_APP_PRIVATE_KEY_B64?.trim(), installationId = env.GITHUB_APP_INSTALLATION_ID?.trim();
-  if (!appId || !b64 || !installationId) throw new GitHubConfigError("GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_B64 and GITHUB_APP_INSTALLATION_ID must be set");
-  const privateKey = Buffer.from(b64, "base64").toString("utf8");
-  if (!privateKey.includes("PRIVATE KEY")) throw new GitHubConfigError("GITHUB_APP_PRIVATE_KEY_B64 is not a base64-encoded PEM private key");
-  return { appId, privateKey, installationId };
+var englishOnly = (repo, brand) => ({
+  repo,
+  overridesFile: "lib/seo-overrides.json",
+  bilingual: false,
+  brandSuffix: { en: "", ar: "" },
+  brand,
+  features: ["meta"]
+});
+var PUBLISH_PROFILES = [
+  TOP_TIER_PROFILE,
+  englishOnly("engriqbalsaid/rapid-plumbers-dubai", /rapid plumbers/i),
+  englishOnly("engriqbalsaid/ac-experts-dubai", /ac experts/i)
+];
+function profileFor(repo) {
+  return PUBLISH_PROFILES.find((p) => p.repo === repo) ?? null;
 }
-var b64url = (v) => Buffer.from(v).toString("base64url");
-function appJwt(cfg, nowSeconds = Math.floor(Date.now() / 1e3)) {
-  const head3 = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-  const body = b64url(JSON.stringify({ iat: nowSeconds - 60, exp: nowSeconds + 540, iss: cfg.appId }));
-  const sig = createSign("RSA-SHA256").update(`${head3}.${body}`).sign(cfg.privateKey);
-  return `${head3}.${body}.${b64url(sig)}`;
+function supports(profile, feature) {
+  return !!profile?.features.includes(feature);
 }
-async function gh(fetchImpl, token, method, path5, body, signal) {
-  const res = await fetchImpl(`${API}${path5}`, {
-    method,
-    headers: {
-      authorization: `Bearer ${token}`,
-      accept: "application/vnd.github+json",
-      "x-github-api-version": "2022-11-28",
-      "user-agent": "TopTierSEO-Dashboard",
-      ...body === void 0 ? {} : { "content-type": "application/json" }
-    },
-    body: body === void 0 ? void 0 : JSON.stringify(body),
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(3e4)]) : AbortSignal.timeout(3e4)
-  });
-  const text3 = await res.text();
-  if (!res.ok) {
-    let message = text3.slice(0, 300);
-    try {
-      message = JSON.parse(text3).message ?? message;
-    } catch {
-    }
-    throw new GitHubApiError(res.status, `GitHub ${res.status} ${method} ${path5.split("?")[0]}: ${message}`);
-  }
-  return text3 ? JSON.parse(text3) : void 0;
-}
-var encRef = (ref) => ref.split("/").map(encodeURIComponent).join("/");
-async function websiteRepo(env, fetchImpl = fetch, signal) {
-  const cfg = githubConfigFromEnv(env);
-  const { token } = await gh(
-    fetchImpl,
-    appJwt(cfg),
-    "POST",
-    `/app/installations/${encodeURIComponent(cfg.installationId)}/access_tokens`,
-    { repositories: [REPO_NAME], permissions: { contents: "write", pull_requests: "write" } },
-    signal
-  );
-  const repo = `/repos/${REPO_OWNER}/${REPO_NAME}`;
-  const call = (method, path5, body) => gh(fetchImpl, token, method, `${repo}${path5}`, body, signal);
-  return {
-    async branchSha(branch) {
-      try {
-        return (await call("GET", `/git/ref/heads/${encodeURIComponent(branch)}`)).object.sha;
-      } catch (e) {
-        if (e instanceof GitHubApiError && e.status === 404) return null;
-        throw e;
-      }
-    },
-    async createBranch(branch, fromSha) {
-      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
-      await call("POST", "/git/refs", { ref: `refs/heads/${branch}`, sha: fromSha });
-    },
-    /** File text and blob sha on a branch, or null if the file does not exist. Files over 1 MB are read raw. */
-    async readFile(path5, ref) {
-      try {
-        const f = await call("GET", `/contents/${path5}?ref=${encodeURIComponent(ref)}`);
-        if (f.encoding === "base64") return { text: Buffer.from(f.content, "base64").toString("utf8"), sha: f.sha };
-        const res = await fetchImpl(`${API}${repo}/contents/${path5}?ref=${encodeURIComponent(ref)}`, {
-          headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github.raw", "x-github-api-version": "2022-11-28", "user-agent": "TopTierSEO-Dashboard" },
-          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6e4)]) : AbortSignal.timeout(6e4)
-        });
-        if (!res.ok) throw new GitHubApiError(res.status, `GitHub ${res.status} GET /contents/${path5} (raw)`);
-        return { text: await res.text(), sha: f.sha };
-      } catch (e) {
-        if (e instanceof GitHubApiError && e.status === 404) return null;
-        throw e;
-      }
-    },
-    /** Paths of the files directly inside the given folders on a branch (with `deep`, in their sub-folders too). */
-    async listFiles(ref, folders, deep = false) {
-      const tree = await call("GET", `/git/trees/${encodeURIComponent(ref)}?recursive=1`);
-      return tree.tree.filter((t) => t.type === "blob" && folders.some((f) => t.path.startsWith(`${f}/`) && (deep || !t.path.slice(f.length + 1).includes("/")))).map((t) => t.path);
-    },
-    async writeFile(path5, branch, text3, message, sha) {
-      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
-      await call("PUT", `/contents/${path5}`, { message, branch, content: Buffer.from(text3, "utf8").toString("base64"), ...sha ? { sha } : {} });
-    },
-    async openPull(head3, title, body) {
-      const existing = await call("GET", `/pulls?state=open&head=${encodeURIComponent(`${REPO_OWNER}:${head3}`)}`);
-      if (existing.length) return existing[0];
-      return call("POST", "/pulls", { title, head: head3, base: BASE_BRANCH, body, maintainer_can_modify: true });
-    },
-    getPull: (n) => call("GET", `/pulls/${n}`),
-    /** Commits on `head` that are not on `base` (oldest first), with who made them. */
-    async branchCommits(base, head3) {
-      const r = await call(
-        "GET",
-        `/compare/${encRef(base)}...${encRef(head3)}`
-      );
-      return r.commits.map((c) => ({ sha: c.sha, merge: c.parents.length > 1, login: c.author?.login ?? null, bot: c.author?.type === "Bot", message: c.commit.message.split("\n")[0] }));
-    },
-    /** Points a dashboard branch at another commit (force). Never main. */
-    async resetBranch(branch, sha) {
-      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
-      await call("PATCH", `/git/refs/heads/${encRef(branch)}`, { sha, force: true });
-    },
-    /** The checks (GitHub Actions jobs) on a commit. Needs the App's "Checks: Read-only" permission. */
-    async checkRuns(sha) {
-      return (await call("GET", `/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`)).check_runs;
-    },
-    /** Merges a pull request, only if its head is still `sha` (so nothing pushed after the checks gets merged unchecked). */
-    async mergePull(n, sha, title) {
-      await call("PUT", `/pulls/${n}/merge`, { sha, merge_method: "merge", commit_title: title });
-    }
-  };
+function repoParts(profile) {
+  const [owner, name] = profile.repo.split("/");
+  return { owner, name };
 }
 
 // src/lib/runner/sites.ts
@@ -87555,9 +87454,13 @@ function pickSites(sites, wanted) {
   if (!one) throw new Error(`Unknown site "${wanted}". Use one of: all, ${sites.map((s) => s.slug).join(", ")}`);
   return [one];
 }
-function canPublish(site) {
-  return !!site?.publishing_enabled && site.github_repo === `${REPO_OWNER}/${REPO_NAME}`;
+function publishProfile(site) {
+  return site?.publishing_enabled ? profileFor(site.github_repo) : null;
 }
+function canPublish(site, feature = "meta") {
+  return supports(publishProfile(site), feature);
+}
+var TASK_FEATURE = { change_requests: "meta", auto_optimize: "automation" };
 function brandNames(site) {
   const names = (site?.brand_names ?? []).map((n) => n.trim()).filter(Boolean);
   if (names.length) return names;
@@ -87711,7 +87614,7 @@ async function maybeAlert(d, taskKey, runId) {
 }
 
 // src/lib/google/auth.ts
-import { createSign as createSign2 } from "node:crypto";
+import { createSign } from "node:crypto";
 var SCOPES = {
   searchConsole: "https://www.googleapis.com/auth/webmasters.readonly",
   /** Read-write Search Console scope: needed only to submit sitemaps (the service account needs Full or Owner permission). */
@@ -87736,18 +87639,18 @@ function serviceAccountFromEnv(env) {
   }
   return { client_email: parsed.client_email, private_key: parsed.private_key, token_uri: parsed.token_uri };
 }
-var b64url2 = (v) => Buffer.from(v).toString("base64url");
+var b64url = (v) => Buffer.from(v).toString("base64url");
 function signAssertion(sa, scope, nowSeconds = Math.floor(Date.now() / 1e3)) {
-  const header = b64url2(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-  const claims = b64url2(JSON.stringify({
+  const header = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const claims = b64url(JSON.stringify({
     iss: sa.client_email,
     scope,
     aud: sa.token_uri ?? "https://oauth2.googleapis.com/token",
     iat: nowSeconds,
     exp: nowSeconds + 3600
   }));
-  const signature = createSign2("RSA-SHA256").update(`${header}.${claims}`).sign(sa.private_key);
-  return `${header}.${claims}.${b64url2(signature)}`;
+  const signature = createSign("RSA-SHA256").update(`${header}.${claims}`).sign(sa.private_key);
+  return `${header}.${claims}.${b64url(signature)}`;
 }
 function tokenProvider(sa, scope, fetchImpl = fetch) {
   let cached2 = null;
@@ -88157,13 +88060,13 @@ var ga4Sync = async (ctx) => {
 };
 
 // src/lib/google/gsc.ts
-var API2 = "https://searchconsole.googleapis.com";
+var API = "https://searchconsole.googleapis.com";
 var PAGE_SIZE2 = 25e3;
 async function searchAnalytics(o, startDate, endDate, dimensions, maxRows = 5e5) {
   const out = [];
   for (let startRow = 0; startRow < maxRows; startRow += PAGE_SIZE2) {
     const res = await googleJson({
-      url: `${API2}/webmasters/v3/sites/${encodeURIComponent(o.siteUrl)}/searchAnalytics/query`,
+      url: `${API}/webmasters/v3/sites/${encodeURIComponent(o.siteUrl)}/searchAnalytics/query`,
       token: o.token,
       fetchImpl: o.fetchImpl,
       signal: o.signal,
@@ -88180,7 +88083,7 @@ async function searchAnalytics(o, startDate, endDate, dimensions, maxRows = 5e5)
 }
 async function inspectUrl(o, inspectionUrl) {
   const res = await googleJson({
-    url: `${API2}/v1/urlInspection/index:inspect`,
+    url: `${API}/v1/urlInspection/index:inspect`,
     token: o.token,
     fetchImpl: o.fetchImpl,
     signal: o.signal,
@@ -88192,7 +88095,7 @@ async function inspectUrl(o, inspectionUrl) {
 }
 async function submitSitemap(o, feedpath) {
   await googleJson({
-    url: `${API2}/webmasters/v3/sites/${encodeURIComponent(o.siteUrl)}/sitemaps/${encodeURIComponent(feedpath)}`,
+    url: `${API}/webmasters/v3/sites/${encodeURIComponent(o.siteUrl)}/sitemaps/${encodeURIComponent(feedpath)}`,
     method: "PUT",
     token: o.token,
     fetchImpl: o.fetchImpl,
@@ -128030,12 +127933,12 @@ var undici = __toESM(require_undici(), 1);
 var import_whatwg_mimetype = __toESM(require_mime_type(), 1);
 
 // src/lib/changes/meta.ts
-var OVERRIDES_FILE = "src/i18n/seo-overrides.json";
+var OVERRIDES_FILE = TOP_TIER_PROFILE.overridesFile;
 var TITLE_MIN = 10;
 var TITLE_MAX = 70;
 var TITLE_SHOWN_MAX = 65;
-var BRAND_SUFFIX = { en: " | Top Tier", ar: " | \u062A\u0648\u0628 \u062A\u064A\u0631" };
-var TITLE_IDEAL = TITLE_SHOWN_MAX - BRAND_SUFFIX.en.length;
+var titleIdeal = (profile = TOP_TIER_PROFILE) => TITLE_SHOWN_MAX - profile.brandSuffix.en.length;
+var TITLE_IDEAL = titleIdeal();
 var DESC_MIN = 50;
 var DESC_MAX = 170;
 var H1_MIN = 10;
@@ -128101,11 +128004,16 @@ function overrideKey(path5) {
   }
   return base.length > 1 ? base.replace(/\/$/, "") : base;
 }
-function metaProblems(changes) {
+function metaProblems(changes, profile = TOP_TIER_PROFILE) {
   const out = [];
   const locales = new Set(changes.map((c) => c.locale));
-  if (!locales.has("en") || !locales.has("ar") || changes.length !== 2) {
+  if (profile.bilingual && (!locales.has("en") || !locales.has("ar") || changes.length !== 2)) {
     out.push("A change needs the English page and its Arabic page together (link the pages' language versions first).");
+  }
+  if (!profile.bilingual) {
+    if (changes.length !== 1 || changes[0].locale !== "en") out.push("A change on this website is for one English page.");
+    if (!supports(profile, "h1") && changes.some((c) => c.proposed.h1 !== void 0)) out.push("This website takes title and description changes only (no H1).");
+    if (!supports(profile, "page_copy") && changes.some((c) => hasBody(c.proposed))) out.push("This website takes title and description changes only (no page copy).");
   }
   for (const c of changes) {
     const lang = c.locale === "ar" ? "Arabic" : "English";
@@ -128126,7 +128034,7 @@ function metaProblems(changes) {
     if (body) out.push(...bodyProblems(lang, c.locale === "ar", c.proposed));
   }
   const unchanged = (c) => !hasBody(c.proposed) && c.proposed.title.trim() === c.current.title.trim() && c.proposed.description.trim() === c.current.description.trim() && (c.proposed.h1 === void 0 || c.proposed.h1.trim() === (c.current.h1 ?? "").trim());
-  if (changes.length && changes.every(unchanged)) out.push("Nothing changes: write the new English or Arabic text.");
+  if (changes.length && changes.every(unchanged)) out.push(profile.bilingual ? "Nothing changes: write the new English or Arabic text." : "Nothing changes: write the new title or description.");
   const [a, b] = [changes.find((c) => c.locale === "en")?.proposed, changes.find((c) => c.locale === "ar")?.proposed];
   if (a && b) {
     for (const part of BODY_PARTS) {
@@ -128210,7 +128118,7 @@ function applyOverrides(currentText, changes, ref) {
   return serializeOverrides(table);
 }
 var mdCell = (s) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
-function pullRequestText(cr, appUrl) {
+function pullRequestText(cr, appUrl, profile = TOP_TIER_PROFILE) {
   const en = cr.changes.find((c) => c.locale === "en");
   const withH1 = cr.changes.some((c) => c.proposed.h1 !== void 0);
   const withBody = cr.changes.some((c) => hasBody(c.proposed));
@@ -128238,8 +128146,8 @@ function pullRequestText(cr, appUrl) {
     `Pages: ${cr.changes.map((c) => c.url).join(" \xB7 ")}`,
     "",
     withBody ? "Page copy: the intro replaces the page's opening paragraph(s); new sections go after the page's own sections; new FAQs go before its own FAQs (and into the FAQ schema). The full text is in the diff.\n" : "",
-    `Only \`${OVERRIDES_FILE}\` changes (English and Arabic together). Nothing is live until this pull request is merged;`,
-    "after the deploy the dashboard checks both pages and marks the change verified.",
+    profile.bilingual ? `Only \`${profile.overridesFile}\` changes (English and Arabic together). Nothing is live until this pull request is merged;` : `Only \`${profile.overridesFile}\` changes. Nothing is live until this pull request is merged;`,
+    profile.bilingual ? "after the deploy the dashboard checks both pages and marks the change verified." : "after the deploy the dashboard checks the page and marks the change verified.",
     appUrl ? `
 Change request: ${appUrl.replace(/\/$/, "")}/approvals?cr=${cr.id}` : ""
   ].filter((l) => l !== "").join("\n");
@@ -128265,10 +128173,31 @@ function checkLive(html3, c) {
 }
 
 // src/lib/changes/build.ts
-async function buildMetaChanges(db, pageId, written) {
+async function buildMetaChanges(db, pageId, written, profile = TOP_TIER_PROFILE) {
   const cols = "id, url, path, locale, page_type, title, meta_description, h1, alternate_page_id";
   const { data: page } = await db.from("seo_pages").select(cols).eq("id", pageId).is("removed_at", null).maybeSingle();
   if (!page) return { error: "Page not found." };
+  if (!profile.bilingual) {
+    if (page.locale !== "en") return { error: `${page.path} is not an English page.` };
+    const { kept: kept2, en: en2 } = keepEmptyFields(
+      { en: { title: written.en.title, description: written.en.description }, ar: { title: "x", description: "x" } },
+      { en: page, ar: page }
+    );
+    return {
+      changes: [{
+        page_id: page.id,
+        path: page.path,
+        url: page.url,
+        locale: "en",
+        page_type: page.page_type,
+        current: { title: page.title ?? "", description: page.meta_description ?? "" },
+        proposed: { title: en2.title.trim(), description: en2.description.trim() }
+      }],
+      mainPageId: page.id,
+      enPath: page.path,
+      kept: kept2
+    };
+  }
   if (!page.alternate_page_id) {
     return { error: `${page.path} has no ${page.locale === "en" ? "Arabic" : "English"} version linked in the sitemap. English and Arabic must change together.` };
   }
@@ -129546,6 +129475,140 @@ AI answers do not cite this page yet for: ${input2.aiQuestions.join(" \xB7 ")}` 
   return { status: errors2.length ? did ? "partial" : "failed" : "succeeded", counts, errors: errors2.slice(0, 10), summary, costUsd: counts.cost_usd };
 };
 
+// src/lib/github/app.ts
+import { createSign as createSign2 } from "node:crypto";
+var BASE_BRANCH = "main";
+var API2 = "https://api.github.com";
+var GitHubConfigError = class extends Error {
+};
+var GitHubApiError = class extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+  status;
+};
+function githubConfigFromEnv(env) {
+  const appId = env.GITHUB_APP_ID?.trim(), b64 = env.GITHUB_APP_PRIVATE_KEY_B64?.trim(), installationId = env.GITHUB_APP_INSTALLATION_ID?.trim();
+  if (!appId || !b64 || !installationId) throw new GitHubConfigError("GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_B64 and GITHUB_APP_INSTALLATION_ID must be set");
+  const privateKey = Buffer.from(b64, "base64").toString("utf8");
+  if (!privateKey.includes("PRIVATE KEY")) throw new GitHubConfigError("GITHUB_APP_PRIVATE_KEY_B64 is not a base64-encoded PEM private key");
+  return { appId, privateKey, installationId };
+}
+var b64url2 = (v) => Buffer.from(v).toString("base64url");
+function appJwt(cfg, nowSeconds = Math.floor(Date.now() / 1e3)) {
+  const head3 = b64url2(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const body = b64url2(JSON.stringify({ iat: nowSeconds - 60, exp: nowSeconds + 540, iss: cfg.appId }));
+  const sig = createSign2("RSA-SHA256").update(`${head3}.${body}`).sign(cfg.privateKey);
+  return `${head3}.${body}.${b64url2(sig)}`;
+}
+async function gh(fetchImpl, token, method, path5, body, signal) {
+  const res = await fetchImpl(`${API2}${path5}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${token}`,
+      accept: "application/vnd.github+json",
+      "x-github-api-version": "2022-11-28",
+      "user-agent": "TopTierSEO-Dashboard",
+      ...body === void 0 ? {} : { "content-type": "application/json" }
+    },
+    body: body === void 0 ? void 0 : JSON.stringify(body),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(3e4)]) : AbortSignal.timeout(3e4)
+  });
+  const text3 = await res.text();
+  if (!res.ok) {
+    let message = text3.slice(0, 300);
+    try {
+      message = JSON.parse(text3).message ?? message;
+    } catch {
+    }
+    throw new GitHubApiError(res.status, `GitHub ${res.status} ${method} ${path5.split("?")[0]}: ${message}`);
+  }
+  return text3 ? JSON.parse(text3) : void 0;
+}
+var encRef = (ref) => ref.split("/").map(encodeURIComponent).join("/");
+async function websiteRepo(env, fetchImpl = fetch, signal, profile = TOP_TIER_PROFILE) {
+  if (!PUBLISH_PROFILES.includes(profile)) throw new GitHubConfigError(`No publishing profile for ${profile.repo}`);
+  const { owner: REPO_OWNER, name: REPO_NAME } = repoParts(profile);
+  const cfg = githubConfigFromEnv(env);
+  const { token } = await gh(
+    fetchImpl,
+    appJwt(cfg),
+    "POST",
+    `/app/installations/${encodeURIComponent(cfg.installationId)}/access_tokens`,
+    { repositories: [REPO_NAME], permissions: { contents: "write", pull_requests: "write" } },
+    signal
+  );
+  const repo = `/repos/${REPO_OWNER}/${REPO_NAME}`;
+  const call = (method, path5, body) => gh(fetchImpl, token, method, `${repo}${path5}`, body, signal);
+  return {
+    async branchSha(branch) {
+      try {
+        return (await call("GET", `/git/ref/heads/${encodeURIComponent(branch)}`)).object.sha;
+      } catch (e) {
+        if (e instanceof GitHubApiError && e.status === 404) return null;
+        throw e;
+      }
+    },
+    async createBranch(branch, fromSha) {
+      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
+      await call("POST", "/git/refs", { ref: `refs/heads/${branch}`, sha: fromSha });
+    },
+    /** File text and blob sha on a branch, or null if the file does not exist. Files over 1 MB are read raw. */
+    async readFile(path5, ref) {
+      try {
+        const f = await call("GET", `/contents/${path5}?ref=${encodeURIComponent(ref)}`);
+        if (f.encoding === "base64") return { text: Buffer.from(f.content, "base64").toString("utf8"), sha: f.sha };
+        const res = await fetchImpl(`${API2}${repo}/contents/${path5}?ref=${encodeURIComponent(ref)}`, {
+          headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github.raw", "x-github-api-version": "2022-11-28", "user-agent": "TopTierSEO-Dashboard" },
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6e4)]) : AbortSignal.timeout(6e4)
+        });
+        if (!res.ok) throw new GitHubApiError(res.status, `GitHub ${res.status} GET /contents/${path5} (raw)`);
+        return { text: await res.text(), sha: f.sha };
+      } catch (e) {
+        if (e instanceof GitHubApiError && e.status === 404) return null;
+        throw e;
+      }
+    },
+    /** Paths of the files directly inside the given folders on a branch (with `deep`, in their sub-folders too). */
+    async listFiles(ref, folders, deep = false) {
+      const tree = await call("GET", `/git/trees/${encodeURIComponent(ref)}?recursive=1`);
+      return tree.tree.filter((t) => t.type === "blob" && folders.some((f) => t.path.startsWith(`${f}/`) && (deep || !t.path.slice(f.length + 1).includes("/")))).map((t) => t.path);
+    },
+    async writeFile(path5, branch, text3, message, sha) {
+      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
+      await call("PUT", `/contents/${path5}`, { message, branch, content: Buffer.from(text3, "utf8").toString("base64"), ...sha ? { sha } : {} });
+    },
+    async openPull(head3, title, body) {
+      const existing = await call("GET", `/pulls?state=open&head=${encodeURIComponent(`${REPO_OWNER}:${head3}`)}`);
+      if (existing.length) return existing[0];
+      return call("POST", "/pulls", { title, head: head3, base: BASE_BRANCH, body, maintainer_can_modify: true });
+    },
+    getPull: (n) => call("GET", `/pulls/${n}`),
+    /** Commits on `head` that are not on `base` (oldest first), with who made them. */
+    async branchCommits(base, head3) {
+      const r = await call(
+        "GET",
+        `/compare/${encRef(base)}...${encRef(head3)}`
+      );
+      return r.commits.map((c) => ({ sha: c.sha, merge: c.parents.length > 1, login: c.author?.login ?? null, bot: c.author?.type === "Bot", message: c.commit.message.split("\n")[0] }));
+    },
+    /** Points a dashboard branch at another commit (force). Never main. */
+    async resetBranch(branch, sha) {
+      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
+      await call("PATCH", `/git/refs/heads/${encRef(branch)}`, { sha, force: true });
+    },
+    /** The checks (GitHub Actions jobs) on a commit. Needs the App's "Checks: Read-only" permission. */
+    async checkRuns(sha) {
+      return (await call("GET", `/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`)).check_runs;
+    },
+    /** Merges a pull request, only if its head is still `sha` (so nothing pushed after the checks gets merged unchecked). */
+    async mergePull(n, sha, title) {
+      await call("PUT", `/pulls/${n}/merge`, { sha, merge_method: "merge", commit_title: title });
+    }
+  };
+}
+
 // src/lib/audit/analyze.ts
 import { createHash } from "node:crypto";
 var sameUrl = (a, b) => a.replace(/\/$/, "") === b.replace(/\/$/, "");
@@ -130179,7 +130242,8 @@ async function verifyConsolidation(ctx, cr, siteHost, update2, fail, counts) {
 
 // src/lib/runner/jobs/rebuild-conflicts.ts
 var DASHBOARD_BRANCH = /^seo\/[a-z0-9-]+$/;
-async function rebuildConflicted(ctx, repo, cr, pr, update2, fail, strict, problem = "has conflicts with main") {
+async function rebuildConflicted(ctx, repo, cr, pr, update2, fail, strict, problem = "has conflicts with main", profile = TOP_TIER_PROFILE) {
+  const OVERRIDES_FILE2 = profile.overridesFile;
   const branch = cr.branch ?? pr.head.ref;
   const stop = async (message) => {
     if (strict) {
@@ -130214,15 +130278,15 @@ async function rebuildConflicted(ctx, repo, cr, pr, update2, fail, strict, probl
     writes = edits.writes;
     extra = linkCheck(edits.plan);
   } else {
-    const onMain = await repo.readFile(OVERRIDES_FILE, BASE_BRANCH);
+    const onMain = await repo.readFile(OVERRIDES_FILE2, BASE_BRANCH);
     let next2;
     try {
       next2 = applyOverrides(onMain?.text ?? null, cr.changes, cr.id);
     } catch (e) {
-      return stop(`Pull request #${pr.number} ${problem}, and ${OVERRIDES_FILE} on main cannot be read (${e.message}). Fix main first; the change is rebuilt on the next run.`);
+      return stop(`Pull request #${pr.number} ${problem}, and ${OVERRIDES_FILE2} on main cannot be read (${e.message}). Fix main first; the change is rebuilt on the next run.`);
     }
     if (onMain && next2 === serializeOverrides(parseOverrides(onMain.text))) return stop(`Pull request #${pr.number} ${problem}, but main already has exactly these titles and descriptions. Close the pull request.`);
-    writes = [[OVERRIDES_FILE, next2]];
+    writes = [[OVERRIDES_FILE2, next2]];
   }
   await repo.resetBranch(branch, mainSha);
   await writeFiles(repo, branch, writes, `Rebuild on latest main: ${cr.title}`.slice(0, 200));
@@ -130243,12 +130307,15 @@ var changeRequests = async (ctx) => {
   if (error62) throw new Error(`Could not list change requests: ${error62.message}`);
   const rows = data2 ?? [];
   if (!rows.length) return { status: "succeeded", counts, summary: "No approved or open change requests" };
+  const site = await runnerSite(ctx.db, ctx.siteId).catch(() => null);
+  const profile = publishProfile(site) ?? (!site && ctx.siteId === COMPANY_ID ? TOP_TIER_PROFILE : null);
+  if (!profile) return { status: "skipped", counts, summary: "Publishing changes is not set up for this website yet" };
   const settings = await loadSettings(ctx.db, ctx.siteId);
   const { data: auto } = await ctx.db.from("seo_settings").select("automation_mode").eq("company_id", ctx.siteId).maybeSingle();
   const autoMerge = auto?.automation_mode === "auto";
   const siteHost = new URL(settings.site_url).hostname;
   let repo = null;
-  const getRepo = async () => repo ??= await websiteRepo(ctx.env, ctx.fetch, ctx.signal);
+  const getRepo = async () => repo ??= await websiteRepo(ctx.env, ctx.fetch, ctx.signal, profile);
   const update2 = async (cr, patch, action) => {
     if (ctx.dryRun) return;
     const { error: e } = await ctx.db.from("change_requests").update(patch).eq("id", cr.id);
@@ -130271,9 +130338,14 @@ var changeRequests = async (ctx) => {
   for (const cr of rows) {
     if (ctx.signal.aborted) break;
     try {
+      const needs = cr.kind === "internal_link" ? "internal_link" : cr.kind === "consolidate" ? "consolidate" : "meta";
+      if (cr.status === "approved" && !supports(profile, needs)) {
+        await fail(cr, "This kind of change cannot be published to this website from the dashboard.");
+        continue;
+      }
       if (cr.status === "approved" && cr.kind === "internal_link") await openLinkPullRequest(ctx, cr, getRepo, update2, fail, counts);
       else if (cr.status === "approved" && cr.kind === "consolidate") await openConsolidatePullRequest(ctx, cr, getRepo, update2, fail, counts);
-      else if (cr.status === "approved") await openPullRequest(ctx, cr, getRepo, update2, fail, counts);
+      else if (cr.status === "approved") await openPullRequest(ctx, cr, getRepo, update2, fail, counts, profile);
       else if (cr.status === "pr_opened") {
         if (!cr.pr_number) {
           await fail(cr, "No pull request number recorded");
@@ -130286,10 +130358,10 @@ var changeRequests = async (ctx) => {
         } else if (pr.state === "closed") {
           counts.closed++;
           await update2(cr, { status: "closed", status_note: `Pull request #${pr.number} was closed without merging` }, "change_request.closed");
-        } else if (!ctx.dryRun && (pr.mergeable === false || cr.kind === "meta" && !await overridesValid(await getRepo(), pr))) {
+        } else if (!ctx.dryRun && (pr.mergeable === false || cr.kind === "meta" && !await overridesValid(await getRepo(), pr, profile))) {
           const strict = autoMerge && cr.created_by === AUTOMATION_USER;
-          const problem = pr.mergeable === false ? CONFLICTS : INVALID_JSON;
-          const outcome = await rebuildConflicted(ctx, await getRepo(), cr, pr, update2, fail, strict, problem);
+          const problem = pr.mergeable === false ? CONFLICTS : invalidJson(profile);
+          const outcome = await rebuildConflicted(ctx, await getRepo(), cr, pr, update2, fail, strict, problem, profile);
           if (outcome === "rebuilt") counts.rebuilt++;
           else if (outcome !== "failed") counts.waiting++;
         } else if (autoMerge && cr.created_by === AUTOMATION_USER && !ctx.dryRun) await autoMergeIfChecksPass(ctx, await getRepo(), cr, pr, update2, fail, counts);
@@ -130324,11 +130396,11 @@ var changeRequests = async (ctx) => {
   return { status: errors2.length === 0 ? "succeeded" : progressed ? "partial" : "failed", counts, errors: errors2, summary: ctx.dryRun ? `Dry run: ${summary}` : summary };
 };
 var CONFLICTS = "has conflicts with main";
-var INVALID_JSON = `has an invalid ${OVERRIDES_FILE} (a merge of main into the branch dropped a closing "},")`;
-async function overridesValid(repo, pr) {
+var invalidJson = (profile) => `has an invalid ${profile.overridesFile} (a merge of main into the branch dropped a closing "},")`;
+async function overridesValid(repo, pr, profile) {
   let file2;
   try {
-    file2 = await repo.readFile(OVERRIDES_FILE, pr.head.sha ?? pr.head.ref);
+    file2 = await repo.readFile(profile.overridesFile, pr.head.sha ?? pr.head.ref);
   } catch {
     return true;
   }
@@ -130340,26 +130412,27 @@ async function overridesValid(repo, pr) {
     return false;
   }
 }
-async function openPullRequest(ctx, cr, getRepo, update2, fail, counts) {
-  const problems = metaProblems(cr.changes);
+async function openPullRequest(ctx, cr, getRepo, update2, fail, counts, profile) {
+  const OVERRIDES_FILE2 = profile.overridesFile;
+  const problems = metaProblems(cr.changes, profile);
   if (problems.length) return fail(cr, problems.join(" "));
   if (ctx.dryRun) {
     counts.opened++;
     return;
   }
   const repo = await getRepo();
-  const text3 = pullRequestText(cr, ctx.env.APP_URL);
+  const text3 = pullRequestText(cr, ctx.env.APP_URL, profile);
   const mainSha = await repo.branchSha(BASE_BRANCH);
   if (!mainSha) throw new Error("The website repository has no main branch");
-  const onMain = await repo.readFile(OVERRIDES_FILE, BASE_BRANCH);
-  if (!onMain) return fail(cr, `The website has no ${OVERRIDES_FILE} yet: merge the "SEO title/description overrides" pull request on top-tier first, then move this change back to draft and submit it again.`);
+  const onMain = await repo.readFile(OVERRIDES_FILE2, BASE_BRANCH);
+  if (!onMain) return fail(cr, `The website has no ${OVERRIDES_FILE2} yet: merge the "SEO title/description overrides" pull request on ${profile.repo} first, then move this change back to draft and submit it again.`);
   const next2 = applyOverrides(onMain.text, cr.changes, cr.id);
   if (next2 === serializeOverrides(parseOverrides(onMain.text))) return fail(cr, "The website already has exactly these titles and descriptions.");
   const repeated = repeatedSentences(parseOverrides(next2), cr.changes.map((c) => c.path));
   if (repeated.length) return fail(cr, repeated.join(" "));
   if (!await repo.branchSha(text3.branch)) await repo.createBranch(text3.branch, mainSha);
-  const onBranch = await repo.readFile(OVERRIDES_FILE, text3.branch);
-  if (onBranch?.text !== next2) await repo.writeFile(OVERRIDES_FILE, text3.branch, next2, text3.commitMessage, onBranch?.sha ?? null);
+  const onBranch = await repo.readFile(OVERRIDES_FILE2, text3.branch);
+  if (onBranch?.text !== next2) await repo.writeFile(OVERRIDES_FILE2, text3.branch, next2, text3.commitMessage, onBranch?.sha ?? null);
   const pr = await repo.openPull(text3.branch, text3.title, text3.body);
   counts.opened++;
   await update2(cr, {
@@ -130404,11 +130477,11 @@ async function verifyLive(ctx, cr, siteHost, update2, fail, counts) {
   const now = (/* @__PURE__ */ new Date()).toISOString();
   if (allOk) {
     counts.verified++;
-    return update2(cr, { status: "verified", verified_at: now, last_check_at: now, last_check: { results }, status_note: "Both pages show the change" }, "change_request.verified");
+    return update2(cr, { status: "verified", verified_at: now, last_check_at: now, last_check: { results }, status_note: cr.changes.length > 1 ? "Both pages show the change" : "The page shows the change" }, "change_request.verified");
   }
   const mergedAt = cr.merged_at ? new Date(cr.merged_at).getTime() : ctx.now().getTime();
   await update2(cr, { last_check_at: now, last_check: { results } });
-  if (ctx.now().getTime() - mergedAt > VERIFY_WINDOW_MS3) return fail(cr, "The live pages still do not show the change 48 hours after the merge. Check the deploy on Hostinger.");
+  if (ctx.now().getTime() - mergedAt > VERIFY_WINDOW_MS3) return fail(cr, `The live page${cr.changes.length > 1 ? "s still do" : " still does"} not show the change 48 hours after the merge. Check the deploy on Hostinger.`);
   counts.waiting++;
 }
 var FAILED2 = /* @__PURE__ */ new Set(["failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"]);
@@ -131699,14 +131772,14 @@ var rankTracking = async (ctx) => {
 async function loadSiteBrief(db) {
   const { data: s, error: error62 } = await db.from("seo_settings").select("company_id, site_url, locales, business_summary").maybeSingle();
   if (error62 || !s) throw new Error(`Could not read the website's settings: ${error62?.message ?? "no settings row"}`);
-  const { data: c } = await db.from("companies").select("name, domain, publishing_enabled").eq("id", s.company_id).maybeSingle();
+  const { data: c } = await db.from("companies").select("name, domain, publishing_enabled, github_repo").eq("id", s.company_id).maybeSingle();
   const name = c?.name ?? new URL(s.site_url).hostname;
   return {
     name,
     domain: c?.domain ?? new URL(s.site_url).hostname.replace(/^www\./, ""),
     summary: s.business_summary?.trim() || `${name} (${s.site_url}).`,
     bilingual: (s.locales ?? []).includes("ar"),
-    publishing: c?.publishing_enabled === true
+    publishing: c?.publishing_enabled === true && (c.github_repo === void 0 || supports(profileFor(c.github_repo), "ai_drafts"))
   };
 }
 
@@ -132097,8 +132170,11 @@ async function auditOne(ctx, p, site, bilingual) {
   return { failed, opened: r.opened, resolved: r.resolved };
 }
 async function loadWebsiteTexts(ctx) {
+  const site = await runnerSite(ctx.db, ctx.siteId).catch(() => null);
+  const profile = site ? profileFor(site.github_repo) : ctx.siteId === COMPANY_ID ? TOP_TIER_PROFILE : null;
+  if (!profile || !supports(profile, "internal_link")) return null;
   try {
-    return await websiteTexts(await websiteRepo(ctx.env, ctx.fetch, ctx.signal));
+    return await websiteTexts(await websiteRepo(ctx.env, ctx.fetch, ctx.signal, profile));
   } catch (e) {
     ctx.log("link_suggestions_unchecked", { reason: e.message });
     return null;
@@ -132218,9 +132294,12 @@ async function runTask(db, o) {
     o.log("task_disabled", { task: o.taskKey });
     return { status: "disabled", runId: null, summary: "Task is disabled in Settings" };
   }
-  if (PUBLISHING_TASKS.has(task.task_key) && !canPublish(await runnerSite(db, siteId))) {
-    o.log("task_not_for_site", { task: o.taskKey, site: siteId });
-    return { status: "disabled", runId: null, summary: "Publishing changes is not set up for this website yet" };
+  if (PUBLISHING_TASKS.has(task.task_key)) {
+    const site = await runnerSite(db, siteId);
+    if (!canPublish(site, TASK_FEATURE[task.task_key])) {
+      o.log("task_not_for_site", { task: o.taskKey, site: siteId });
+      return { status: "disabled", runId: null, summary: canPublish(site) ? "This job is not available for this website" : "Publishing changes is not set up for this website yet" };
+    }
   }
   const { data: runId, error: startErr } = await db.rpc("start_run", {
     p_module: task.module,

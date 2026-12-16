@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { COMPANY_ID } from "../constants";
 import { maybeAlert } from "./alerts";
 import { classifyFailure } from "./failures";
-import { canPublish, PUBLISHING_TASKS, runnerSite } from "./sites";
+import { canPublish, PUBLISHING_TASKS, runnerSite, TASK_FEATURE } from "./sites";
 import type { LogFn } from "./log";
 import { TASK_HANDLERS, type TaskHandler, type TaskResult } from "./tasks";
 
@@ -63,9 +63,13 @@ export async function runTask(db: SupabaseClient, o: Options): Promise<RunOutcom
     return { status: "disabled", runId: null, summary: "Task is disabled in Settings" };
   }
   // jobs that change the live website run only where publishing is set up (the GitHub App reaches one repository)
-  if (PUBLISHING_TASKS.has(task.task_key) && !canPublish(await runnerSite(db, siteId))) {
-    o.log("task_not_for_site", { task: o.taskKey, site: siteId });
-    return { status: "disabled", runId: null, summary: "Publishing changes is not set up for this website yet" };
+  if (PUBLISHING_TASKS.has(task.task_key)) {
+    const site = await runnerSite(db, siteId);
+    if (!canPublish(site, TASK_FEATURE[task.task_key])) {
+      o.log("task_not_for_site", { task: o.taskKey, site: siteId });
+      return { status: "disabled", runId: null, summary: canPublish(site)
+        ? "This job is not available for this website" : "Publishing changes is not set up for this website yet" };
+    }
   }
 
   const { data: runId, error: startErr } = await db.rpc("start_run", {
