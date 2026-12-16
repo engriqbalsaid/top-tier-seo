@@ -151,7 +151,7 @@ function fakeDb(crs: Record<string, unknown>[]) {
   return { db: { from: chain, rpc: async () => ({ data: null, error: null }) } as unknown as SupabaseClient, ops };
 }
 const ctx = (db: SupabaseClient, f: typeof fetch, extra: Partial<TaskContext> = {}): TaskContext => ({
-  db, runId: "run", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {}, env: ENV, fetch: f,
+  db, siteId: "00000000-0000-0000-0000-000000000001", runId: "run", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {}, env: ENV, fetch: f,
   now: () => new Date("2026-12-01T10:00:00Z"), ...extra });
 const cr = (o: Record<string, unknown>) => ({ id: "0d3c7a2e-1111-4111-8111-111111111111", title: "Title and description: /services/ac", reason: "CTR", changes: changes(),
   pr_number: null, branch: null, merged_at: null, approved_by: "u1", ...o });

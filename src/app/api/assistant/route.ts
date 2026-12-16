@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { runAssistantTurn, type AssistantEvent } from "@/lib/ai/assistant";
 import { AiConfigError, BudgetExceededError, claudeClient } from "@/lib/ai/claude";
+import { currentSiteId } from "@/lib/site";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
@@ -37,7 +38,7 @@ export async function POST(req: NextRequest) {
     conversationId = conv.id;
   }
 
-  const admin = createAdminClient();
+  const admin = createAdminClient(await currentSiteId());
   await admin.from("activity_logs").insert({ actor_type: "user", actor_id: auth.user.id, actor_label: auth.user.email, module: "assistant",
     action: "assistant.question", entity_type: "ai_conversation", entity_id: conversationId, details: { length: parsed.data.message.length } });
 

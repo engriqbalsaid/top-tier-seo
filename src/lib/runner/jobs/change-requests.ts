@@ -6,7 +6,6 @@ import { openConsolidatePullRequest, verifyConsolidation, type ConsolidateCr } f
 import { loadSettings } from "./common";
 import { rebuildConflicted } from "./rebuild-conflicts";
 import { AUTOMATION_USER } from "@/lib/automation/constants";
-import { COMPANY_ID } from "@/lib/constants";
 import type { PullRequest } from "@/lib/github/app";
 
 const VERIFY_WINDOW_MS = 48 * 3_600_000;  // a merged change must be live within 48 hours
@@ -34,8 +33,8 @@ export const changeRequests: TaskHandler = async (ctx) => {
   const rows = (data ?? []) as Cr[];
   if (!rows.length) return { status: "succeeded", counts, summary: "No approved or open change requests" };
 
-  const settings = await loadSettings(ctx.db);
-  const { data: auto } = await ctx.db.from("seo_settings").select("automation_mode").eq("company_id", COMPANY_ID).maybeSingle();
+  const settings = await loadSettings(ctx.db, ctx.siteId);
+  const { data: auto } = await ctx.db.from("seo_settings").select("automation_mode").eq("company_id", ctx.siteId).maybeSingle();
   const autoMerge = auto?.automation_mode === "auto";
   const siteHost = new URL(settings.site_url).hostname;
   let repo: WebsiteRepo | null = null;

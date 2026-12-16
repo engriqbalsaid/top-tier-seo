@@ -1,6 +1,5 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { COMPANY_ID } from "@/lib/constants";
 import { canonicalNap, findNapInText, napStatus, type NapFound } from "@/lib/seo/nap";
 import type { TaskContext, TaskHandler } from "../tasks";
 import { numParam } from "./common";
@@ -67,7 +66,7 @@ interface Citation { id: string; name: string; listing_url: string | null; statu
 export function makeNapCheck(lookup: Lookup = defaultLookup): TaskHandler {
   return async (ctx) => {
     const [{ data: settings, error: sErr }, { data: gbp }, { data: list, error: cErr }] = await Promise.all([
-      ctx.db.from("seo_settings").select("business_name, business_phone, business_address").eq("company_id", COMPANY_ID).maybeSingle(),
+      ctx.db.from("seo_settings").select("business_name, business_phone, business_address").eq("company_id", ctx.siteId).maybeSingle(),
       ctx.db.from("gbp_profile").select("title, primary_phone, address").maybeSingle(),
       ctx.db.from("citation_sources").select("id, name, listing_url, status").not("listing_url", "is", null).neq("status", "not_suitable")
         .order("nap_checked_at", { ascending: true, nullsFirst: true }).limit(numParam(ctx.params, "max_listings", 40, 1, 200)),

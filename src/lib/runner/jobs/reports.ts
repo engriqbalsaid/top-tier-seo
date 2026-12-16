@@ -3,7 +3,6 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { AiConfigError, claudeClient, costOf, FALLBACK_BETA, MODEL, recordAiUsage, totalTokens } from "@/lib/ai/claude";
 import { REPORT_SYSTEM } from "@/lib/ai/prompts";
-import { COMPANY_ID } from "@/lib/constants";
 import { addDays, isoDate } from "@/lib/seo/dates";
 import { emailConfigured, esc, recipients, sendEmail } from "../email";
 import type { TaskHandler } from "../tasks";
@@ -112,7 +111,7 @@ function reportJob(kind: Kind): TaskHandler {
     if (error) throw new Error(`Could not save the report: ${error.message}`);
 
     // email: recipients from Settings (or NOTIFY_EMAIL_TO), only if this report type is enabled and Resend is configured
-    const { data: s } = await ctx.db.from("seo_settings").select("report_recipients, daily_report_enabled, weekly_report_enabled").eq("company_id", COMPANY_ID).maybeSingle();
+    const { data: s } = await ctx.db.from("seo_settings").select("report_recipients, daily_report_enabled, weekly_report_enabled").eq("company_id", ctx.siteId).maybeSingle();
     const enabled = kind === "daily" ? s?.daily_report_enabled : s?.weekly_report_enabled;
     const to = recipients(s?.report_recipients as string[] | undefined, ctx.env);
     let delivery: Record<string, unknown> = { emailed: false };

@@ -1,5 +1,4 @@
 import { bareDomain } from "@/lib/moz/client";
-import { COMPANY_ID } from "@/lib/constants";
 import { localPackPosition, positionOf, RANK_DEPTH_PAGES, resultDomain, serperTopResults } from "@/lib/serp/serper";
 import { isoDate } from "@/lib/seo/dates";
 import { assignTargetPages } from "@/lib/seo/target-pages";
@@ -19,7 +18,7 @@ import { loadSettings, numParam } from "./common";
 export const rankTracking: TaskHandler = async (ctx) => {
   const apiKey = ctx.env.SERPER_API_KEY?.trim();
   if (!apiKey) return { status: "skipped", summary: "SERPER_API_KEY is not set: daily SERP tracking is off (Search Console positions are still shown)" };
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   const own = bareDomain(settings.site_url);
   const checkedOn = isoDate(ctx.now());
   const max = numParam(ctx.params, "max_keywords", 200, 1, 2000);
@@ -31,7 +30,7 @@ export const rankTracking: TaskHandler = async (ctx) => {
   const [{ data: kws, error }, { data: comps }, { data: biz }] = await Promise.all([
     ctx.db.from("seo_keywords").select("id, keyword, locale").eq("tracked", true).order("keyword").limit(max),
     ctx.db.from("competitors").select("id, domain").eq("active", true),
-    ctx.db.from("seo_settings").select("business_name, business_cid").eq("company_id", COMPANY_ID).maybeSingle(),
+    ctx.db.from("seo_settings").select("business_name, business_cid").eq("company_id", ctx.siteId).maybeSingle(),
   ]);
   const me = { domain: own, name: (biz as { business_name?: string | null } | null)?.business_name ?? null,
     cid: (biz as { business_cid?: string | null } | null)?.business_cid ?? null };

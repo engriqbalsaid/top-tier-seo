@@ -227,7 +227,7 @@ function fakeDb(crs: Record<string, unknown>[]) {
 const ENV = { GITHUB_APP_ID: "1", GITHUB_APP_INSTALLATION_ID: "2", GITHUB_APP_PRIVATE_KEY_B64: "" };
 import { generateKeyPairSync } from "node:crypto";
 ENV.GITHUB_APP_PRIVATE_KEY_B64 = Buffer.from(generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString()).toString("base64");
-const ctx = (db: SupabaseClient, f: typeof fetch): TaskContext => ({ db, runId: "r", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {},
+const ctx = (db: SupabaseClient, f: typeof fetch): TaskContext => ({ db, siteId: "00000000-0000-0000-0000-000000000001", runId: "r", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {},
   params: {}, env: ENV, fetch: f, now: () => new Date("2026-12-03T10:00:00Z") });
 const linkCr = (o: Record<string, unknown>) => ({ id: "7a1b2c3d-1111-4111-8111-111111111111", kind: "internal_link", title: "Internal links: 2 link(s) on 1 page(s)", reason: "",
   changes: [change({}), change({ suggestion_id: "s5", anchor: "garden lighting", context: "…install garden lighting for villas…" })],

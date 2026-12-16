@@ -16,7 +16,7 @@ interface Submission { page_id: string | null; url: string; channel: "google_sit
  * the Sitemap & indexing page lists them with the fix. Google's Indexing API is not used (job/livestream pages only).
  */
 export const indexSubmit: TaskHandler = async (ctx) => {
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   const site = new URL(settings.site_url);
   const errors: { step: string; message: string }[] = [];
   const records: Submission[] = [];

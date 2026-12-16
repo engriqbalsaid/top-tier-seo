@@ -263,7 +263,7 @@ type ReportData = Awaited<ReturnType<typeof gatherReportData>> & { search_consol
 const summary = { headline: "Clicks up 12% <b>", highlights: ["AC page +40 clicks"], concerns: [], actions: ["Add FAQs to /services/ac"] };
 
 function reportCtx(db: SupabaseClient, fetchImpl: typeof fetch, env: Record<string, string>, extra: Partial<TaskContext> = {}): TaskContext {
-  return { db, runId: "run", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {},
+  return { db, siteId: "00000000-0000-0000-0000-000000000001", runId: "run", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {},
     env, fetch: fetchImpl, now: () => new Date("2026-11-25T17:00:00Z"), ...extra };
 }
 

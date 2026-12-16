@@ -4,8 +4,8 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireRole } from "@/lib/auth";
 import { fieldErrors, roleChangeSchema, settingsSchema, taskToggleSchema } from "@/lib/schemas";
-import { COMPANY_ID } from "@/lib/constants";
 import type { ActionState } from "./types";
+import { currentSiteId } from "@/lib/site";
 
 /** Same as start_run's p_stale_minutes default (core functions migration). */
 const STALE_RUN_MINUTES = 35;
@@ -27,7 +27,7 @@ export async function updateSettings(_: ActionState, formData: FormData): Promis
   const { error: dbErr, count } = await supabase
     .from("seo_settings")
     .update({ ...parsed.data, updated_by: user.id }, { count: "exact" })
-    .eq("company_id", COMPANY_ID);
+    .eq("company_id", await currentSiteId());
   if (dbErr) return { ok: false, message: dbError(dbErr) };
   if (!count) return { ok: false, message: "You do not have permission to do that." };
   revalidatePath("/settings");
@@ -78,7 +78,7 @@ export async function runTaskNow(_: ActionState, formData: FormData): Promise<Ac
     .eq("module", t?.module ?? "").eq("status", "running").gte("started_at", staleBefore).limit(1);
   if (running?.length) return { ok: false, message: "Already running. Refresh in a minute." };
   await supabase.rpc("log_activity", { p_module: "settings", p_action: "task.run_now", p_entity_type: "scheduled_task", p_details: { task_key: task } });
-  runTaskInBackground(task, "manual");
+  runTaskInBackground(await currentSiteId(), task, "manual");
   revalidatePath("/settings");
   return { ok: true, message: "Started. Refresh this page in a minute to see the result." };
 }
@@ -96,7 +96,7 @@ export async function updateAutomation(_: ActionState, formData: FormData): Prom
   if (error) return { ok: false, message: error };
   const parsed = automationSchema.safeParse(Object.fromEntries(formData));
   if (!parsed.success) return { ok: false, message: "Please correct the highlighted fields.", fieldErrors: fieldErrors(parsed.error) };
-  const { error: dbErr, count } = await supabase.from("seo_settings").update({ ...parsed.data, updated_by: user.id }, { count: "exact" }).eq("company_id", COMPANY_ID);
+  const { error: dbErr, count } = await supabase.from("seo_settings").update({ ...parsed.data, updated_by: user.id }, { count: "exact" }).eq("company_id", await currentSiteId());
   if (dbErr) return { ok: false, message: dbError(dbErr) };
   if (!count) return { ok: false, message: "You do not have permission to do that." };
   // the nightly job follows the switch

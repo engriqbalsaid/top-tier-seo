@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { COMPANY_ID } from "../constants";
 import { maybeAlert } from "./alerts";
 import { classifyFailure } from "./failures";
 import type { LogFn } from "./log";
@@ -47,6 +48,8 @@ const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) =>
 /** Runs one scheduled task: checks it is enabled, takes the per-module lock, enforces the time limit, records the result. */
 export async function runTask(db: SupabaseClient, o: Options): Promise<RunOutcome> {
   const handlers = o.handlers ?? TASK_HANDLERS;
+  // production clients are limited to one site (createSiteServiceClient); plain clients (tests) count as Top Tier
+  const siteId = (db as { siteId?: string }).siteId ?? COMPANY_ID;
   const { data: task, error } = await db
     .from("scheduled_tasks").select("task_key, module, enabled, params").eq("task_key", o.taskKey).maybeSingle();
   if (error) throw new Error(`Could not read scheduled_tasks: ${error.message}`);
@@ -69,7 +72,7 @@ export async function runTask(db: SupabaseClient, o: Options): Promise<RunOutcom
   }
   o.log("run_started", { task: o.taskKey, module: task.module, run_id: runId, dry_run: o.dryRun });
   // a run that was killed (timeout) never finishes itself: start_run has just closed it, so check the streak now too
-  if (!o.dryRun) await maybeAlert({ db, env: o.env ?? process.env, fetch: o.fetchImpl ?? fetch, log: o.log, now: o.now }, task.task_key, runId as string);
+  if (!o.dryRun) await maybeAlert({ db, siteId, env: o.env ?? process.env, fetch: o.fetchImpl ?? fetch, log: o.log, now: o.now }, task.task_key, runId as string);
 
   const handler = handlers[task.task_key];
   const controller = new AbortController();
@@ -81,7 +84,7 @@ export async function runTask(db: SupabaseClient, o: Options): Promise<RunOutcom
     try {
       const r: TaskResult = handler
         ? await handler({
-            db, runId: runId as string, dryRun: o.dryRun, signal: controller.signal, cursor: {}, log: o.log,
+            db, siteId, runId: runId as string, dryRun: o.dryRun, signal: controller.signal, cursor: {}, log: o.log,
             params, env: o.env ?? process.env, fetch: o.fetchImpl ?? fetch, now: o.now ?? (() => new Date()),
           })
         : { status: "skipped", summary: "Not implemented yet in this phase" };
@@ -123,7 +126,7 @@ export async function runTask(db: SupabaseClient, o: Options): Promise<RunOutcom
   if (finishErr) throw new Error(`finish_run failed: ${finishErr.message}`);
   o.log("run_finished", { task: o.taskKey, run_id: runId, status: result.status, summary: result.summary, counts: result.counts });
   if (!o.dryRun && result.status === "failed") {
-    await maybeAlert({ db, env: o.env ?? process.env, fetch: o.fetchImpl ?? fetch, log: o.log, now: o.now }, task.task_key, runId as string);
+    await maybeAlert({ db, siteId, env: o.env ?? process.env, fetch: o.fetchImpl ?? fetch, log: o.log, now: o.now }, task.task_key, runId as string);
   }
   return { status: result.status, runId: runId as string, summary: result.summary ?? "" };
 }

@@ -6,9 +6,10 @@
 //
 // Exit codes: 0 ok / nothing to do, 1 failed, 2 configuration error, 3 partial / locked.
 // Bundled into scripts/seo-runner.mjs by `npm run build:runner` so the cron job needs no build step.
+import { COMPANY_ID } from "../src/lib/constants";
+import { createSiteServiceClient } from "../src/lib/site-scope";
 import os from "node:os";
 import path from "node:path";
-import { createClient } from "@supabase/supabase-js";
 import { ConfigError, loadConfig, parseArgs } from "../src/lib/runner/config";
 import { dbTest } from "../src/lib/runner/db-test";
 import { jsonLog } from "../src/lib/runner/log";
@@ -49,7 +50,8 @@ async function main(): Promise<number> {
     jsonLog("config_error", { message: (e as Error).message });
     return e instanceof ConfigError ? 2 : 1;
   }
-  const db = createClient(cfg.supabaseUrl, cfg.serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  // the scheduled jobs run for Top Tier only until the runner works through every site
+  const db = createSiteServiceClient(cfg.supabaseUrl, cfg.serviceRoleKey, COMPANY_ID);
 
   if (args.mode === "db-test") {
     const checks = await dbTest(db);

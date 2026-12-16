@@ -39,7 +39,7 @@ async function readiness(ctx: TaskContext, origin: string) {
  * in Settings is checked before every question.
  */
 export const aiVisibility: TaskHandler = async (ctx) => {
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   const site = new URL(settings.site_url);
   const errors: { step: string; message: string }[] = [];
   const counts = { questions: 0, checked: 0, mentioned: 0, cited: 0, failed: 0, searches: 0, cost_usd: 0, targets_assigned: 0, page_cited: 0, needs_work: 0, lost: 0 };

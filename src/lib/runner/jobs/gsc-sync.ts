@@ -61,7 +61,7 @@ async function syncKeywordDevices(ctx: TaskContext, client: GscClientOptions, en
  * figures with final ones. fresh: false imports final data only (2-3 days behind).
  */
 export const gscSync: TaskHandler = async (ctx) => {
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   if (!settings.gsc_site_url) return { status: "skipped", summary: "Search Console property is not set in Settings" };
   const sa = serviceAccountFromEnv(ctx.env);
   let requests = 0;

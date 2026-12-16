@@ -19,7 +19,6 @@ import { AUTOMATION_USER } from "@/lib/automation/constants";
 import { buildLinkChanges, buildMetaChanges } from "@/lib/changes/build";
 import { linkProblems } from "@/lib/changes/links";
 import { metaProblems } from "@/lib/changes/meta";
-import { COMPANY_ID } from "@/lib/constants";
 import { periodRange } from "@/lib/periods";
 import { findAnchor, hasQueryWords } from "@/lib/seo/cannibalization";
 import { buildCtrCurve, buildOpportunities, type Opportunity, type OpportunityRow } from "@/lib/seo/opportunities";
@@ -114,7 +113,7 @@ export async function clusterGuard(ctx: TaskContext): Promise<{ pages: Set<strin
 
 export const autoOptimize: TaskHandler = async (ctx) => {
   const { data: s } = await ctx.db.from("seo_settings").select("automation_mode, automation_daily_pages, automation_score_threshold, automation_opportunities")
-    .eq("company_id", COMPANY_ID).maybeSingle();
+    .eq("company_id", ctx.siteId).maybeSingle();
   const setting = (s?.automation_mode as string | undefined) ?? "off";
   if (setting === "off") return { status: "skipped", summary: "Automation is off (Settings → Automation)" };
   let mode = setting;

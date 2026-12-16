@@ -61,7 +61,7 @@ function gh(o: { mergeable?: boolean | null; commits?: Commit[]; headText?: stri
   }) as typeof fetch;
   return { f, calls };
 }
-const ctx = (db: SupabaseClient, f: typeof fetch): TaskContext => ({ db, runId: "r", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {},
+const ctx = (db: SupabaseClient, f: typeof fetch): TaskContext => ({ db, siteId: "00000000-0000-0000-0000-000000000001", runId: "r", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {},
   params: {}, env: GH_ENV, fetch: f, now: () => new Date("2026-12-08T09:00:00Z") });
 
 describe("pull requests with conflicts", () => {

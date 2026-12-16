@@ -6,6 +6,7 @@ import { periodRange } from "@/lib/periods";
 import { pageFixes } from "@/lib/seo/fixes";
 import { REFRESH_EXTRA_PAGES, REFRESH_MAX_PAGES, REFRESH_MODULES, isRefreshModule, type RefreshModule } from "@/lib/seo/refresh";
 import type { ActionState } from "./types";
+import { currentSiteId } from "@/lib/site";
 
 const PATHS: Record<RefreshModule, string> = {
   content: "/content", links: "/internal-links", cannibalization: "/cannibalization", technical: "/technical", indexing: "/indexing", ai: "/ai-search",
@@ -63,7 +64,7 @@ export async function refreshOptimisation(_: ActionState, formData: FormData): P
     const params = task === "technical_audit" ? { page_ids: pageIds, max_pages: max }
       : task === "index_inspection" ? { page_ids: pageIds, max_inspections: max }
       : task === "ai_visibility" ? { questions: false } : {};
-    runTaskInBackground(task, "manual", params);
+    runTaskInBackground(await currentSiteId(), task, "manual", params);
   }
   await db.rpc("log_activity", { p_module: "optimisation", p_action: "optimisation.refresh", p_entity_type: "page", p_entity_id: null,
     p_details: { page: PATHS[mod], tasks: REFRESH_MODULES[mod].tasks, prioritised_pages: pageIds.length } });

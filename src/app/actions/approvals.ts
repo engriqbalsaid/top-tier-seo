@@ -14,6 +14,7 @@ import { hasBody, metaProblems, type MetaChange, type MetaText } from "@/lib/cha
 import { changeProblems } from "@/lib/changes/problems";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { ActionState } from "./types";
+import { currentSiteId } from "@/lib/site";
 
 const Fields = z.object({
   page_id: z.uuid(),
@@ -49,7 +50,7 @@ async function translateMissing(ctx: EditorCtx, pageId: string, form: Written): 
   const missing = missingCopy(form);
   if (!missing.length) return { form, translated: [] };
   const { data: page } = await ctx.supabase.from("seo_pages").select("path").eq("id", pageId).maybeSingle();
-  const admin = createAdminClient();
+  const admin = createAdminClient(await currentSiteId());
   const translated: string[] = [];
   try {
     for (const m of missing) {
@@ -163,7 +164,7 @@ export async function setChangeRequestStatus(_: ActionState, formData: FormData)
   if (s.data.status === "approved") {
     // Open the pull request straight away (the change_requests job also retries every 15 minutes when enabled).
     const { runTaskInBackground } = await import("@/lib/run-in-app");
-    runTaskInBackground("change_requests", "manual");
+    runTaskInBackground(await currentSiteId(), "change_requests", "manual");
   }
   revalidatePath("/approvals");
   return { ok: true, message: s.data.status === "approved" ? "Approved. The pull request is being opened; refresh in a minute." : "Updated." };
@@ -174,7 +175,7 @@ export async function checkChangeRequestsNow(): Promise<ActionState> {
   const ctx = await requireRole("admin");
   if (ctx.error) return { ok: false, message: ctx.error };
   const { runTaskInBackground } = await import("@/lib/run-in-app");
-  runTaskInBackground("change_requests", "manual");
+  runTaskInBackground(await currentSiteId(), "change_requests", "manual");
   return { ok: true, message: "Checking. Refresh in a minute." };
 }
 
