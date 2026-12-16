@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: { default: "Top Tier SEO", template: "%s · Top Tier SEO" },
-  description: "Private SEO dashboard for Top Tier Technical Services LLC.",
+  description: "Private SEO dashboard for the websites run by Top Tier Technical Services LLC.",
   robots: { index: false, follow: false, nocache: true, googleBot: { index: false, follow: false } },
 };
 

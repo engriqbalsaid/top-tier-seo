@@ -253,8 +253,12 @@ describe("isolation between sites", () => {
       const [{ n }] = await asAdmin(() => q<{ n: number }>(`select count(*)::int as n from public.${t}`));
       if (n > 0) seenTop.push(t);
       const [{ m }] = await withHeader(RAPID, () => asAdmin(() => q<{ m: number }>(`select count(*)::int as m from public.${t}`)));
+      // Rapid Plumbers' own rows only: its settings row and the log of its settings set up by the migrations
+      const [{ own }] = await q<{ own: number }>(`select count(*)::int as own from public.${t} x
+        where to_jsonb(x) ->> 'company_id' = '${RAPID}'`);
+      expect(m, t).toBe(own);
       if (t === "seo_settings") expect(m, t).toBe(1);
-      else expect(m, t).toBe(0);
+      else if (t !== "activity_logs") expect(m, t).toBe(0);
     }
     expect(seenTop).toEqual(expect.arrayContaining(["seo_pages", "gsc_daily_page", "keyword_rank_history", "serp_results", "page_links"]));
   });
@@ -313,5 +317,33 @@ describe("the portal's list of site tables (src/lib/site-scope.ts)", () => {
     for (const [child, { fk, parent }] of Object.entries(CHILD_TABLES)) {
       expect(fks, child).toContainEqual({ child, col: fk, parent });
     }
+  });
+});
+
+describe("per-site settings (SQL 14)", () => {
+  it("has a business description for every site, editable by admins of that site only", async () => {
+    const rows = await q<{ company_id: string; s: string }>("select company_id, business_summary as s from public.seo_settings order by company_id");
+    expect(rows.map((r) => r.company_id)).toEqual([TOP, RAPID, AC]);
+    expect(rows[0].s).toMatch(/^Top Tier Technical Services LLC .*Arabic under \/ar/s);
+    expect(rows[1].s).toMatch(/^Rapid Plumbers Dubai .*English only/s);
+    expect(rows[2].s).toMatch(/^AC Experts Dubai .*English only/s);
+    const updated = await withHeader(AC, () => asAdmin(() =>
+      q<{ company_id: string }>("update public.seo_settings set business_summary = business_summary || ' Updated.' returning company_id")));
+    expect(updated).toEqual([{ company_id: AC }]);
+    // the change is logged on AC Experts, not on the site of the request's default
+    const [log] = await q<{ company_id: string }>(
+      "select company_id from public.activity_logs where action = 'settings.updated' and details -> 'changes' ? 'business_summary' order by created_at desc limit 1");
+    expect(log.company_id).toBe(AC);
+  });
+
+  it("publishes changes for Top Tier only: a change request for another site is refused on every path", async () => {
+    const insert = (site: string | null) => onSite(site, () => svc(() => q<{ company_id: string }>(
+      `insert into public.change_requests (title, changes, created_by) values ('New title', '[{"field":"title"}]', '${admin}') returning company_id`)));
+    await expect(insert(RAPID)).rejects.toThrow(/not set up for this website/);
+    await expect(insert(AC)).rejects.toThrow(/not set up for this website/);
+    await expect(withHeader(RAPID, () => asAdmin(() => q(
+      `insert into public.change_requests (title, changes, created_by) values ('New title', '[{"field":"title"}]', '${admin}')`)))).rejects.toThrow(/not set up for this website/);
+    expect(await insert(null)).toEqual([{ company_id: TOP }]);
+    expect(await q("select id, publishing_enabled from public.companies where publishing_enabled order by id")).toEqual([{ id: TOP, publishing_enabled: true }]);
   });
 });

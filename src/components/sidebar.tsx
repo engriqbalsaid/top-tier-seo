@@ -7,6 +7,7 @@ import {
   Activity, Bot, ChartColumn, ChartLine, ClipboardCheck, FileText, Globe, KeyRound, LayoutDashboard,
   Link2, Mail, Map, MapPin, Menu, Network, Rocket, SearchCheck, Settings, Split, Swords, Wrench, X,
 } from "lucide-react";
+import { switchSite } from "@/app/actions/site";
 import { CURRENT_PHASE, GROUPS, MODULES, hrefFor } from "@/lib/modules";
 import { cn } from "@/lib/utils";
 
@@ -55,30 +56,57 @@ function NavList({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
-function Brand() {
+/** A website in the switcher (public.companies). */
+export interface SiteOption { id: string; short_name: string; domain: string }
+
+function Brand({ site }: { site: SiteOption | null }) {
   return (
-    <div className="flex items-center gap-2.5 px-5 py-5">
+    <div className="flex items-center gap-2.5 px-5 pt-5 pb-3">
       <span className="grid size-8 place-items-center rounded-lg bg-primary text-sm font-bold text-white">TT</span>
-      <div className="leading-tight">
+      <div className="min-w-0 leading-tight">
         <p className="text-sm font-semibold text-white">Top Tier SEO</p>
-        <p className="text-[11px] text-ink-400">toptiertechservices.com</p>
+        <p className="truncate text-[11px] text-ink-400">{site?.domain ?? "No website selected"}</p>
       </div>
     </div>
   );
 }
 
-export function Sidebar({ footer }: { footer: React.ReactNode }) {
+/** Chooses the website every page works on; the choice is kept in a cookie by the switchSite action. */
+function SiteSwitcher({ sites, current }: { sites: SiteOption[]; current: SiteOption | null }) {
+  const pathname = usePathname();
+  if (sites.length < 2) return null;
+  return (
+    <form action={switchSite} className="px-5 pb-4">
+      <input type="hidden" name="from" value={pathname} />
+      <label htmlFor="site-switcher" className="block pb-1 text-[11px] font-semibold uppercase tracking-wider text-ink-400">Website</label>
+      <select
+        id="site-switcher"
+        name="site"
+        defaultValue={current?.id ?? ""}
+        onChange={(e) => e.currentTarget.form?.requestSubmit()}
+        className="w-full rounded-lg border border-ink-700 bg-ink-900 px-2.5 py-1.5 text-sm text-white focus:border-red-500 focus:outline-none"
+      >
+        {!current && <option value="" disabled>Choose a website</option>}
+        {sites.map((s) => <option key={s.id} value={s.id}>{s.short_name} · {s.domain}</option>)}
+      </select>
+      <noscript><button type="submit" className="mt-2 text-xs text-white underline">Switch</button></noscript>
+    </form>
+  );
+}
+
+export function Sidebar({ footer, sites, current }: { footer: React.ReactNode; sites: SiteOption[]; current: SiteOption | null }) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <aside className="fixed inset-y-0 start-0 z-30 hidden w-64 flex-col bg-ink-950 lg:flex">
-        <Brand />
+        <Brand site={current} />
+        <SiteSwitcher sites={sites} current={current} />
         <div className="flex-1 overflow-y-auto"><NavList /></div>
         <div className="border-t border-ink-800 p-3">{footer}</div>
       </aside>
 
       <div className="sticky top-0 z-30 flex items-center justify-between bg-ink-950 pe-3 lg:hidden">
-        <Brand />
+        <Brand site={current} />
         <button
           type="button"
           aria-label={open ? "Close menu" : "Open menu"}
@@ -93,7 +121,8 @@ export function Sidebar({ footer }: { footer: React.ReactNode }) {
         <div className="fixed inset-0 z-40 lg:hidden">
           <button type="button" aria-label="Close menu" className="absolute inset-0 bg-black/40" onClick={() => setOpen(false)} />
           <div className="absolute inset-y-0 start-0 flex w-72 flex-col bg-ink-950">
-            <Brand />
+            <Brand site={current} />
+            <SiteSwitcher sites={sites} current={current} />
             <div className="flex-1 overflow-y-auto"><NavList onNavigate={() => setOpen(false)} /></div>
             <div className="border-t border-ink-800 p-3">{footer}</div>
           </div>

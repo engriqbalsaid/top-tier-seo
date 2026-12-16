@@ -2,7 +2,8 @@ import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { AiConfigError, claudeClient, costOf, FALLBACK_BETA, MODEL, recordAiUsage, totalTokens } from "@/lib/ai/claude";
-import { REPORT_SYSTEM } from "@/lib/ai/prompts";
+import { reportSystem } from "@/lib/ai/prompts";
+import { loadSiteBrief } from "@/lib/ai/site-brief";
 import { addDays, isoDate } from "@/lib/seo/dates";
 import { emailConfigured, esc, recipients, sendEmail } from "../email";
 import type { TaskHandler } from "../tasks";
@@ -91,7 +92,7 @@ function reportJob(kind: Kind): TaskHandler {
       const response = await client.beta.messages.parse({
         model: MODEL, max_tokens: 8000, betas: [FALLBACK_BETA], fallbacks: "default",
         output_config: { effort: "medium", format: betaZodOutputFormat(SummarySchema) },
-        system: REPORT_SYSTEM,
+        system: reportSystem(await loadSiteBrief(ctx.db)),
         messages: [{ role: "user", content: `${kind === "daily" ? "Daily" : "Weekly"} report for ${start}${start !== end ? ` to ${end}` : ""}. Figures:\n${JSON.stringify(data)}` }],
       }, { signal: ctx.signal });
       cost = costOf(response.model, response.usage);

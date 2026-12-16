@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { currentSite } from "@/lib/site";
 import { CircleCheck, CircleX } from "lucide-react";
 import { addVisibilityPrompt, deleteVisibilityPrompt, setVisibilityPromptActive, setVisibilityPromptTarget } from "@/app/actions/ai-search";
 import { runTaskNow } from "@/app/actions/settings";
@@ -44,6 +45,7 @@ const Yes = ({ ok, label }: { ok: boolean; label: string }) => ok
 
 export default async function AiSearchPage() {
   const { supabase, profile } = await requireUser();
+  const site = await currentSite();
   const canEdit = roleAtLeast(profile?.role, "editor"), isAdmin = roleAtLeast(profile?.role, "admin");
   const [{ data: ov }, { data: prompts }, { data: checks }, { data: ready }, { data: budget }] = await Promise.all([
     supabase.rpc("ai_visibility_overview", { p_days: 90 }),
@@ -96,14 +98,14 @@ export default async function AiSearchPage() {
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Stat label="Mentioned in answers" value={pct(o?.mention_rate)} hint={`${fmtInt(o?.checks ?? 0)} answers in 90 days`} />
-        <Stat label="Your site cited" value={pct(o?.cite_rate)} hint="toptiertechservices.com among the sources" />
+        <Stat label="Your site cited" value={pct(o?.cite_rate)} hint={`${site?.domain ?? "Your site"} among the sources`} />
         <Stat label="Tracked questions" value={fmtInt(active)} hint={`${(prompts ?? []).length - active} paused`} />
         <Stat label="Cost (90 days)" value={`$${Number(o?.cost_usd ?? 0).toFixed(2)}`} hint={b ? `AI budget: $${Number(b.spent_usd).toFixed(2)} of $${Number(b.budget_usd).toFixed(0)} this month` : undefined} />
       </div>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-2">
-          <CardHeader title="Mention rate per week" description="Share of answers that mention Top Tier" />
+          <CardHeader title="Mention rate per week" description={`Share of answers that mention ${site?.short_name ?? "your business"}`} />
           <CardBody>
             {(o?.weekly.length ?? 0) >= 2
               ? <LineChart label="Mentioned" valueFormat="percent" summary="latest" data={o!.weekly.map((w) => ({ date: w.week, value: Math.round(Number(w.mention_rate) * 100) }))} />

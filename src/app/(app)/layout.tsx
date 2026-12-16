@@ -5,6 +5,7 @@ import { SetupNotice } from "@/components/setup-notice";
 import { Badge } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { supabaseConfigured } from "@/lib/env";
+import { currentSite, listSites } from "@/lib/site";
 
 // Every signed-in page is rendered per request: the layout checks the session and role on each request,
 // so nothing under (app) may be prerendered at build time.
@@ -13,6 +14,8 @@ export const dynamic = "force-dynamic";
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   if (!supabaseConfigured()) return <SetupNotice />;
   const { user, profile } = await requireUser();
+  const [sites, site] = profile ? await Promise.all([listSites(), currentSite()]) : [[], null];
+  const option = (s: { id: string; short_name: string; domain: string }) => ({ id: s.id, short_name: s.short_name, domain: s.domain });
 
   const footer = (
     <div className="flex items-center gap-2">
@@ -30,10 +33,14 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
   return (
     <div className="min-h-screen">
-      <Sidebar footer={footer} />
+      <Sidebar footer={footer} sites={sites.map(option)} current={site ? option(site) : null} />
       <main className="lg:ps-64">
         <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-          {profile ? children : (
+          {profile && !site ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-800">
+              The website chosen earlier is no longer available. Choose a website in the menu.
+            </div>
+          ) : profile ? children : (
             <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-sm text-red-700">
               Your account has no role yet. Ask an administrator to give you access.
             </div>

@@ -13,8 +13,9 @@ import { periodRange } from "@/lib/periods";
 import { pageContentScore } from "@/lib/seo/content-score";
 import { isoDate } from "@/lib/seo/dates";
 import { loadKeywordComparison, MAX_SUGGESTION_KEYWORDS } from "@/lib/seo/keyword-compare";
-import { currentSiteId } from "@/lib/site";
+import { currentSiteId, publishingBlocked } from "@/lib/site";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { loadSiteBrief } from "@/lib/ai/site-brief";
 import type { ActionState } from "./types";
 
 type EditorCtx = Exclude<Awaited<ReturnType<typeof requireRole>>, { error: string }>;
@@ -24,6 +25,8 @@ type EditorCtx = Exclude<Awaited<ReturnType<typeof requireRole>>, { error: strin
  * problems the draft must fix (e.g. a title the technical audit found too long). Returns the draft's ID or a message.
  */
 async function writePageDraft(ctx: EditorCtx, pageId: string, extraChecks: string[] = [], extra: Pick<DraftInput, "competitors"> = {}): Promise<{ id: string; path: string } | { error: string }> {
+  const blocked = await publishingBlocked();
+  if (blocked) return { error: blocked };
   const db = ctx.supabase;
   const [{ data: page }, { data: range }] = await Promise.all([
     db.from("seo_pages").select("id, url, path, locale, page_type, title, meta_description, h1, word_count, alternate_page_id")
@@ -249,7 +252,7 @@ async function suggestForKeyword(ctx: EditorCtx, keywordId: string): Promise<{ o
   try {
     const { result, cost, model } = await suggestFromCompetitors(claudeClient(), ctx.supabase, admin, {
       keyword: c.keyword, locale: c.locale, ours: c.ours, above, gaps: c.gaps.map((g) => g.text),
-    });
+    }, await loadSiteBrief(ctx.supabase));
     const pageId = await rankingPageId(ctx, id.data);
     const { data: old } = await admin.from("seo_recommendations").update({ status: "dismissed" })
       .eq("keyword_id", id.data).eq("module", "competitors").eq("source", "ai").eq("status", "open").select("id");

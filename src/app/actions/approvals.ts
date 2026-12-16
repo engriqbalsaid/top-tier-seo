@@ -14,7 +14,7 @@ import { hasBody, metaProblems, type MetaChange, type MetaText } from "@/lib/cha
 import { changeProblems } from "@/lib/changes/problems";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { ActionState } from "./types";
-import { currentSiteId } from "@/lib/site";
+import { currentSiteId, publishingBlocked } from "@/lib/site";
 
 const Fields = z.object({
   page_id: z.uuid(),
@@ -79,6 +79,8 @@ const keptNote = (kept: string[]) => kept.length ? ` (Empty fields keep what the
 export async function createChangeRequest(_: ActionState, formData: FormData): Promise<ActionState> {
   const ctx = await requireRole("editor");
   if (ctx.error) return { ok: false, message: ctx.error };
+  const blocked = await publishingBlocked();
+  if (blocked) return { ok: false, message: blocked };
   const f = read(formData);
   if (!f.success) return { ok: false, message: "Please fill in all fields." };
   const written = readChangeForm(formData);
@@ -186,6 +188,8 @@ export async function checkChangeRequestsNow(): Promise<ActionState> {
 export async function proposeLinkChange(_: ActionState, formData: FormData): Promise<ActionState> {
   const ctx = await requireRole("editor");
   if (ctx.error) return { ok: false, message: ctx.error };
+  const blocked = await publishingBlocked();
+  if (blocked) return { ok: false, message: blocked };
   const ids = z.array(z.uuid()).min(1, "Tick at least one suggestion.").max(10, "Tick at most 10 suggestions per change.")
     .safeParse([...new Set(formData.getAll("ids").map(String))]);
   if (!ids.success) return { ok: false, message: ids.error.issues[0].message };

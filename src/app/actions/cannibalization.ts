@@ -10,7 +10,7 @@ import { linkProblems } from "@/lib/changes/links";
 import { metaProblems } from "@/lib/changes/meta";
 import { periodRange } from "@/lib/periods";
 import { MAX_REFOCUS, findAnchor, hasQueryWords } from "@/lib/seo/cannibalization";
-import { currentSiteId } from "@/lib/site";
+import { currentSiteId, publishingBlocked } from "@/lib/site";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { ActionState } from "./types";
 
@@ -34,6 +34,8 @@ interface Page { id: string; url: string; path: string; locale: string; page_typ
 export async function fixCannibalization(_: ActionState, formData: FormData): Promise<ActionState> {
   const ctx = await requireRole("editor");
   if (ctx.error) return { ok: false, message: ctx.error };
+  const blocked = await publishingBlocked();
+  if (blocked) return { ok: false, message: blocked };
   const parsed = fixSchema.safeParse({
     query_id: formData.get("query_id"), primary_page_id: formData.get("primary_page_id"),
     others: [...new Set(formData.getAll("others").map(String))].filter((id) => id !== formData.get("primary_page_id")),

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { currentSite } from "@/lib/site";
 import Link from "next/link";
 import { addCitation, setDomainReview, setOpportunity, updateCitation } from "@/app/actions/seo";
 import { ActionForm, SubmitButton } from "@/components/action-form";
@@ -13,7 +14,6 @@ import { reasonLabel, TOXIC_REASONS } from "@/lib/seo/disavow";
 
 export const metadata: Metadata = { title: "Backlinks" };
 
-const OWN = "toptiertechservices.com";
 interface Snapshot { snapshot_date: string; domain_authority: number | null; linking_root_domains: number | null; spam_score: number | null }
 interface Overview { latest: Snapshot | null; previous: Snapshot | null; live: number; new_30d: number; lost_30d: number; spammy: number }
 interface Gap { domain: string; competitor_count: number; competitors: string[]; domain_authority: number | null; spam_score: number | null; status: string; notes: string | null }
@@ -50,6 +50,7 @@ export default async function BacklinksPage({ searchParams }: { searchParams: Pr
   const sp = await searchParams;
   const view = VIEWS.find((v) => v.key === sp.view)?.key ?? "live";
 
+  const OWN = (await currentSite())?.domain ?? "";
   const since = isoDaysAgo(30);
   let domainsQuery = supabase.from("referring_domains").select("domain, domain_authority, spam_score, first_seen_on, last_seen_on, lost_on");
   if (view === "live") domainsQuery = domainsQuery.is("lost_on", null).order("domain_authority", { ascending: false, nullsFirst: false });

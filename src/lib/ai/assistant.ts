@@ -4,7 +4,8 @@ import type Anthropic from "@anthropic-ai/sdk";
 import type { BetaContentBlockParam, BetaMessage, BetaMessageParam, BetaToolResultBlockParam } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { assertBudget, costOf, FALLBACK_BETA, MODEL, recordAiUsage, totalTokens } from "./claude";
-import { ASSISTANT_SYSTEM } from "./prompts";
+import { assistantSystem } from "./prompts";
+import type { SiteBrief } from "./site-brief";
 import { runTool, TOOL_DEFS, type ToolContext } from "./tools";
 
 export type AssistantEvent =
@@ -30,13 +31,15 @@ export async function runAssistantTurn(o: {
   db: SupabaseClient;        // user's session (RLS) for reads
   admin: SupabaseClient;     // service role: stores messages and usage
   userId: string;
+  site: SiteBrief;           // the website the conversation is about
   conversationId: string;
   userText: string;
   emit: (e: AssistantEvent) => void;
   signal?: AbortSignal;
 }): Promise<{ cost: number }> {
   await assertBudget(o.db);
-  const ctx: ToolContext = { db: o.db, admin: o.admin, userId: o.userId };
+  const ctx: ToolContext = { db: o.db, admin: o.admin, userId: o.userId, site: o.site };
+  const tools = TOOL_DEFS.filter((t) => o.site.publishing || t.name !== "draft_change_request");
 
   const { data: history, error: hErr } = await o.admin.from("ai_messages").select("role, content")
     .eq("conversation_id", o.conversationId).order("created_at").limit(400);
@@ -59,8 +62,8 @@ export async function runAssistantTurn(o: {
       fallbacks: "default",
       output_config: { effort: "medium" },
       cache_control: { type: "ephemeral" },
-      system: ASSISTANT_SYSTEM,
-      tools: round === MAX_TOOL_ROUNDS ? [] : TOOL_DEFS, // last round: answer with what it has
+      system: assistantSystem(o.site),
+      tools: round === MAX_TOOL_ROUNDS ? [] : tools, // last round: answer with what it has
       messages,
     }, { signal: o.signal });
     stream.on("text", (delta) => o.emit({ type: "text", delta }));

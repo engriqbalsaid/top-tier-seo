@@ -6,6 +6,7 @@ import { appJwt, githubConfigFromEnv, GitHubConfigError, websiteRepo } from "@/l
 import { changeRequests } from "@/lib/runner/jobs/change-requests";
 import { runTool } from "@/lib/ai/tools";
 import type { TaskContext } from "@/lib/runner/tasks";
+import { TOP_SITE } from "./site-fixture";
 
 const SITE = "https://www.toptiertechservices.com";
 const AR_PATH = "/ar/صيانة-واصلاح-المكيفات/خدمات";
@@ -295,12 +296,12 @@ describe("assistant draft_change_request tool", () => {
     } as unknown as SupabaseClient;
     const input = { page_path: "/services/ac-maintenance-repair-dubai", en_title: changes()[0].proposed.title, en_description: changes()[0].proposed.description,
       ar_title: changes()[1].proposed.title, ar_description: changes()[1].proposed.description, reason: "CTR is 1.2% at position 3" };
-    const ok = JSON.parse((await runTool("draft_change_request", input, { db, admin: db, userId: "u1" })).content);
+    const ok = JSON.parse((await runTool("draft_change_request", input, { db, admin: db, userId: "u1", site: TOP_SITE })).content);
     expect(ok).toMatchObject({ saved: true, status: "draft" });
     expect(inserts[0]).toMatchObject({ source: "ai", created_by: "u1", page_id: "p-en" });
     expect(inserts[0]).not.toHaveProperty("status");   // the database makes it a draft
 
-    const bad = JSON.parse((await runTool("draft_change_request", { ...input, ar_title: "AC" }, { db, admin: db, userId: "u1" })).content);
+    const bad = JSON.parse((await runTool("draft_change_request", { ...input, ar_title: "AC" }, { db, admin: db, userId: "u1", site: TOP_SITE })).content);
     expect(bad).toMatchObject({ saved: false, problems: expect.any(Array) });
     expect(inserts).toHaveLength(1);
   });

@@ -67,7 +67,8 @@ const words = (q: string) => q.toLowerCase().split(/[\s\p{P}]+/u).filter(Boolean
 const hasAny = (ws: string[], q: string, list: string[]) =>
   list.some((t) => (t.includes(" ") ? q.toLowerCase().includes(t) : ws.includes(t)));
 
-const NAVIGATIONAL = ["top tier", "toptier", "toptiertechservices", "توب تير"];
+/** Top Tier's brand names (the default); other websites pass their own (companies.brand_names). */
+export const DEFAULT_BRAND_TERMS = ["top tier", "toptier", "toptiertechservices", "توب تير"];
 const PRICE = ["price", "prices", "pricing", "cost", "costs", "rate", "rates", "charges", "fee", "fees", "quote", "quotation",
   "cheap", "affordable", "سعر", "اسعار", "أسعار", "تكلفة", "تكاليف", "رخيص"];
 const QUESTION_START = ["how", "why", "what", "when", "which", "who", "is", "are", "can", "should", "does", "do",
@@ -79,10 +80,11 @@ const TRANSACTIONAL = ["near me", "company", "companies", "service", "services",
   "plumber", "electrician", "handyman", "painter", "painting", "renovation", "fit out", "fitout",
   "شركة", "شركات", "خدمة", "خدمات", "صيانة", "تصليح", "اصلاح", "إصلاح", "تركيب", "تنظيف", "فني", "سباك", "كهربائي", "رقم", "قريب"];
 
-export function classifyIntent(query: string): Intent {
+/** `brandTerms`: the website's own names; a search for them is navigational. */
+export function classifyIntent(query: string, brandTerms: string[] = DEFAULT_BRAND_TERMS): Intent {
   const ws = words(query);
   if (!ws.length) return "unclear";
-  if (hasAny(ws, query, NAVIGATIONAL)) return "navigational";
+  if (hasAny(ws, query, brandTerms.map((t) => t.toLowerCase()))) return "navigational";
   if (hasAny(ws, query, PRICE)) return "transactional";
   if (QUESTION_START.includes(ws[0]) || hasAny(ws, query, INFO)) return "informational";
   if (hasAny(ws, query, COMMERCIAL)) return "commercial";
@@ -201,7 +203,7 @@ export function priorityScore(impressions: number, position: number, relevance: 
 }
 
 /** Classifies and scores the RPC rows. Queries on page 1 that already get clicks are left out. */
-export function buildOpportunities(rows: OpportunityRow[], curve: CtrCurve, periodDays: number): Opportunity[] {
+export function buildOpportunities(rows: OpportunityRow[], curve: CtrCurve, periodDays: number, brandTerms: string[] = DEFAULT_BRAND_TERMS): Opportunity[] {
   const scale = 28 / Math.max(1, periodDays);
   const out: Opportunity[] = [];
   for (const raw of rows) {
@@ -210,7 +212,7 @@ export function buildOpportunities(rows: OpportunityRow[], curve: CtrCurve, peri
     const band = bandFor(r.avg_position, r.clicks);
     if (!band || r.avg_position == null) continue;
     const ctr = r.impressions > 0 ? r.clicks / r.impressions : 0;
-    const intent = classifyIntent(r.query);
+    const intent = classifyIntent(r.query, brandTerms);
     const { relevance, reason } = classifyRelevance(r.query, r.page_type, intent);
     const target = targetPosition(band, r.avg_position);
     const t = ctrAt(curve, target);

@@ -7,6 +7,7 @@ import { draftPrompt, writeDraft, type Draft, type DraftInput } from "@/lib/ai/d
 import { capResult, runTool, TOOL_DEFS } from "@/lib/ai/tools";
 import { gatherReportData, reportDaily, reportEmailHtml, reportWeekly } from "@/lib/runner/jobs/reports";
 import type { TaskContext } from "@/lib/runner/tasks";
+import { TOP_SITE } from "./site-fixture";
 
 // ------------------------------------------------------------------ fakes
 
@@ -107,7 +108,7 @@ describe("assistant tools", () => {
 
   it("rejects unknown tools and invalid input without touching the database", async () => {
     const { db, rpcCalls } = fakeDb();
-    const ctx = { db, admin: db, userId: "u1" };
+    const ctx = { db, admin: db, userId: "u1", site: TOP_SITE };
     expect(await runTool("drop_tables", {}, ctx)).toMatchObject({ isError: true });
     expect(await runTool("search_performance", { period: "99d", language: "en" }, ctx)).toMatchObject({ isError: true });
     expect(rpcCalls).toEqual([]);
@@ -115,7 +116,7 @@ describe("assistant tools", () => {
 
   it("explains when no data has been imported", async () => {
     const { db } = fakeDb({ rpc: { google_data_range: { gsc_last: null, ga4_last: null } } });
-    const r = await runTool("search_performance", { period: "28d", language: "all" }, { db, admin: db, userId: "u1" });
+    const r = await runTool("search_performance", { period: "28d", language: "all" }, { db, admin: db, userId: "u1", site: TOP_SITE });
     expect(r.isError).toBe(false);
     expect(JSON.parse(r.content).no_data).toMatch(/gsc_sync/);
   });
@@ -131,7 +132,7 @@ describe("assistant tools", () => {
     const session = fakeDb({ tables: { seo_pages: { id: "page-1" } } });
     const admin = fakeDb();
     const input = { title: "Add FAQs", rationale: "Queries ask about prices", module: "content", page_path: "/services/ac", impact: 4, effort: 2 };
-    const r = await runTool("save_recommendation", input, { db: session.db, admin: admin.db, userId: "u1" });
+    const r = await runTool("save_recommendation", input, { db: session.db, admin: admin.db, userId: "u1", site: TOP_SITE });
     expect(JSON.parse(r.content)).toMatchObject({ saved: true });
     const rec = admin.ops.find((o) => o.table === "seo_recommendations")!.payload as Record<string, unknown>;
     expect(rec).toMatchObject({ source: "ai", page_id: "page-1", impact: 4, created_by: "u1" });
@@ -140,7 +141,7 @@ describe("assistant tools", () => {
     expect(session.ops.filter((o) => o.op !== "select")).toEqual([]); // the session client only reads
 
     const dup = fakeDb({ insertError: { seo_recommendations: { code: "23505", message: "duplicate" } } });
-    const r2 = await runTool("save_recommendation", { ...input, page_path: "" }, { db: session.db, admin: dup.db, userId: "u1" });
+    const r2 = await runTool("save_recommendation", { ...input, page_path: "" }, { db: session.db, admin: dup.db, userId: "u1", site: TOP_SITE });
     expect(JSON.parse(r2.content)).toMatchObject({ saved: false });
   });
 });
@@ -153,7 +154,7 @@ describe("assistant turn", () => {
     const admin = fakeDb({ tables: { ai_messages: [{ role: "user", content: "earlier" }, { role: "assistant", content: [{ type: "text", text: "hi" }] }] } });
     const { client, requests } = fakeClient(messages);
     const events: AssistantEvent[] = [];
-    const run = () => runAssistantTurn({ client, db: session.db, admin: admin.db, userId: "u1", conversationId: "c1", userText: "How is search doing?", emit: (e) => events.push(e) });
+    const run = () => runAssistantTurn({ client, db: session.db, admin: admin.db, userId: "u1", site: TOP_SITE, conversationId: "c1", userText: "How is search doing?", emit: (e) => events.push(e) });
     return { session, admin, requests, events, run };
   };
 
@@ -269,7 +270,8 @@ function reportCtx(db: SupabaseClient, fetchImpl: typeof fetch, env: Record<stri
 
 function reportDb(settings: Record<string, unknown>) {
   return fakeDb({
-    tables: { seo_settings: settings, audit_issues: [{ issue_code: "title_missing", severity: "critical" }], referring_domains: [], research_runs: [], seo_recommendations: [] },
+    tables: { seo_settings: { company_id: "00000000-0000-0000-0000-000000000001", site_url: "https://www.toptiertechservices.com/", locales: ["en", "ar"], ...settings },
+      companies: [{ name: "Top Tier Technical Services LLC", domain: "toptiertechservices.com", publishing_enabled: true }], audit_issues: [{ issue_code: "title_missing", severity: "critical" }], referring_domains: [], research_runs: [], seo_recommendations: [] },
     rpc: {
       ...BUDGET_OK,
       google_data_range: { gsc_last: "2026-11-23", ga4_last: "2026-11-24" },
