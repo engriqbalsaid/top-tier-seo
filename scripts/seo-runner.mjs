@@ -130860,6 +130860,9 @@ function indexNowStatusMessage(status) {
 }
 
 // src/lib/runner/jobs/index-submit.ts
+function indexNowKeyVar(slug) {
+  return slug && slug !== "top-tier" ? `INDEXNOW_KEY_${slug.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}` : "INDEXNOW_KEY";
+}
 var indexSubmit = async (ctx) => {
   const settings = await loadSettings(ctx.db, ctx.siteId);
   const site = new URL(settings.site_url);
@@ -130907,18 +130910,19 @@ var indexSubmit = async (ctx) => {
       await recordUsage(ctx.db, "google_gsc", "sitemap_submit", requests);
     }
   }
-  const key = ctx.env.INDEXNOW_KEY?.trim();
+  const keyVar = indexNowKeyVar((await runnerSite(ctx.db, ctx.siteId).catch(() => null))?.slug);
+  const key = ctx.env[keyVar]?.trim();
   if (!toSend.length) {
     counts.indexnow_sent = 0;
   } else if (!validIndexNowKey(key)) {
-    errors2.push({ step: "indexnow", message: "INDEXNOW_KEY is not set (8-128 letters, digits or dashes)" });
+    errors2.push({ step: "indexnow", message: `${keyVar} is not set (8-128 letters, digits or dashes)` });
   } else {
     const keyLocation = new URL(`/${key}.txt`, site.origin).href;
     let keyOk = false;
     try {
       const res = await ctx.fetch(keyLocation, { redirect: "manual", signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(2e4)]) });
       keyOk = res.status === 200 && (await res.text()).trim() === key;
-      if (!keyOk) errors2.push({ step: "indexnow", message: `The key file ${keyLocation} is missing or does not contain INDEXNOW_KEY (HTTP ${res.status})` });
+      if (!keyOk) errors2.push({ step: "indexnow", message: `The key file ${keyLocation} is missing or does not contain ${keyVar} (HTTP ${res.status})` });
     } catch (e) {
       errors2.push({ step: "indexnow", message: `Could not read ${keyLocation}: ${e.message}` });
     }

@@ -1,5 +1,7 @@
 # Connecting Google Search Console and Google Analytics 4
 
+This page sets up Top Tier. For Rapid Plumbers Dubai and AC Experts Dubai, the same service account and OAuth token are reused: see `docs/SITES.md`.
+
 The dashboard reads Google data with a **service account**: a robot Google account that you give read-only
 access to your Search Console property and GA4 property. There are no login screens, and you can revoke
 access at any time by removing its email address from both products.
@@ -34,6 +36,7 @@ allowed for ordinary pages:
 * **Google:** resubmits the sitemap with the Search Console API, so Google re-reads it. Needs **Full** permission above.
 * **IndexNow** (Bing, Yandex, Seznam, Naver): sends every unindexed page that a crawl can help. Set `INDEXNOW_KEY` to
   `a85bbfcf40344e9995002bbdec5aec9b`; the website already serves the matching file at `/a85bbfcf40344e9995002bbdec5aec9b.txt`.
+  The other websites have their own keys (`INDEXNOW_KEY_RAPID_PLUMBERS_DUBAI`, `INDEXNOW_KEY_AC_EXPERTS_DUBAI`; see `docs/SITES.md`).
 * Pages Google rejected for a reason on the page (noindex, redirect, 404, canonical, robots.txt) are **not** submitted:
   the page lists each one with the fix. A page is re-sent at most once every 7 days.
 

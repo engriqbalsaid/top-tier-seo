@@ -3,6 +3,7 @@ import { submitSitemap } from "@/lib/google/gsc";
 import { GoogleApiError } from "@/lib/google/http";
 import { classifyIndexState, INDEXNOW_BATCH, INDEXNOW_ENDPOINT, indexNowStatusMessage, validIndexNowKey } from "@/lib/seo/index-submit";
 import type { TaskHandler } from "../tasks";
+import { runnerSite } from "../sites";
 import { loadSettings, numParam, recordUsage } from "./common";
 
 interface PageRow { id: string; url: string; index_verdict: string | null; index_coverage_state: string | null }
@@ -15,6 +16,11 @@ interface Submission { page_id: string | null; url: string; channel: "google_sit
  * Pages whose problem needs a fix on the website (noindex, redirect, 404, canonical...) are not submitted;
  * the Sitemap & indexing page lists them with the fix. Google's Indexing API is not used (job/livestream pages only).
  */
+/** Each website has its own IndexNow key (the file it serves): INDEXNOW_KEY for Top Tier, INDEXNOW_KEY_<SLUG> for the others. */
+export function indexNowKeyVar(slug: string | null | undefined): string {
+  return slug && slug !== "top-tier" ? `INDEXNOW_KEY_${slug.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}` : "INDEXNOW_KEY";
+}
+
 export const indexSubmit: TaskHandler = async (ctx) => {
   const settings = await loadSettings(ctx.db, ctx.siteId);
   const site = new URL(settings.site_url);
@@ -63,18 +69,19 @@ export const indexSubmit: TaskHandler = async (ctx) => {
   }
 
   // 2. IndexNow: the key file must be live on the website
-  const key = ctx.env.INDEXNOW_KEY?.trim();
+  const keyVar = indexNowKeyVar((await runnerSite(ctx.db, ctx.siteId).catch(() => null))?.slug);
+  const key = ctx.env[keyVar]?.trim();
   if (!toSend.length) {
     counts.indexnow_sent = 0;
   } else if (!validIndexNowKey(key)) {
-    errors.push({ step: "indexnow", message: "INDEXNOW_KEY is not set (8-128 letters, digits or dashes)" });
+    errors.push({ step: "indexnow", message: `${keyVar} is not set (8-128 letters, digits or dashes)` });
   } else {
     const keyLocation = new URL(`/${key}.txt`, site.origin).href;
     let keyOk = false;
     try {
       const res = await ctx.fetch(keyLocation, { redirect: "manual", signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(20_000)]) });
       keyOk = res.status === 200 && (await res.text()).trim() === key;
-      if (!keyOk) errors.push({ step: "indexnow", message: `The key file ${keyLocation} is missing or does not contain INDEXNOW_KEY (HTTP ${res.status})` });
+      if (!keyOk) errors.push({ step: "indexnow", message: `The key file ${keyLocation} is missing or does not contain ${keyVar} (HTTP ${res.status})` });
     } catch (e) {
       errors.push({ step: "indexnow", message: `Could not read ${keyLocation}: ${(e as Error).message}` });
     }
