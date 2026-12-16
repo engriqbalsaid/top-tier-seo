@@ -48,10 +48,10 @@ function integrationList(): IntegrationStatus[] {
     { key: "pagespeed", label: "PageSpeed Insights", configured: has("PAGESPEED_API_KEY"), required: false, phase: 4, hint: "PAGESPEED_API_KEY" },
     { key: "moz", label: "Moz API (backlinks, Domain Authority, keyword volumes and ideas)", configured: has("MOZ_API_TOKEN"), required: true, phase: 3, hint: "MOZ_API_TOKEN" },
     { key: "gbp", label: "Google Business Profile (calls, directions, reviews, posts)", configured: has("GBP_OAUTH_CLIENT_ID", "GBP_OAUTH_CLIENT_SECRET", "GBP_OAUTH_REFRESH_TOKEN"), required: false, phase: 7, hint: "GBP_OAUTH_CLIENT_ID, GBP_OAUTH_CLIENT_SECRET, GBP_OAUTH_REFRESH_TOKEN" },
-    { key: "indexnow", label: "IndexNow (Bing and others; key file on the website)", configured: has("INDEXNOW_KEY"), required: false, phase: 2, hint: "INDEXNOW_KEY" },
+    { key: "indexnow", label: "IndexNow (Bing and others; key file on each website)", configured: has("INDEXNOW_KEY"), required: false, phase: 2, hint: "INDEXNOW_KEY (Top Tier), INDEXNOW_KEY_RAPID_PLUMBERS_DUBAI, INDEXNOW_KEY_AC_EXPERTS_DUBAI" },
     { key: "serper", label: "Serper (daily rank tracking)", configured: has("SERPER_API_KEY"), required: false, phase: 3, hint: "SERPER_API_KEY" },
     { key: "anthropic", label: "Claude API", configured: has("ANTHROPIC_API_KEY"), required: true, phase: 5, hint: "ANTHROPIC_API_KEY" },
-    { key: "github", label: "GitHub App (pull requests on top-tier)", configured: has("GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY_B64", "GITHUB_APP_INSTALLATION_ID"), required: true, phase: 6, hint: "GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_B64, GITHUB_APP_INSTALLATION_ID" },
+    { key: "github", label: "GitHub App (pull requests on the website repositories)", configured: has("GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY_B64", "GITHUB_APP_INSTALLATION_ID"), required: true, phase: 6, hint: "GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_B64, GITHUB_APP_INSTALLATION_ID" },
     { key: "email", label: "Report emails (Resend)", configured: has("RESEND_API_KEY", "NOTIFY_EMAIL_FROM"), required: false, phase: 5, hint: "RESEND_API_KEY, NOTIFY_EMAIL_FROM" },
   ];
 }

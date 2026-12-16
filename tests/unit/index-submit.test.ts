@@ -2,7 +2,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { classifyIndexState, validIndexNowKey } from "@/lib/seo/index-submit";
-import { indexSubmit } from "@/lib/runner/jobs/index-submit";
+import { indexNowKeyVar, indexSubmit } from "@/lib/runner/jobs/index-submit";
 import type { TaskContext } from "@/lib/runner/tasks";
 
 const SITE = "https://www.toptiertechservices.com";
@@ -161,5 +161,32 @@ describe("index_submit job", () => {
     expect(r.summary).toMatch(/^Dry run: would resubmit .* send 2 page/);
     expect(calls.map((c) => c.url)).toEqual([`${SITE}/${KEY}.txt`]);
     expect(ops).toEqual([]);
+  });
+
+  it("uses each website's own IndexNow key", async () => {
+    expect(indexNowKeyVar("top-tier")).toBe("INDEXNOW_KEY");
+    expect(indexNowKeyVar(null)).toBe("INDEXNOW_KEY");
+    expect(indexNowKeyVar("rapid-plumbers-dubai")).toBe("INDEXNOW_KEY_RAPID_PLUMBERS_DUBAI");
+    expect(indexNowKeyVar("ac-experts-dubai")).toBe("INDEXNOW_KEY_AC_EXPERTS_DUBAI");
+
+    const RAPID = "https://rapidplumbersdubai.com", RKEY = "b6bc550bd86049f68a08d7cedfd9a438";
+    const rapidTables = tables({
+      companies: { id: "00000000-0000-0000-0000-000000000002", slug: "rapid-plumbers-dubai" },
+      seo_settings: { site_url: `${RAPID}/`, gsc_site_url: "sc-domain:rapidplumbersdubai.com", ga4_property_id: null },
+      seo_pages: [{ id: "r1", url: `${RAPID}/services/leak-detection`, index_verdict: "NEUTRAL", index_coverage_state: "Discovered - currently not indexed" }],
+      index_submissions: [], sitemap_snapshots: [],
+    });
+    const handler = (url: string) => google()(url)
+      ?? (url === `${RAPID}/${RKEY}.txt` ? new Response(RKEY) : url === "https://api.indexnow.org/indexnow" ? new Response("", { status: 200 }) : null);
+
+    // only Top Tier's key is set: the job says which variable is missing and never sends Top Tier's key for this site
+    const missing = fakeFetch(handler);
+    const r1 = await indexSubmit(ctx(fakeDb(rapidTables).db, missing.f, { siteId: "00000000-0000-0000-0000-000000000002" }));
+    expect(r1.errors).toEqual(expect.arrayContaining([{ step: "indexnow", message: "INDEXNOW_KEY_RAPID_PLUMBERS_DUBAI is not set (8-128 letters, digits or dashes)" }]));
+    expect(missing.calls.some((c) => c.url.includes("indexnow") || c.url.endsWith(".txt"))).toBe(false);
+
+    const sent = fakeFetch(handler);
+    await indexSubmit(ctx(fakeDb(rapidTables).db, sent.f, { siteId: "00000000-0000-0000-0000-000000000002", env: { ...ENV, INDEXNOW_KEY_RAPID_PLUMBERS_DUBAI: RKEY } }));
+    expect(sent.calls.find((c) => c.url.includes("indexnow"))!.body).toEqual({ host: "rapidplumbersdubai.com", key: RKEY, keyLocation: `${RAPID}/${RKEY}.txt`, urlList: [`${RAPID}/services/leak-detection`] });
   });
 });

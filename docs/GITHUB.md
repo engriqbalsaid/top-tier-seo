@@ -39,9 +39,10 @@ GitHub → your profile → **Settings → Developer settings → GitHub Apps �
 
 Create it, note the **App ID**, then **Generate a private key** (a `.pem` file downloads).
 
-## 2. Install it on `top-tier` only
+## 2. Install it on the website repositories
 
-App page → **Install App** → your account → **Only select repositories → top-tier** → Install.
+App page → **Install App** → your account → **Only select repositories → top-tier** (and `rapid-plumbers-dubai`,
+`ac-experts-dubai` for the other two websites, see `docs/SITES.md`) → Install.
 The URL then ends in `/installations/<number>`: that number is the **installation ID**.
 
 ## 3. Environment variables (Hostinger web app, and the cron env file if you use one)
@@ -60,7 +61,7 @@ Approving a change starts the `change_requests` job straight away (it opens the 
 Enable `change_requests` in Settings (or add the cron line in `docs/HOSTINGER.md`) so merged pull requests are noticed
 and live pages are checked every 15 minutes. **Check pull requests now** in the Approval center runs it on demand.
 
-Safety: the token the job uses is limited to `top-tier` with contents + pull requests; the code refuses to write to
+Safety: the token the job uses is limited to the one website's repository with contents + pull requests; the code refuses to write to
 `main` and edits only the files it needs. It merges only in fully automatic mode (below). Every step is in the change request's history and the Activity log.
 
 ## Internal links (also approval → pull request)

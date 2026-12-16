@@ -103,7 +103,7 @@ and the job continues in the background.
 all switched off at first. One cron line serves every website: without `site`, the call runs the job for each
 website where it is enabled, one after the other (the answer lists them in `sites`). To give a website its own
 time, add `&site=<slug>` (`top-tier`, `rapid-plumbers-dubai`, `ac-experts-dubai`) and use a separate cron line.
-`change_requests` and `auto_optimize` change the live website, so they only run for a website whose publishing is set up. Note that the secret is visible to anyone with access to your hPanel cron
+`change_requests` only runs for a website whose publishing is set up, and `auto_optimize` only for Top Tier. Setting up the other two websites: `docs/SITES.md`. Note that the secret is visible to anyone with access to your hPanel cron
 list; if that is a concern, use option B.
 
 Hostinger stops a Node.js app that has had no requests for a few minutes, which used to cut in-app jobs off about
