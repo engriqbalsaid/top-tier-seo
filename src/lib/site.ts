@@ -31,13 +31,21 @@ export interface Site {
 }
 const SITE_COLUMNS = "id, name, short_name, slug, domain, website, brand_names, github_repo, publishing_enabled";
 
-/** Every website, in menu order (memoised per request). Reads through the signed-in session. */
-export const listSites = cache(async (): Promise<Site[]> => {
+/**
+ * Every website, in menu order, and the database's error if they could not be read (memoised per request).
+ * Reads through the signed-in session. The error is the database's own message (no secrets), shown to the user
+ * so a missing migration or a stale API schema cache is visible instead of an empty menu.
+ */
+export const loadSites = cache(async (): Promise<{ sites: Site[]; error: string | null }> => {
   const { createClient } = await import("@/lib/supabase/server");
   const supabase = await createClient();
-  const { data } = await supabase.from("companies").select(SITE_COLUMNS).order("sort_order").returns<Site[]>();
-  return data ?? [];
+  const { data, error } = await supabase.from("companies").select(SITE_COLUMNS).order("sort_order").returns<Site[]>();
+  if (error) console.error(`Could not read the websites: ${error.message}`);
+  return { sites: data ?? [], error: error ? error.message : null };
 });
+
+/** Every website, in menu order (memoised per request). */
+export const listSites = cache(async (): Promise<Site[]> => (await loadSites()).sites);
 
 /** The website this request works on, or null when the cookie names no known site. */
 export const currentSite = cache(async (): Promise<Site | null> => {

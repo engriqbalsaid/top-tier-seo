@@ -5,7 +5,7 @@ import { SetupNotice } from "@/components/setup-notice";
 import { Badge } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { supabaseConfigured } from "@/lib/env";
-import { currentSite, listSites } from "@/lib/site";
+import { currentSite, loadSites } from "@/lib/site";
 
 // Every signed-in page is rendered per request: the layout checks the session and role on each request,
 // so nothing under (app) may be prerendered at build time.
@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   if (!supabaseConfigured()) return <SetupNotice />;
   const { user, profile } = await requireUser();
-  const [sites, site] = profile ? await Promise.all([listSites(), currentSite()]) : [[], null];
+  const [{ sites, error: sitesError }, site] = profile ? await Promise.all([loadSites(), currentSite()]) : [{ sites: [], error: null }, null];
   const option = (s: { id: string; short_name: string; domain: string }) => ({ id: s.id, short_name: s.short_name, domain: s.domain });
 
   const footer = (
@@ -37,8 +37,20 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       <main className="lg:ps-64">
         <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
           {profile && !site ? (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-800">
-              The website chosen earlier is no longer available. Choose a website in the menu.
+            <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-800">
+              {sitesError ? (
+                <>
+                  <p>The list of websites could not be read from the database: <code className="break-all">{sitesError}</code></p>
+                  <p>
+                    Check that SQL 13 to 16 are applied (see <code>docs/SITES.md</code>). If they are, run{" "}
+                    <code>notify pgrst, &apos;reload schema&apos;;</code> in the Supabase SQL Editor and reload this page.
+                  </p>
+                </>
+              ) : sites.length ? (
+                <p>The website chosen earlier is no longer available. Choose a website in the menu.</p>
+              ) : (
+                <p>No websites are visible to your account. Check that SQL 13 to 16 are applied (see <code>docs/SITES.md</code>).</p>
+              )}
             </div>
           ) : profile ? children : (
             <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-sm text-red-700">
