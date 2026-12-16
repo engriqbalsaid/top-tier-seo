@@ -74,7 +74,8 @@ function Brand({ site }: { site: SiteOption | null }) {
 /** Chooses the website every page works on; the choice is kept in a cookie by the switchSite action. */
 function SiteSwitcher({ sites, current }: { sites: SiteOption[]; current: SiteOption | null }) {
   const pathname = usePathname();
-  if (sites.length < 2) return null;
+  // one website: nothing to choose, unless the chosen one is gone and the menu is the way back
+  if (!sites.length || (sites.length < 2 && current)) return null;
   return (
     <form action={switchSite} className="px-5 pb-4">
       <input type="hidden" name="from" value={pathname} />
