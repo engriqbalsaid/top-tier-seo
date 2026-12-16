@@ -6,6 +6,7 @@ import { currentSite } from "@/lib/site";
 import { integrationStatus } from "@/lib/env";
 import { formatDubai } from "@/lib/utils";
 import { RUNNABLE_TASKS } from "@/lib/run-in-app";
+import { PUBLISHING_TASKS } from "@/lib/runner/sites";
 import { FAILURE_KINDS, groupFailures, type FailedRun, type FailureKind } from "@/lib/runner/failures";
 import { AutomationForm, RoleForm, RunNow, SettingsForm, TaskToggle, type AutomationValues, type SettingsValues } from "./forms";
 
@@ -70,7 +71,9 @@ export default async function SettingsPage() {
 
         {settings && "automation_mode" in settings && (
           <Card id="automation">
-            <CardHeader title="Automation" description="Fix pages and add internal links on the website automatically, every night." />
+            <CardHeader title="Automation" description={site && !site.publishing_enabled
+              ? `Not available for ${site.name} yet: publishing changes to this website from the dashboard is not set up.`
+              : "Fix pages and add internal links on the website automatically, every night."} />
             <CardBody>
               <AutomationForm canEdit={isAdmin} values={{ automation_mode: settings.automation_mode as AutomationValues["automation_mode"],
                 automation_daily_pages: Number(settings.automation_daily_pages), automation_score_threshold: Number(settings.automation_score_threshold), automation_opportunities: settings.automation_opportunities !== false }} />
@@ -115,6 +118,9 @@ export default async function SettingsPage() {
                     <td className="px-5 py-3">
                       <p className="font-medium text-ink-900">{t.description}</p>
                       <code className="text-xs text-ink-500">{t.task_key}</code>
+                      {site && !site.publishing_enabled && PUBLISHING_TASKS.has(t.task_key) && (
+                        <p className="mt-1 text-xs text-amber-700">Skipped for this website until publishing is set up.</p>
+                      )}
                     </td>
                     <td className="px-5 py-3"><code className="text-xs">{t.schedule}</code></td>
                     <td className="max-w-md px-5 py-3 text-ink-600">

@@ -54,6 +54,16 @@ describe("page analysis", () => {
     for (const code of Object.keys(codes)) expect(ISSUE_INFO[code], code).toBeDefined();
   });
 
+  it("asks for hreflang links only on a website published in more than one language", () => {
+    const html = `<html lang="en"><head><title>AC repair in Dubai by certified technicians</title></head><body><h1>AC repair</h1></body></html>`;
+    const page = { url: `${SITE}/services/ac`, locale: "en" as const, page_type: "service" };
+    const codes = (bilingual?: boolean) => analyzePage(html, page, fetchInfo(), SITE, bilingual === undefined ? undefined : { bilingual }).issues.map((i) => i.code);
+    expect(codes()).toContain("hreflang_missing");
+    expect(codes(true)).toContain("hreflang_missing");
+    expect(codes(false)).not.toContain("hreflang_missing");
+    expect(codes(false)).not.toContain("hreflang_xdefault_missing");
+  });
+
   it("flags website link markup that visitors can see", () => {
     const html = `<html lang="en"><head><title>False Ceiling Design and Installation | Top Tier</title></head><body><main><h1>False ceilings</h1>
       <p>We leave the surface smooth, so our [[painting team|/services/painting]] or yours can paint it.</p></main></body></html>`;

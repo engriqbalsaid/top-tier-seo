@@ -27,6 +27,11 @@ export function cronAuthorized(authorization: string | null, secret: string | un
  * Call it from a Server Function or Route Handler (the request headers give the app's address).
  */
 export function runTaskInBackground(siteId: string, taskKey: string, trigger: "api" | "manual", params?: Record<string, unknown>) {
+  runTaskForSitesInBackground([siteId], taskKey, trigger, params);
+}
+
+/** Like runTaskInBackground, for several websites one after the other (the cron endpoint without a site). */
+export function runTaskForSitesInBackground(siteIds: string[], taskKey: string, trigger: "api" | "manual", params?: Record<string, unknown>) {
   after(async () => {
     let stop = () => {};
     try {
@@ -35,13 +40,17 @@ export function runTaskInBackground(siteId: string, taskKey: string, trigger: "a
       else jsonLog("keep_alive_off", { task: taskKey, reason: "APP_URL is not set and the request address is unknown" });
     } catch { /* never block the job */ }
     try {
-      const outcome = await runTask(createAdminClient(siteId), {
-        taskKey, dryRun: false, force: true, maxMinutes: Math.min(Number(process.env.RUNNER_MAX_MINUTES ?? 25) || 25, 28),
-        host: "web-app", log: jsonLog, trigger, params,
-      });
-      jsonLog("in_app_run_finished", { task: taskKey, status: outcome.status, summary: outcome.summary });
-    } catch (e) {
-      jsonLog("in_app_run_failed", { task: taskKey, message: (e as Error).message });
+      for (const siteId of siteIds) {
+        try {
+          const outcome = await runTask(createAdminClient(siteId), {
+            taskKey, dryRun: false, force: true, maxMinutes: Math.min(Number(process.env.RUNNER_MAX_MINUTES ?? 25) || 25, 28),
+            host: "web-app", log: (event, data = {}) => jsonLog(event, { site: siteId, ...data }), trigger, params,
+          });
+          jsonLog("in_app_run_finished", { task: taskKey, site: siteId, status: outcome.status, summary: outcome.summary });
+        } catch (e) {
+          jsonLog("in_app_run_failed", { task: taskKey, site: siteId, message: (e as Error).message });
+        }
+      }
     } finally {
       stop();
     }

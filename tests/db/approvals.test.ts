@@ -97,7 +97,7 @@ describe("change requests", () => {
   });
 
   it("have a scheduled job", async () => {
-    expect(await q("select module, enabled from public.scheduled_tasks where task_key = 'change_requests'")).toEqual([{ module: "approvals", enabled: false }]);
+    expect(await q("select module, enabled from public.scheduled_tasks where company_id = public.default_company_id() and task_key = 'change_requests'")).toEqual([{ module: "approvals", enabled: false }]);
   });
 });
 

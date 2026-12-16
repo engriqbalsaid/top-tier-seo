@@ -5,7 +5,8 @@ import { z } from "zod";
 import { requireRole } from "@/lib/auth";
 import { fieldErrors, roleChangeSchema, settingsSchema, taskToggleSchema } from "@/lib/schemas";
 import type { ActionState } from "./types";
-import { currentSiteId } from "@/lib/site";
+import { PUBLISHING_TASKS } from "@/lib/runner/sites";
+import { currentSiteId, publishingBlocked } from "@/lib/site";
 
 /** Same as start_run's p_stale_minutes default (core functions migration). */
 const STALE_RUN_MINUTES = 35;
@@ -51,6 +52,10 @@ export async function toggleScheduledTask(_: ActionState, formData: FormData): P
   if (error) return { ok: false, message: error };
   const parsed = taskToggleSchema.safeParse(Object.fromEntries(formData));
   if (!parsed.success) return { ok: false, message: "Invalid request." };
+  if (parsed.data.enabled && PUBLISHING_TASKS.has(parsed.data.task_key)) {
+    const blocked = await publishingBlocked();
+    if (blocked) return { ok: false, message: blocked };
+  }
   const { error: dbErr, count } = await supabase
     .from("scheduled_tasks")
     .update({ enabled: parsed.data.enabled }, { count: "exact" })
@@ -70,6 +75,10 @@ export async function runTaskNow(_: ActionState, formData: FormData): Promise<Ac
   const { RUNNABLE_TASKS, runTaskInBackground } = await import("@/lib/run-in-app");
   const task = String(formData.get("task_key") ?? "");
   if (!RUNNABLE_TASKS.includes(task)) return { ok: false, message: "This job is not available yet." };
+  if (PUBLISHING_TASKS.has(task)) {
+    const blocked = await publishingBlocked();
+    if (blocked) return { ok: false, message: blocked };
+  }
   const { data: t } = await supabase.from("scheduled_tasks").select("module").eq("task_key", task).maybeSingle();
   // A run still marked "running" after STALE_RUN_MINUTES was cut off (e.g. the web process restarted) and will
   // never finish; start_run closes it as "timeout" when the next run starts, so it must not block "Run now".
@@ -96,6 +105,10 @@ export async function updateAutomation(_: ActionState, formData: FormData): Prom
   if (error) return { ok: false, message: error };
   const parsed = automationSchema.safeParse(Object.fromEntries(formData));
   if (!parsed.success) return { ok: false, message: "Please correct the highlighted fields.", fieldErrors: fieldErrors(parsed.error) };
+  if (parsed.data.automation_mode !== "off") {
+    const blocked = await publishingBlocked();
+    if (blocked) return { ok: false, message: blocked };
+  }
   const { error: dbErr, count } = await supabase.from("seo_settings").update({ ...parsed.data, updated_by: user.id }, { count: "exact" }).eq("company_id", await currentSiteId());
   if (dbErr) return { ok: false, message: dbError(dbErr) };
   if (!count) return { ok: false, message: "You do not have permission to do that." };

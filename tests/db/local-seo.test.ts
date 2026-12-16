@@ -108,7 +108,7 @@ describe("Local SEO: NAP consistency and settings", () => {
   });
 
   it("adds the two jobs, switched off, and the usage provider", async () => {
-    const jobs = await q<{ task_key: string; enabled: boolean; module: string }>("select task_key, enabled, module from public.scheduled_tasks where task_key in ('gbp_sync', 'nap_check') order by task_key");
+    const jobs = await q<{ task_key: string; enabled: boolean; module: string }>("select task_key, enabled, module from public.scheduled_tasks where company_id = public.default_company_id() and task_key in ('gbp_sync', 'nap_check') order by task_key");
     expect(jobs).toEqual([{ task_key: "gbp_sync", enabled: false, module: "local_seo" }, { task_key: "nap_check", enabled: false, module: "local_seo" }]);
     await svc(() => q("select public.record_api_usage('google_gbp', 'business_profile', 3, 0, 0)"));
   });

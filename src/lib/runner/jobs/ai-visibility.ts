@@ -2,9 +2,8 @@ import { AiConfigError, assertBudget, BudgetExceededError, claudeClient, recordA
 import { analyzeAnswer, askWithSearch, hasBusinessSchema, robotsAiAccess, type Brand, type Competitor } from "@/lib/ai/visibility";
 import { assignPromptTargets, promptStatuses, STATUS_LABEL } from "@/lib/ai/visibility-targets";
 import type { TaskContext, TaskHandler } from "../tasks";
+import { brandNames, runnerSite } from "../sites";
 import { loadSettings, numParam } from "./common";
-
-const BRAND_NAMES = ["Top Tier Technical Services", "Top Tier Technical", "TopTier", "Top Tier", "توب تير"];
 
 /** The website's AI readiness: llms.txt, AI crawler rules in robots.txt, business structured data on the home pages. */
 async function readiness(ctx: TaskContext, origin: string) {
@@ -58,7 +57,7 @@ export const aiVisibility: TaskHandler = async (ctx) => {
   ]);
   const list = (prompts ?? []) as { id: string; prompt: string; locale: string }[];
   counts.questions = list.length;
-  const brand: Brand = { domain: site.hostname.replace(/^www\./, ""), names: BRAND_NAMES };
+  const brand: Brand = { domain: site.hostname.replace(/^www\./, ""), names: brandNames(await runnerSite(ctx.db, ctx.siteId)) };
   const competitors = (comps ?? []) as Competitor[];
 
   let client;

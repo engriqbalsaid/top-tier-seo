@@ -24010,12 +24010,12 @@ function betaBashTool(ctx) {
         }
         session ?? (session = new BashSession(ctx.workdir, ctx.env));
         try {
-          const { output: output2, exitCode } = await session.exec(command, {
+          const { output: output2, exitCode: exitCode2 } = await session.exec(command, {
             timeoutMs: timeout_ms ?? BASH_DEFAULT_TIMEOUT_MS,
             signal: context2?.signal
           });
-          if (exitCode !== 0)
-            throw new ToolError(output2 || `exit ${exitCode}`);
+          if (exitCode2 !== 0)
+            throw new ToolError(output2 || `exit ${exitCode2}`);
           return output2;
         } catch (e) {
           if (e instanceof ToolError)
@@ -24622,13 +24622,13 @@ var init_node2 = __esm({
           }
           const tail = __classPrivateFieldGet2(this, _BashSession_buf, "f").slice(idx + sentinel2.length);
           const m = tail.match(/^(-?\d+)/);
-          const exitCode = m ? parseInt(m[1], 10) : -1;
+          const exitCode2 = m ? parseInt(m[1], 10) : -1;
           let out = __classPrivateFieldGet2(this, _BashSession_buf, "f").slice(0, idx).replace(ANSI_RE, "").replace(/\n+$/, "");
           if (__classPrivateFieldGet2(this, _BashSession_truncated, "f")) {
             out = `[output truncated]
 ${out}`;
           }
-          return { output: out, exitCode };
+          return { output: out, exitCode: exitCode2 };
         }
         close() {
           if (__classPrivateFieldGet2(this, _BashSession_closed, "f"))
@@ -87315,7 +87315,7 @@ import path4 from "node:path";
 var ConfigError = class extends Error {
 };
 function parseArgs(argv) {
-  const args = { mode: "task", task: null, dryRun: false, force: false };
+  const args = { mode: "task", task: null, dryRun: false, force: false, site: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dry-run") args.dryRun = true;
@@ -87330,6 +87330,10 @@ function parseArgs(argv) {
       const v = argv[++i];
       if (!v || !/^[a-z0-9_]+$/.test(v)) throw new ConfigError("--task needs a task key such as gsc_sync");
       args.task = v;
+    } else if (a === "--site") {
+      const v = argv[++i];
+      if (!v || !/^[a-z0-9-]+$/.test(v)) throw new ConfigError("--site needs a site slug such as top-tier (or all)");
+      args.site = v;
     } else throw new ConfigError(`Unknown argument "${a}"`);
   }
   if (args.mode === "task" && !args.task) throw new ConfigError("Missing --task <task_key> (or use --db-test / --print-deploy-info)");
@@ -87396,6 +87400,169 @@ async function sendEmail(fetchImpl, env, to, subject, html3) {
   if (!res.ok) throw new Error(`Resend ${res.status}: ${(await res.text()).slice(0, 200)}`);
 }
 var esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+// src/lib/github/app.ts
+import { createSign } from "node:crypto";
+var REPO_OWNER = "engriqbalsaid";
+var REPO_NAME = "top-tier";
+var BASE_BRANCH = "main";
+var API = "https://api.github.com";
+var GitHubConfigError = class extends Error {
+};
+var GitHubApiError = class extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+  status;
+};
+function githubConfigFromEnv(env) {
+  const appId = env.GITHUB_APP_ID?.trim(), b64 = env.GITHUB_APP_PRIVATE_KEY_B64?.trim(), installationId = env.GITHUB_APP_INSTALLATION_ID?.trim();
+  if (!appId || !b64 || !installationId) throw new GitHubConfigError("GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_B64 and GITHUB_APP_INSTALLATION_ID must be set");
+  const privateKey = Buffer.from(b64, "base64").toString("utf8");
+  if (!privateKey.includes("PRIVATE KEY")) throw new GitHubConfigError("GITHUB_APP_PRIVATE_KEY_B64 is not a base64-encoded PEM private key");
+  return { appId, privateKey, installationId };
+}
+var b64url = (v) => Buffer.from(v).toString("base64url");
+function appJwt(cfg, nowSeconds = Math.floor(Date.now() / 1e3)) {
+  const head3 = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const body = b64url(JSON.stringify({ iat: nowSeconds - 60, exp: nowSeconds + 540, iss: cfg.appId }));
+  const sig = createSign("RSA-SHA256").update(`${head3}.${body}`).sign(cfg.privateKey);
+  return `${head3}.${body}.${b64url(sig)}`;
+}
+async function gh(fetchImpl, token, method, path5, body, signal) {
+  const res = await fetchImpl(`${API}${path5}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${token}`,
+      accept: "application/vnd.github+json",
+      "x-github-api-version": "2022-11-28",
+      "user-agent": "TopTierSEO-Dashboard",
+      ...body === void 0 ? {} : { "content-type": "application/json" }
+    },
+    body: body === void 0 ? void 0 : JSON.stringify(body),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(3e4)]) : AbortSignal.timeout(3e4)
+  });
+  const text3 = await res.text();
+  if (!res.ok) {
+    let message = text3.slice(0, 300);
+    try {
+      message = JSON.parse(text3).message ?? message;
+    } catch {
+    }
+    throw new GitHubApiError(res.status, `GitHub ${res.status} ${method} ${path5.split("?")[0]}: ${message}`);
+  }
+  return text3 ? JSON.parse(text3) : void 0;
+}
+var encRef = (ref) => ref.split("/").map(encodeURIComponent).join("/");
+async function websiteRepo(env, fetchImpl = fetch, signal) {
+  const cfg = githubConfigFromEnv(env);
+  const { token } = await gh(
+    fetchImpl,
+    appJwt(cfg),
+    "POST",
+    `/app/installations/${encodeURIComponent(cfg.installationId)}/access_tokens`,
+    { repositories: [REPO_NAME], permissions: { contents: "write", pull_requests: "write" } },
+    signal
+  );
+  const repo = `/repos/${REPO_OWNER}/${REPO_NAME}`;
+  const call = (method, path5, body) => gh(fetchImpl, token, method, `${repo}${path5}`, body, signal);
+  return {
+    async branchSha(branch) {
+      try {
+        return (await call("GET", `/git/ref/heads/${encodeURIComponent(branch)}`)).object.sha;
+      } catch (e) {
+        if (e instanceof GitHubApiError && e.status === 404) return null;
+        throw e;
+      }
+    },
+    async createBranch(branch, fromSha) {
+      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
+      await call("POST", "/git/refs", { ref: `refs/heads/${branch}`, sha: fromSha });
+    },
+    /** File text and blob sha on a branch, or null if the file does not exist. Files over 1 MB are read raw. */
+    async readFile(path5, ref) {
+      try {
+        const f = await call("GET", `/contents/${path5}?ref=${encodeURIComponent(ref)}`);
+        if (f.encoding === "base64") return { text: Buffer.from(f.content, "base64").toString("utf8"), sha: f.sha };
+        const res = await fetchImpl(`${API}${repo}/contents/${path5}?ref=${encodeURIComponent(ref)}`, {
+          headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github.raw", "x-github-api-version": "2022-11-28", "user-agent": "TopTierSEO-Dashboard" },
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6e4)]) : AbortSignal.timeout(6e4)
+        });
+        if (!res.ok) throw new GitHubApiError(res.status, `GitHub ${res.status} GET /contents/${path5} (raw)`);
+        return { text: await res.text(), sha: f.sha };
+      } catch (e) {
+        if (e instanceof GitHubApiError && e.status === 404) return null;
+        throw e;
+      }
+    },
+    /** Paths of the files directly inside the given folders on a branch (with `deep`, in their sub-folders too). */
+    async listFiles(ref, folders, deep = false) {
+      const tree = await call("GET", `/git/trees/${encodeURIComponent(ref)}?recursive=1`);
+      return tree.tree.filter((t) => t.type === "blob" && folders.some((f) => t.path.startsWith(`${f}/`) && (deep || !t.path.slice(f.length + 1).includes("/")))).map((t) => t.path);
+    },
+    async writeFile(path5, branch, text3, message, sha) {
+      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
+      await call("PUT", `/contents/${path5}`, { message, branch, content: Buffer.from(text3, "utf8").toString("base64"), ...sha ? { sha } : {} });
+    },
+    async openPull(head3, title, body) {
+      const existing = await call("GET", `/pulls?state=open&head=${encodeURIComponent(`${REPO_OWNER}:${head3}`)}`);
+      if (existing.length) return existing[0];
+      return call("POST", "/pulls", { title, head: head3, base: BASE_BRANCH, body, maintainer_can_modify: true });
+    },
+    getPull: (n) => call("GET", `/pulls/${n}`),
+    /** Commits on `head` that are not on `base` (oldest first), with who made them. */
+    async branchCommits(base, head3) {
+      const r = await call(
+        "GET",
+        `/compare/${encRef(base)}...${encRef(head3)}`
+      );
+      return r.commits.map((c) => ({ sha: c.sha, merge: c.parents.length > 1, login: c.author?.login ?? null, bot: c.author?.type === "Bot", message: c.commit.message.split("\n")[0] }));
+    },
+    /** Points a dashboard branch at another commit (force). Never main. */
+    async resetBranch(branch, sha) {
+      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
+      await call("PATCH", `/git/refs/heads/${encRef(branch)}`, { sha, force: true });
+    },
+    /** The checks (GitHub Actions jobs) on a commit. Needs the App's "Checks: Read-only" permission. */
+    async checkRuns(sha) {
+      return (await call("GET", `/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`)).check_runs;
+    },
+    /** Merges a pull request, only if its head is still `sha` (so nothing pushed after the checks gets merged unchecked). */
+    async mergePull(n, sha, title) {
+      await call("PUT", `/pulls/${n}/merge`, { sha, merge_method: "merge", commit_title: title });
+    }
+  };
+}
+
+// src/lib/runner/sites.ts
+var COLUMNS = "id, slug, name, short_name, brand_names, publishing_enabled, github_repo";
+var PUBLISHING_TASKS = /* @__PURE__ */ new Set(["change_requests", "auto_optimize"]);
+async function listRunnerSites(db) {
+  const { data: data2, error: error62 } = await db.from("companies").select(COLUMNS).order("sort_order").order("name");
+  if (error62) throw new Error(`Could not read the websites: ${error62.message}`);
+  return data2 ?? [];
+}
+async function runnerSite(db, siteId) {
+  const { data: data2, error: error62 } = await db.from("companies").select(COLUMNS).eq("id", siteId).maybeSingle();
+  if (error62) throw new Error(`Could not read the website: ${error62.message}`);
+  return data2 ?? null;
+}
+function pickSites(sites, wanted) {
+  const w = wanted?.trim().toLowerCase();
+  if (!w || w === "all") return sites;
+  const one = sites.find((s) => s.slug === w || s.id === w);
+  if (!one) throw new Error(`Unknown site "${wanted}". Use one of: all, ${sites.map((s) => s.slug).join(", ")}`);
+  return [one];
+}
+function canPublish(site) {
+  return !!site?.publishing_enabled && site.github_repo === `${REPO_OWNER}/${REPO_NAME}`;
+}
+function brandNames(site) {
+  const names = (site?.brand_names ?? []).map((n) => n.trim()).filter(Boolean);
+  if (names.length) return names;
+  return [site?.name, site?.short_name].filter((n) => !!n?.trim());
+}
 
 // src/lib/runner/failures.ts
 var FAILURE_KINDS = {
@@ -87511,11 +87678,13 @@ async function maybeAlert(d, taskKey, runId) {
     else if (!to.length) note = "Not emailed: no report recipients in Settings.";
     else {
       try {
+        const site = await runnerSite(d.db, d.siteId).catch(() => null);
+        const name = site?.short_name ?? site?.name ?? null;
         await sendEmail(
           d.fetch,
           d.env,
           to,
-          `SEO job failing: ${task?.description ?? taskKey}`.slice(0, 180),
+          `SEO job failing${name ? ` (${name})` : ""}: ${task?.description ?? taskKey}`.slice(0, 180),
           alertEmailHtml({ key: taskKey, description: task?.description ?? null }, recent, kind, d.env.APP_URL)
         );
         emailed = true;
@@ -87542,7 +87711,7 @@ async function maybeAlert(d, taskKey, runId) {
 }
 
 // src/lib/google/auth.ts
-import { createSign } from "node:crypto";
+import { createSign as createSign2 } from "node:crypto";
 var SCOPES = {
   searchConsole: "https://www.googleapis.com/auth/webmasters.readonly",
   /** Read-write Search Console scope: needed only to submit sitemaps (the service account needs Full or Owner permission). */
@@ -87567,18 +87736,18 @@ function serviceAccountFromEnv(env) {
   }
   return { client_email: parsed.client_email, private_key: parsed.private_key, token_uri: parsed.token_uri };
 }
-var b64url = (v) => Buffer.from(v).toString("base64url");
+var b64url2 = (v) => Buffer.from(v).toString("base64url");
 function signAssertion(sa, scope, nowSeconds = Math.floor(Date.now() / 1e3)) {
-  const header = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-  const claims = b64url(JSON.stringify({
+  const header = b64url2(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const claims = b64url2(JSON.stringify({
     iss: sa.client_email,
     scope,
     aud: sa.token_uri ?? "https://oauth2.googleapis.com/token",
     iat: nowSeconds,
     exp: nowSeconds + 3600
   }));
-  const signature = createSign("RSA-SHA256").update(`${header}.${claims}`).sign(sa.private_key);
-  return `${header}.${claims}.${b64url(signature)}`;
+  const signature = createSign2("RSA-SHA256").update(`${header}.${claims}`).sign(sa.private_key);
+  return `${header}.${claims}.${b64url2(signature)}`;
 }
 function tokenProvider(sa, scope, fetchImpl = fetch) {
   let cached2 = null;
@@ -87781,7 +87950,7 @@ function queryLocale(q) {
 
 // src/lib/runner/jobs/common.ts
 async function loadSettings(db, siteId) {
-  const { data: data2, error: error62 } = await db.from("seo_settings").select("site_url, gsc_site_url, ga4_property_id").eq("company_id", siteId).maybeSingle();
+  const { data: data2, error: error62 } = await db.from("seo_settings").select("site_url, gsc_site_url, ga4_property_id, locales").eq("company_id", siteId).maybeSingle();
   if (error62 || !data2) throw new Error(`Could not read settings: ${error62?.message ?? "no settings row"}`);
   return data2;
 }
@@ -87988,13 +88157,13 @@ var ga4Sync = async (ctx) => {
 };
 
 // src/lib/google/gsc.ts
-var API = "https://searchconsole.googleapis.com";
+var API2 = "https://searchconsole.googleapis.com";
 var PAGE_SIZE2 = 25e3;
 async function searchAnalytics(o, startDate, endDate, dimensions, maxRows = 5e5) {
   const out = [];
   for (let startRow = 0; startRow < maxRows; startRow += PAGE_SIZE2) {
     const res = await googleJson({
-      url: `${API}/webmasters/v3/sites/${encodeURIComponent(o.siteUrl)}/searchAnalytics/query`,
+      url: `${API2}/webmasters/v3/sites/${encodeURIComponent(o.siteUrl)}/searchAnalytics/query`,
       token: o.token,
       fetchImpl: o.fetchImpl,
       signal: o.signal,
@@ -88011,7 +88180,7 @@ async function searchAnalytics(o, startDate, endDate, dimensions, maxRows = 5e5)
 }
 async function inspectUrl(o, inspectionUrl) {
   const res = await googleJson({
-    url: `${API}/v1/urlInspection/index:inspect`,
+    url: `${API2}/v1/urlInspection/index:inspect`,
     token: o.token,
     fetchImpl: o.fetchImpl,
     signal: o.signal,
@@ -88023,7 +88192,7 @@ async function inspectUrl(o, inspectionUrl) {
 }
 async function submitSitemap(o, feedpath) {
   await googleJson({
-    url: `${API}/webmasters/v3/sites/${encodeURIComponent(o.siteUrl)}/sitemaps/${encodeURIComponent(feedpath)}`,
+    url: `${API2}/webmasters/v3/sites/${encodeURIComponent(o.siteUrl)}/sitemaps/${encodeURIComponent(feedpath)}`,
     method: "PUT",
     token: o.token,
     fetchImpl: o.fetchImpl,
@@ -93362,7 +93531,6 @@ async function assignPromptTargets(db) {
 }
 
 // src/lib/runner/jobs/ai-visibility.ts
-var BRAND_NAMES = ["Top Tier Technical Services", "Top Tier Technical", "TopTier", "Top Tier", "\u062A\u0648\u0628 \u062A\u064A\u0631"];
 async function readiness(ctx, origin) {
   const get4 = async (path5) => {
     try {
@@ -93407,7 +93575,7 @@ var aiVisibility = async (ctx) => {
   ]);
   const list = prompts ?? [];
   counts.questions = list.length;
-  const brand = { domain: site.hostname.replace(/^www\./, ""), names: BRAND_NAMES };
+  const brand = { domain: site.hostname.replace(/^www\./, ""), names: brandNames(await runnerSite(ctx.db, ctx.siteId)) };
   const competitors = comps ?? [];
   let client;
   if (max > 0) try {
@@ -129378,140 +129546,6 @@ AI answers do not cite this page yet for: ${input2.aiQuestions.join(" \xB7 ")}` 
   return { status: errors2.length ? did ? "partial" : "failed" : "succeeded", counts, errors: errors2.slice(0, 10), summary, costUsd: counts.cost_usd };
 };
 
-// src/lib/github/app.ts
-import { createSign as createSign2 } from "node:crypto";
-var REPO_OWNER = "engriqbalsaid";
-var REPO_NAME = "top-tier";
-var BASE_BRANCH = "main";
-var API2 = "https://api.github.com";
-var GitHubConfigError = class extends Error {
-};
-var GitHubApiError = class extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-  status;
-};
-function githubConfigFromEnv(env) {
-  const appId = env.GITHUB_APP_ID?.trim(), b64 = env.GITHUB_APP_PRIVATE_KEY_B64?.trim(), installationId = env.GITHUB_APP_INSTALLATION_ID?.trim();
-  if (!appId || !b64 || !installationId) throw new GitHubConfigError("GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_B64 and GITHUB_APP_INSTALLATION_ID must be set");
-  const privateKey = Buffer.from(b64, "base64").toString("utf8");
-  if (!privateKey.includes("PRIVATE KEY")) throw new GitHubConfigError("GITHUB_APP_PRIVATE_KEY_B64 is not a base64-encoded PEM private key");
-  return { appId, privateKey, installationId };
-}
-var b64url2 = (v) => Buffer.from(v).toString("base64url");
-function appJwt(cfg, nowSeconds = Math.floor(Date.now() / 1e3)) {
-  const head3 = b64url2(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-  const body = b64url2(JSON.stringify({ iat: nowSeconds - 60, exp: nowSeconds + 540, iss: cfg.appId }));
-  const sig = createSign2("RSA-SHA256").update(`${head3}.${body}`).sign(cfg.privateKey);
-  return `${head3}.${body}.${b64url2(sig)}`;
-}
-async function gh(fetchImpl, token, method, path5, body, signal) {
-  const res = await fetchImpl(`${API2}${path5}`, {
-    method,
-    headers: {
-      authorization: `Bearer ${token}`,
-      accept: "application/vnd.github+json",
-      "x-github-api-version": "2022-11-28",
-      "user-agent": "TopTierSEO-Dashboard",
-      ...body === void 0 ? {} : { "content-type": "application/json" }
-    },
-    body: body === void 0 ? void 0 : JSON.stringify(body),
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(3e4)]) : AbortSignal.timeout(3e4)
-  });
-  const text3 = await res.text();
-  if (!res.ok) {
-    let message = text3.slice(0, 300);
-    try {
-      message = JSON.parse(text3).message ?? message;
-    } catch {
-    }
-    throw new GitHubApiError(res.status, `GitHub ${res.status} ${method} ${path5.split("?")[0]}: ${message}`);
-  }
-  return text3 ? JSON.parse(text3) : void 0;
-}
-var encRef = (ref) => ref.split("/").map(encodeURIComponent).join("/");
-async function websiteRepo(env, fetchImpl = fetch, signal) {
-  const cfg = githubConfigFromEnv(env);
-  const { token } = await gh(
-    fetchImpl,
-    appJwt(cfg),
-    "POST",
-    `/app/installations/${encodeURIComponent(cfg.installationId)}/access_tokens`,
-    { repositories: [REPO_NAME], permissions: { contents: "write", pull_requests: "write" } },
-    signal
-  );
-  const repo = `/repos/${REPO_OWNER}/${REPO_NAME}`;
-  const call = (method, path5, body) => gh(fetchImpl, token, method, `${repo}${path5}`, body, signal);
-  return {
-    async branchSha(branch) {
-      try {
-        return (await call("GET", `/git/ref/heads/${encodeURIComponent(branch)}`)).object.sha;
-      } catch (e) {
-        if (e instanceof GitHubApiError && e.status === 404) return null;
-        throw e;
-      }
-    },
-    async createBranch(branch, fromSha) {
-      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
-      await call("POST", "/git/refs", { ref: `refs/heads/${branch}`, sha: fromSha });
-    },
-    /** File text and blob sha on a branch, or null if the file does not exist. Files over 1 MB are read raw. */
-    async readFile(path5, ref) {
-      try {
-        const f = await call("GET", `/contents/${path5}?ref=${encodeURIComponent(ref)}`);
-        if (f.encoding === "base64") return { text: Buffer.from(f.content, "base64").toString("utf8"), sha: f.sha };
-        const res = await fetchImpl(`${API2}${repo}/contents/${path5}?ref=${encodeURIComponent(ref)}`, {
-          headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github.raw", "x-github-api-version": "2022-11-28", "user-agent": "TopTierSEO-Dashboard" },
-          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6e4)]) : AbortSignal.timeout(6e4)
-        });
-        if (!res.ok) throw new GitHubApiError(res.status, `GitHub ${res.status} GET /contents/${path5} (raw)`);
-        return { text: await res.text(), sha: f.sha };
-      } catch (e) {
-        if (e instanceof GitHubApiError && e.status === 404) return null;
-        throw e;
-      }
-    },
-    /** Paths of the files directly inside the given folders on a branch (with `deep`, in their sub-folders too). */
-    async listFiles(ref, folders, deep = false) {
-      const tree = await call("GET", `/git/trees/${encodeURIComponent(ref)}?recursive=1`);
-      return tree.tree.filter((t) => t.type === "blob" && folders.some((f) => t.path.startsWith(`${f}/`) && (deep || !t.path.slice(f.length + 1).includes("/")))).map((t) => t.path);
-    },
-    async writeFile(path5, branch, text3, message, sha) {
-      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
-      await call("PUT", `/contents/${path5}`, { message, branch, content: Buffer.from(text3, "utf8").toString("base64"), ...sha ? { sha } : {} });
-    },
-    async openPull(head3, title, body) {
-      const existing = await call("GET", `/pulls?state=open&head=${encodeURIComponent(`${REPO_OWNER}:${head3}`)}`);
-      if (existing.length) return existing[0];
-      return call("POST", "/pulls", { title, head: head3, base: BASE_BRANCH, body, maintainer_can_modify: true });
-    },
-    getPull: (n) => call("GET", `/pulls/${n}`),
-    /** Commits on `head` that are not on `base` (oldest first), with who made them. */
-    async branchCommits(base, head3) {
-      const r = await call(
-        "GET",
-        `/compare/${encRef(base)}...${encRef(head3)}`
-      );
-      return r.commits.map((c) => ({ sha: c.sha, merge: c.parents.length > 1, login: c.author?.login ?? null, bot: c.author?.type === "Bot", message: c.commit.message.split("\n")[0] }));
-    },
-    /** Points a dashboard branch at another commit (force). Never main. */
-    async resetBranch(branch, sha) {
-      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
-      await call("PATCH", `/git/refs/heads/${encRef(branch)}`, { sha, force: true });
-    },
-    /** The checks (GitHub Actions jobs) on a commit. Needs the App's "Checks: Read-only" permission. */
-    async checkRuns(sha) {
-      return (await call("GET", `/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`)).check_runs;
-    },
-    /** Merges a pull request, only if its head is still `sha` (so nothing pushed after the checks gets merged unchecked). */
-    async mergePull(n, sha, title) {
-      await call("PUT", `/pulls/${n}/merge`, { sha, merge_method: "merge", commit_title: title });
-    }
-  };
-}
-
 // src/lib/audit/analyze.ts
 import { createHash } from "node:crypto";
 var sameUrl = (a, b) => a.replace(/\/$/, "") === b.replace(/\/$/, "");
@@ -129537,7 +129571,7 @@ function schemaTypes(raw) {
   }
   return { types: [...types].sort(), invalid };
 }
-function analyzePage(html3, page, fetch3, siteOrigin) {
+function analyzePage(html3, page, fetch3, siteOrigin, o = {}) {
   const $2 = load(html3);
   const issues = [];
   const add2 = (code, severity, details) => issues.push({ code, severity, details });
@@ -129603,8 +129637,10 @@ function analyzePage(html3, page, fetch3, siteOrigin) {
   if (h1.length === 0) add2("h1_missing", "warning");
   else if (h1.length > 1) add2("h1_multiple", "info", { count: h1.length });
   const other = page.locale === "en" ? "ar" : "en";
-  if (!Object.keys(hreflang).some((k) => k.toLowerCase().startsWith(other))) add2("hreflang_missing", "warning");
-  else if (!hreflang["x-default"]) add2("hreflang_xdefault_missing", "info");
+  if (o.bilingual !== false) {
+    if (!Object.keys(hreflang).some((k) => k.toLowerCase().startsWith(other))) add2("hreflang_missing", "warning");
+    else if (!hreflang["x-default"]) add2("hreflang_xdefault_missing", "info");
+  }
   if (page.locale === "ar" ? !(htmlLang?.startsWith("ar") && htmlDir === "rtl") : !htmlLang?.startsWith("en")) {
     add2("lang_mismatch", "warning", { lang: htmlLang, dir: htmlDir });
   }
@@ -131727,10 +131763,10 @@ async function gatherReportData(db, kind, now) {
     ai_spend_this_month: ai.data
   };
 }
-function reportEmailHtml(kind, period, s, appUrl) {
+function reportEmailHtml(kind, period, s, appUrl, siteName) {
   const list = (title, items, color) => items.length ? `<h3 style="margin:20px 0 6px;font-size:15px;color:${color}">${title}</h3><ul style="margin:0;padding-left:20px">${items.map((i) => `<li style="margin:4px 0">${esc(i)}</li>`).join("")}</ul>` : "";
   return `<div style="font-family:Arial,sans-serif;max-width:620px;margin:auto;color:#1a1819;line-height:1.5">
-<p style="font-size:12px;color:#6e6767;margin:0">Top Tier SEO \xB7 ${kind === "daily" ? "Daily" : "Weekly"} report \xB7 ${esc(period.start)}${period.start !== period.end ? ` \u2013 ${esc(period.end)}` : ""}</p>
+<p style="font-size:12px;color:#6e6767;margin:0">Top Tier SEO \xB7 ${siteName ? `${esc(siteName)} \xB7 ` : ""}${kind === "daily" ? "Daily" : "Weekly"} report \xB7 ${esc(period.start)}${period.start !== period.end ? ` \u2013 ${esc(period.end)}` : ""}</p>
 <h2 style="font-size:20px;margin:8px 0 12px">${esc(s.headline)}</h2>
 ${list("Highlights", s.highlights, "#15803d")}${list("Concerns", s.concerns, "#b3001a")}${list("Next actions", s.actions, "#1a1819")}
 ${appUrl ? `<p style="margin-top:24px"><a href="${esc(appUrl)}/reports" style="color:#d4001c">Open the dashboard</a></p>` : ""}
@@ -131778,7 +131814,15 @@ ${JSON.stringify(data2)}` }]
     let delivery = { emailed: false };
     if (enabled && to.length && emailConfigured(ctx.env)) {
       try {
-        await sendEmail(ctx.fetch, ctx.env, to, `SEO ${kind} report: ${summary.headline}`.slice(0, 180), reportEmailHtml(kind, { start, end: end2 }, summary, ctx.env.APP_URL));
+        const site = await runnerSite(ctx.db, ctx.siteId).catch(() => null);
+        const name = site?.short_name ?? site?.name ?? null;
+        await sendEmail(
+          ctx.fetch,
+          ctx.env,
+          to,
+          `SEO ${kind} report${name ? ` (${name})` : ""}: ${summary.headline}`.slice(0, 180),
+          reportEmailHtml(kind, { start, end: end2 }, summary, ctx.env.APP_URL, name)
+        );
         delivery = { emailed: true, to };
       } catch (e) {
         delivery = { emailed: false, error: e.message };
@@ -131881,6 +131925,7 @@ function buildSuggestions(pages, targets, existing, o = { perTarget: 3, max: 300
 var technicalAudit = async (ctx) => {
   const settings = await loadSettings(ctx.db, ctx.siteId);
   const site = new URL(settings.site_url);
+  const bilingual = !settings.locales || settings.locales.length > 1;
   if (ctx.params.only === "old_urls") return oldUrlsOnly(ctx, site);
   const max = numParam(ctx.params, "max_pages", 200, 1, 2e3);
   const concurrency = numParam(ctx.params, "concurrency", 3, 1, 6);
@@ -131900,7 +131945,7 @@ var technicalAudit = async (ctx) => {
   const worker = async () => {
     for (let p = queue.shift(); p && !ctx.signal.aborted; p = queue.shift()) {
       try {
-        const r = await auditOne(ctx, p, site);
+        const r = await auditOne(ctx, p, site, bilingual);
         audited++;
         if (r.failed) failed++;
         opened += r.opened;
@@ -132016,7 +132061,7 @@ async function checkOldUrls(ctx, site, max, concurrency) {
   const r = data2;
   return { old_urls_checked: rows.length, old_url_issues_opened: r.opened, old_url_issues_resolved: r.resolved + r.resolved_stale };
 }
-async function auditOne(ctx, p, site) {
+async function auditOne(ctx, p, site, bilingual) {
   let issues, audit, links = null, content = null, failed = false;
   try {
     const { info, html: html3 } = await fetchOwnPage(p.url, site.hostname, { fetchImpl: ctx.fetch, signal: ctx.signal });
@@ -132036,7 +132081,7 @@ async function auditOne(ctx, p, site) {
         error: html3 ? null : info.status < 400 ? "not an HTML page" : null
       };
     } else {
-      const r2 = analyzePage(html3, p, info, site.origin);
+      const r2 = analyzePage(html3, p, info, site.origin, { bilingual });
       ({ audit, links, content, issues } = r2);
     }
   } catch (e) {
@@ -132173,6 +132218,10 @@ async function runTask(db, o) {
     o.log("task_disabled", { task: o.taskKey });
     return { status: "disabled", runId: null, summary: "Task is disabled in Settings" };
   }
+  if (PUBLISHING_TASKS.has(task.task_key) && !canPublish(await runnerSite(db, siteId))) {
+    o.log("task_not_for_site", { task: o.taskKey, site: siteId });
+    return { status: "disabled", runId: null, summary: "Publishing changes is not set up for this website yet" };
+  }
   const { data: runId, error: startErr } = await db.rpc("start_run", {
     p_module: task.module,
     p_mode: task.task_key,
@@ -132257,6 +132306,28 @@ async function runTask(db, o) {
   return { status: result.status, runId, summary: result.summary ?? "" };
 }
 
+// src/lib/runner/run-sites.ts
+async function runTaskForSites(sites, clientFor, o) {
+  const out = [];
+  for (const site of sites) {
+    const log2 = (event, data2 = {}) => o.log(event, { site: site.slug, ...data2 });
+    try {
+      out.push({ site: site.slug, ...await runTask(clientFor(site.id), { ...o, log: log2 }) });
+    } catch (e) {
+      log2("run_error", { task: o.taskKey, message: e.message });
+      out.push({ site: site.slug, status: "failed", runId: null, summary: e.message });
+    }
+  }
+  return out;
+}
+function exitCode(outcomes) {
+  const s = outcomes.map((o) => o.status);
+  if (s.some((x) => x === "failed")) return 1;
+  if (s.some((x) => x === "partial" || x === "locked" || x === "timeout")) return 3;
+  if (s.length && s.every((x) => x === "unknown_task")) return 2;
+  return 0;
+}
+
 // scripts/seo-runner.ts
 function deployInfo() {
   const script = path4.resolve(process.argv[1] ?? "scripts/seo-runner.mjs");
@@ -132269,7 +132340,7 @@ function deployInfo() {
     home,
     server_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     server_time_local: (/* @__PURE__ */ new Date()).toString(),
-    suggested_cron_command: `${process.execPath} --env-file=${home}/seo-runner.env ${script} --task <task_key> >> ${home}/seo-runner.log 2>&1`
+    suggested_cron_command: `${process.execPath} --env-file=${home}/seo-runner.env ${script} --task <task_key> [--site <site>] >> ${home}/seo-runner.log 2>&1`
   };
 }
 async function main() {
@@ -132291,28 +132362,32 @@ async function main() {
     jsonLog("config_error", { message: e.message });
     return e instanceof ConfigError ? 2 : 1;
   }
-  const db = createSiteServiceClient(cfg.supabaseUrl, cfg.serviceRoleKey, COMPANY_ID);
+  const client = (siteId) => createSiteServiceClient(cfg.supabaseUrl, cfg.serviceRoleKey, siteId);
+  let sites;
+  try {
+    sites = pickSites(await listRunnerSites(client(COMPANY_ID)), args.site);
+  } catch (e) {
+    jsonLog("config_error", { message: e.message });
+    return 2;
+  }
   if (args.mode === "db-test") {
-    const checks = await dbTest(db);
-    for (const c of checks) process.stdout.write(`${c.ok ? "\u2714" : "\u2718"} ${c.name}${c.detail ? `: ${c.detail}` : ""}
+    let ok = true;
+    for (const site of sites) {
+      process.stdout.write(`${site.name}
 `);
-    return checks.every((c) => c.ok) ? 0 : 1;
+      const checks = await dbTest(client(site.id));
+      for (const c of checks) process.stdout.write(`  ${c.ok ? "\u2714" : "\u2718"} ${c.name}${c.detail ? `: ${c.detail}` : ""}
+`);
+      ok &&= checks.every((c) => c.ok);
+    }
+    return ok ? 0 : 1;
   }
-  const outcome = await runTask(db, { taskKey: args.task, dryRun: args.dryRun, force: args.force, maxMinutes: cfg.maxMinutes, host: os2.hostname(), log: jsonLog });
-  switch (outcome.status) {
-    case "succeeded":
-    case "skipped":
-    case "disabled":
-      return 0;
-    case "partial":
-    case "locked":
-    case "timeout":
-      return 3;
-    case "unknown_task":
-      return 2;
-    default:
-      return 1;
-  }
+  const outcomes = await runTaskForSites(
+    sites,
+    client,
+    { taskKey: args.task, dryRun: args.dryRun, force: args.force, maxMinutes: cfg.maxMinutes, host: os2.hostname(), log: jsonLog }
+  );
+  return exitCode(outcomes);
 }
 main().then((code) => process.exit(code), (e) => {
   jsonLog("fatal", { message: e.message });

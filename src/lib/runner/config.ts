@@ -8,12 +8,14 @@ export interface RunnerArgs {
   task: string | null;
   dryRun: boolean;
   force: boolean;
+  /** A site slug (or "all", the default): which websites the job runs for. */
+  site: string | null;
 }
 
 export class ConfigError extends Error {}
 
 export function parseArgs(argv: string[]): RunnerArgs {
-  const args: RunnerArgs = { mode: "task", task: null, dryRun: false, force: false };
+  const args: RunnerArgs = { mode: "task", task: null, dryRun: false, force: false, site: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dry-run") args.dryRun = true;
@@ -28,6 +30,10 @@ export function parseArgs(argv: string[]): RunnerArgs {
       const v = argv[++i];
       if (!v || !/^[a-z0-9_]+$/.test(v)) throw new ConfigError("--task needs a task key such as gsc_sync");
       args.task = v;
+    } else if (a === "--site") {
+      const v = argv[++i];
+      if (!v || !/^[a-z0-9-]+$/.test(v)) throw new ConfigError("--site needs a site slug such as top-tier (or all)");
+      args.site = v;
     } else throw new ConfigError(`Unknown argument "${a}"`);
   }
   if (args.mode === "task" && !args.task) throw new ConfigError("Missing --task <task_key> (or use --db-test / --print-deploy-info)");

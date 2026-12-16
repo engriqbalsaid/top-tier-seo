@@ -24,7 +24,7 @@ describe("automation", () => {
   it("is off by default, with 5 pages a night below a score of 85", async () => {
     expect(await q("select automation_mode, automation_daily_pages, automation_score_threshold from public.seo_settings where company_id = public.default_company_id()"))
       .toEqual([{ automation_mode: "off", automation_daily_pages: 5, automation_score_threshold: 85 }]);
-    expect(await q("select enabled, module from public.scheduled_tasks where task_key = 'auto_optimize'")).toEqual([{ enabled: false, module: "automation" }]);
+    expect(await q("select enabled, module from public.scheduled_tasks where company_id = public.default_company_id() and task_key = 'auto_optimize'")).toEqual([{ enabled: false, module: "automation" }]);
   });
 
   it("works through SEO opportunities by default", async () => {

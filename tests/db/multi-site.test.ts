@@ -217,8 +217,8 @@ describe("current site", () => {
       { company_id: RAPID, site_url: "https://rapidplumbersdubai.com/", locales: ["en"], gsc_site_url: null },
       { company_id: AC, site_url: "https://acexpertsdubai.com/", locales: ["en"], gsc_site_url: null },
     ]);
-    // no scheduled jobs for the new sites yet (the runner does not run them before it knows about sites)
-    expect(await q("select 1 from public.scheduled_tasks where company_id <> $1", [TOP])).toEqual([]);
+    // the new sites' scheduled jobs (SQL 15) all start switched off
+    expect(await q("select 1 from public.scheduled_tasks where company_id <> $1 and enabled", [TOP])).toEqual([]);
   });
 });
 
@@ -253,11 +253,13 @@ describe("isolation between sites", () => {
       const [{ n }] = await asAdmin(() => q<{ n: number }>(`select count(*)::int as n from public.${t}`));
       if (n > 0) seenTop.push(t);
       const [{ m }] = await withHeader(RAPID, () => asAdmin(() => q<{ m: number }>(`select count(*)::int as m from public.${t}`)));
-      // Rapid Plumbers' own rows only: its settings row and the log of its settings set up by the migrations
+      // Rapid Plumbers' own rows only: its settings row, its (switched off) scheduled jobs and the log of its settings
+      // set up by the migrations
       const [{ own }] = await q<{ own: number }>(`select count(*)::int as own from public.${t} x
         where to_jsonb(x) ->> 'company_id' = '${RAPID}'`);
       expect(m, t).toBe(own);
       if (t === "seo_settings") expect(m, t).toBe(1);
+      else if (t === "scheduled_tasks") expect(m, t).toBeGreaterThan(9);
       else if (t !== "activity_logs") expect(m, t).toBe(0);
     }
     expect(seenTop).toEqual(expect.arrayContaining(["seo_pages", "gsc_daily_page", "keyword_rank_history", "serp_results", "page_links"]));
@@ -347,3 +349,55 @@ describe("per-site settings (SQL 14)", () => {
     expect(await q("select id, publishing_enabled from public.companies where publishing_enabled order by id")).toEqual([{ id: TOP, publishing_enabled: true }]);
   });
 });
+
+describe("scheduled jobs for every site (SQL 15)", () => {
+  const MIGRATION = "supabase/migrations/20270831000001_site_schedules.sql";
+
+  it("gives every site Top Tier's jobs and schedules, all switched off", async () => {
+    const rows = await q<{ company_id: string; task_key: string; schedule: string; enabled: boolean }>(
+      "select company_id, task_key, schedule, enabled from public.scheduled_tasks order by company_id, task_key");
+    const of = (site: string) => rows.filter((r) => r.company_id === site);
+    const top = of(TOP);
+    expect(top.length).toBeGreaterThan(9);
+    for (const site of [RAPID, AC]) {
+      expect(of(site).map((r) => [r.task_key, r.schedule]), site).toEqual(top.map((r) => [r.task_key, r.schedule]));
+      expect(of(site).every((r) => !r.enabled), site).toBe(true);
+    }
+    // each site sees its own list only
+    const seen = await withHeader(AC, () => asAdmin(() => q<{ company_id: string }>("select distinct company_id from public.scheduled_tasks")));
+    expect(seen).toEqual([{ company_id: AC }]);
+  });
+
+  it("copies only number and yes/no parameters, leaves Top Tier's jobs alone and can be run again", async () => {
+    const { readFileSync } = await import("node:fs");
+    await q(`update public.scheduled_tasks set enabled = true, params = '{"max_pages": 50, "questions": false, "only": "old_urls", "ids": ["x"]}'
+      where company_id = '${TOP}' and task_key = 'technical_audit'`);
+    await q(`delete from public.scheduled_tasks where company_id = '${AC}' and task_key = 'technical_audit'`);
+    const before = await q(`select * from public.scheduled_tasks where company_id in ('${TOP}', '${RAPID}') order by company_id, task_key`);
+    await db.exec(readFileSync(MIGRATION, "utf8"));
+    expect(await q(`select * from public.scheduled_tasks where company_id in ('${TOP}', '${RAPID}') order by company_id, task_key`)).toEqual(before);
+    const [ac] = await q<{ enabled: boolean; params: unknown }>(
+      `select enabled, params from public.scheduled_tasks where company_id = '${AC}' and task_key = 'technical_audit'`);
+    expect(ac).toEqual({ enabled: false, params: { max_pages: 50, questions: false } });
+  });
+
+  it("lets each site switch its own jobs on without touching the others", async () => {
+    const changed = await withHeader(RAPID, () => asAdmin(() =>
+      q<{ company_id: string }>("update public.scheduled_tasks set enabled = true where task_key = 'gsc_sync' returning company_id")));
+    expect(changed).toEqual([{ company_id: RAPID }]);
+    const on = await q<{ company_id: string }>("select company_id from public.scheduled_tasks where task_key = 'gsc_sync' and enabled order by company_id");
+    expect(on.map((r) => r.company_id)).not.toContain(AC);
+  });
+
+  it("scores the English/Arabic pair only on a bilingual website", async () => {
+    const page = (site: string, id: string) => q(`insert into public.seo_pages (id, company_id, url, path, locale, page_type, title, last_audited_at, in_sitemap)
+      values ('${id}', '${site}', 'https://example.com/${id}', '/${id}', 'en', 'static', 'A page title that is long enough', now(), true)`);
+    await page(TOP, "a1000000-0000-0000-0000-000000000001");
+    await page(RAPID, "a1000000-0000-0000-0000-000000000002");
+    const failed = (site: string) => onSite(site, () => q<{ failed: string[] }>(
+      "select failed from public.content_scores(current_date - 30, current_date) where path like '/a1%'"));
+    expect((await failed(TOP))[0].failed).toContain("no_language_pair");
+    expect((await failed(RAPID))[0].failed).not.toContain("no_language_pair");
+  });
+});
+

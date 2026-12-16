@@ -6,6 +6,7 @@ import { reportSystem } from "@/lib/ai/prompts";
 import { loadSiteBrief } from "@/lib/ai/site-brief";
 import { addDays, isoDate } from "@/lib/seo/dates";
 import { emailConfigured, esc, recipients, sendEmail } from "../email";
+import { runnerSite } from "../sites";
 import type { TaskHandler } from "../tasks";
 
 export const SummarySchema = z.object({
@@ -66,11 +67,11 @@ export async function gatherReportData(db: SupabaseClient, kind: Kind, now: Date
   };
 }
 
-export function reportEmailHtml(kind: Kind, period: { start: string; end: string }, s: Summary, appUrl?: string): string {
+export function reportEmailHtml(kind: Kind, period: { start: string; end: string }, s: Summary, appUrl?: string, siteName?: string | null): string {
   const list = (title: string, items: string[], color: string) => items.length
     ? `<h3 style="margin:20px 0 6px;font-size:15px;color:${color}">${title}</h3><ul style="margin:0;padding-left:20px">${items.map((i) => `<li style="margin:4px 0">${esc(i)}</li>`).join("")}</ul>` : "";
   return `<div style="font-family:Arial,sans-serif;max-width:620px;margin:auto;color:#1a1819;line-height:1.5">
-<p style="font-size:12px;color:#6e6767;margin:0">Top Tier SEO · ${kind === "daily" ? "Daily" : "Weekly"} report · ${esc(period.start)}${period.start !== period.end ? ` – ${esc(period.end)}` : ""}</p>
+<p style="font-size:12px;color:#6e6767;margin:0">Top Tier SEO · ${siteName ? `${esc(siteName)} · ` : ""}${kind === "daily" ? "Daily" : "Weekly"} report · ${esc(period.start)}${period.start !== period.end ? ` – ${esc(period.end)}` : ""}</p>
 <h2 style="font-size:20px;margin:8px 0 12px">${esc(s.headline)}</h2>
 ${list("Highlights", s.highlights, "#15803d")}${list("Concerns", s.concerns, "#b3001a")}${list("Next actions", s.actions, "#1a1819")}
 ${appUrl ? `<p style="margin-top:24px"><a href="${esc(appUrl)}/reports" style="color:#d4001c">Open the dashboard</a></p>` : ""}
@@ -118,7 +119,10 @@ function reportJob(kind: Kind): TaskHandler {
     let delivery: Record<string, unknown> = { emailed: false };
     if (enabled && to.length && emailConfigured(ctx.env)) {
       try {
-        await sendEmail(ctx.fetch, ctx.env, to, `SEO ${kind} report: ${summary.headline}`.slice(0, 180), reportEmailHtml(kind, { start, end }, summary, ctx.env.APP_URL));
+        const site = await runnerSite(ctx.db, ctx.siteId).catch(() => null);
+        const name = site?.short_name ?? site?.name ?? null;
+        await sendEmail(ctx.fetch, ctx.env, to, `SEO ${kind} report${name ? ` (${name})` : ""}: ${summary.headline}`.slice(0, 180),
+          reportEmailHtml(kind, { start, end }, summary, ctx.env.APP_URL, name));
         delivery = { emailed: true, to };
       } catch (e) { delivery = { emailed: false, error: (e as Error).message }; }
     } else {
