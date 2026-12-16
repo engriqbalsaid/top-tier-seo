@@ -17828,14 +17828,14 @@ function endMessagesCreateSpanWhenStreamEnds(client, span, stream2, props) {
       } catch (problem) {
         loggerFor(client).debug("could not record the stream on its span", problem);
       }
-      const failure2 = call?.failure;
-      if (!sawStop && call?.streamed && failure2 === void 0) {
+      const failure3 = call?.failure;
+      if (!sawStop && call?.streamed && failure3 === void 0) {
         recordStreamedMessageContent(client, call, call.streamed.body, call.streamed.message);
       }
       if (end2.reason === "failed") {
         setErrorStatus(span, end2.error);
-      } else if (failure2 !== void 0) {
-        setErrorStatus(span, failure2, "client_error");
+      } else if (failure3 !== void 0) {
+        setErrorStatus(span, failure3, "client_error");
       } else if (end2.reason === "completed") {
         if (sawStop) {
           span.setStatus({ code: SpanStatusCode.OK });
@@ -23992,8 +23992,8 @@ function betaBashTool(ctx) {
     },
     run: async ({ command, restart, timeout_ms }, context2) => {
       const prev2 = tail;
-      const gate = promiseWithResolvers();
-      tail = gate.promise;
+      const gate2 = promiseWithResolvers();
+      tail = gate2.promise;
       try {
         await prev2;
       } catch {
@@ -24025,7 +24025,7 @@ function betaBashTool(ctx) {
           throw new ToolError(`bash: ${e instanceof Error ? e.message : String(e)}`);
         }
       } finally {
-        gate.resolve();
+        gate2.resolve();
       }
     },
     close: () => {
@@ -78838,9 +78838,8 @@ var require_mime_type = __commonJS({
   }
 });
 
-// scripts/seo-runner.ts
-import os2 from "node:os";
-import path4 from "node:path";
+// src/lib/constants.ts
+var COMPANY_ID = "00000000-0000-0000-0000-000000000001";
 
 // node_modules/@supabase/supabase-js/dist/index.mjs
 var dist_exports = {};
@@ -87128,6 +87127,190 @@ function shouldShowDeprecationWarning() {
 }
 if (shouldShowDeprecationWarning()) console.warn("\u26A0\uFE0F  Node.js 20 and below are deprecated and will no longer be supported in future versions of @supabase/supabase-js. Please upgrade to Node.js 22 or later. For more information, visit: https://github.com/orgs/supabase/discussions/45715");
 
+// src/lib/site-scope.ts
+var SITE_HEADER = "x-company-id";
+var SITE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+var SITE_TABLES = [
+  "activity_logs",
+  "ai_conversations",
+  "ai_readiness_checks",
+  "ai_visibility_checks",
+  "ai_visibility_prompts",
+  "api_usage",
+  "approval_events",
+  "backlink_domain_reviews",
+  "backlink_opportunities",
+  "cannibalization_dismissals",
+  "cannibalization_fixes",
+  "change_requests",
+  "citation_sources",
+  "competitor_ignored_domains",
+  "competitor_pages",
+  "competitors",
+  "domain_metrics_history",
+  "ga4_daily_events",
+  "ga4_daily_landing",
+  "ga4_daily_notset",
+  "gbp_daily_metrics",
+  "gbp_posts",
+  "gbp_profile",
+  "gbp_reviews",
+  "gsc_daily_site",
+  "gsc_queries",
+  "gsc_sync_state",
+  "index_submissions",
+  "internal_link_suggestions",
+  "job_alerts",
+  "keyword_ideas",
+  "pagespeed_results",
+  "referring_domains",
+  "research_runs",
+  "scheduled_tasks",
+  "seo_keywords",
+  "seo_opportunity_status",
+  "seo_pages",
+  "seo_recommendations",
+  "seo_reports",
+  "seo_settings",
+  "sitemap_snapshots"
+];
+var CHILD_TABLES = {
+  ai_messages: { fk: "conversation_id", parent: "ai_conversations" },
+  audit_issues: { fk: "page_id", parent: "seo_pages" },
+  competitor_analyses: { fk: "keyword_id", parent: "seo_keywords" },
+  competitor_keyword_positions: { fk: "competitor_id", parent: "competitors" },
+  competitor_link_pages: { fk: "competitor_id", parent: "competitors" },
+  competitor_linking_domains: { fk: "competitor_id", parent: "competitors" },
+  content_drafts: { fk: "page_id", parent: "seo_pages" },
+  gsc_daily_page: { fk: "page_id", parent: "seo_pages" },
+  gsc_daily_query: { fk: "query_id", parent: "gsc_queries" },
+  gsc_daily_query_page: { fk: "query_id", parent: "gsc_queries" },
+  gsc_keyword_device_daily: { fk: "keyword_id", parent: "seo_keywords" },
+  index_status_history: { fk: "page_id", parent: "seo_pages" },
+  keyword_rank_history: { fk: "keyword_id", parent: "seo_keywords" },
+  page_audits: { fk: "page_id", parent: "seo_pages" },
+  page_content: { fk: "page_id", parent: "seo_pages" },
+  page_links: { fk: "source_page_id", parent: "seo_pages" },
+  serp_results: { fk: "keyword_id", parent: "seo_keywords" }
+};
+var siteTables = new Set(SITE_TABLES);
+var RAW = /* @__PURE__ */ Symbol.for("site-scope.raw");
+var SCOPE_ALIAS = "site_scope";
+var failure = (message) => ({ data: null, error: { message, details: "", hint: "", code: "site_scope" }, count: null, status: 403, statusText: "Forbidden" });
+function gate(builder, check2) {
+  const wrap2 = (b) => new Proxy(b, {
+    get(target, prop2, receiver) {
+      const value = Reflect.get(target, prop2, receiver);
+      if (prop2 === "then") {
+        return (onfulfilled, onrejected) => check2().then((problem) => problem ? Promise.resolve(failure(problem)).then(onfulfilled, onrejected) : value.call(target, onfulfilled, onrejected), onrejected);
+      }
+      if (typeof value !== "function") return value;
+      return (...args) => {
+        const out = value.apply(target, args);
+        return out && typeof out === "object" && "then" in out ? wrap2(out) : out;
+      };
+    }
+  });
+  return wrap2(builder);
+}
+var rowsOf = (values) => Array.isArray(values) ? values : [values];
+function withSite(values, siteId) {
+  const set2 = (r) => ({ ...r, company_id: siteId });
+  return Array.isArray(values) ? values.map(set2) : set2(values);
+}
+function scopeToSite(client, siteId) {
+  if (!SITE_ID_RE.test(siteId)) throw new Error("scopeToSite: not a site id");
+  const parentsInSite = async (parent2, ids) => {
+    const wanted = [...new Set(ids.filter((v) => v != null).map(String))];
+    if (!wanted.length) return true;
+    for (let i = 0; i < wanted.length; i += 200) {
+      const part = wanted.slice(i, i + 200);
+      const { data: data2, error: error62 } = await client.from(parent2).select("id").in("id", part).eq("company_id", siteId);
+      if (error62 || (data2 ?? []).length !== part.length) return false;
+    }
+    return true;
+  };
+  const from = (table) => {
+    const qb = client.from(table);
+    if (siteTables.has(table)) {
+      return new Proxy(qb, {
+        get(target, prop2, receiver) {
+          const value = Reflect.get(target, prop2, receiver);
+          if (typeof value !== "function") return value;
+          const call = (...a) => value.apply(target, a);
+          switch (prop2) {
+            case "select":
+              return (...a) => call(...a).eq("company_id", siteId);
+            case "update":
+              return (values, ...a) => {
+                const rest = { ...values };
+                delete rest.company_id;
+                return call(rest, ...a).eq("company_id", siteId);
+              };
+            case "delete":
+              return (...a) => call(...a).eq("company_id", siteId);
+            case "insert":
+            case "upsert":
+              return (values, ...a) => call(withSite(values, siteId), ...a);
+            default:
+              return value.bind(target);
+          }
+        }
+      });
+    }
+    const child = CHILD_TABLES[table];
+    if (child) {
+      return new Proxy(qb, {
+        get(target, prop2, receiver) {
+          const value = Reflect.get(target, prop2, receiver);
+          if (typeof value !== "function") return value;
+          const call = (...a) => value.apply(target, a);
+          switch (prop2) {
+            case "select":
+              return (columns, ...a) => {
+                const cols = `${columns?.trim() || "*"},${SCOPE_ALIAS}:${child.parent}!${child.fk}!inner()`;
+                return call(cols, ...a).eq(`${SCOPE_ALIAS}.company_id`, siteId);
+              };
+            case "insert":
+            case "upsert":
+              return (values, ...a) => gate(call(values, ...a), async () => await parentsInSite(child.parent, rowsOf(values).map((r) => r[child.fk])) ? null : `${table}: the ${child.parent} row is not part of this site`);
+            case "update":
+            case "delete":
+              return () => {
+                throw new Error(`${table}: update or delete these rows with scopedChildWrite() after checking their ${child.parent} row`);
+              };
+            default:
+              return value.bind(target);
+          }
+        }
+      });
+    }
+    return qb;
+  };
+  return new Proxy(client, {
+    get(target, prop2, receiver) {
+      if (prop2 === "from") return from;
+      if (prop2 === "siteId") return siteId;
+      if (prop2 === RAW) return target;
+      const value = Reflect.get(target, prop2, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    }
+  });
+}
+function createSiteServiceClient(url2, key, siteId, options = {}) {
+  if (!SITE_ID_RE.test(siteId)) throw new Error("createSiteServiceClient: not a site id");
+  const raw = createClient(url2, key, {
+    ...options,
+    auth: { persistSession: false, autoRefreshToken: false, ...options.auth },
+    global: { ...options.global, headers: { ...options.global?.headers, [SITE_HEADER]: siteId } }
+  });
+  return scopeToSite(raw, siteId);
+}
+
+// scripts/seo-runner.ts
+import os2 from "node:os";
+import path4 from "node:path";
+
 // src/lib/runner/config.ts
 var ConfigError = class extends Error {
 };
@@ -87197,9 +87380,6 @@ async function dbTest(db) {
 var jsonLog = (event, data2 = {}) => {
   process.stdout.write(JSON.stringify({ ts: (/* @__PURE__ */ new Date()).toISOString(), event, ...data2 }) + "\n");
 };
-
-// src/lib/constants.ts
-var COMPANY_ID = "00000000-0000-0000-0000-000000000001";
 
 // src/lib/runner/email.ts
 var emailConfigured = (env) => !!env.RESEND_API_KEY && !!env.NOTIFY_EMAIL_FROM;
@@ -87313,7 +87493,7 @@ function alertEmailHtml(task, runs, kind, appUrl) {
 }
 async function maybeAlert(d, taskKey, runId) {
   try {
-    const { data: s, error: se } = await d.db.from("seo_settings").select("failure_alerts_enabled, failure_alert_after, report_recipients").eq("company_id", COMPANY_ID).maybeSingle();
+    const { data: s, error: se } = await d.db.from("seo_settings").select("failure_alerts_enabled, failure_alert_after, report_recipients").eq("company_id", d.siteId).maybeSingle();
     if (se || !s || s.failure_alerts_enabled === false) return "none";
     const after2 = Math.min(Math.max(Number(s.failure_alert_after) || 3, 2), 10);
     const { data: runs, error: re2 } = await d.db.from("research_runs").select("id, mode, status, started_at, summary, errors").eq("mode", taskKey).eq("dry_run", false).neq("status", "running").order("started_at", { ascending: false }).limit(after2);
@@ -87600,8 +87780,8 @@ function queryLocale(q) {
 }
 
 // src/lib/runner/jobs/common.ts
-async function loadSettings(db) {
-  const { data: data2, error: error62 } = await db.from("seo_settings").select("site_url, gsc_site_url, ga4_property_id").eq("company_id", COMPANY_ID).maybeSingle();
+async function loadSettings(db, siteId) {
+  const { data: data2, error: error62 } = await db.from("seo_settings").select("site_url, gsc_site_url, ga4_property_id").eq("company_id", siteId).maybeSingle();
   if (error62 || !data2) throw new Error(`Could not read settings: ${error62?.message ?? "no settings row"}`);
   return data2;
 }
@@ -87732,7 +87912,7 @@ async function syncKeyEvents(ctx, client, end2, earliest) {
   return { rows, ranges: done, remaining: Math.max(ranges.length - done, 0) };
 }
 var ga4Sync = async (ctx) => {
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   if (!settings.ga4_property_id) return { status: "skipped", summary: "GA4 property ID is not set in Settings" };
   const sa = serviceAccountFromEnv(ctx.env);
   let requests = 0;
@@ -87894,7 +88074,7 @@ async function syncKeywordDevices(ctx, client, end2, days) {
   return ingestInBatches(ctx.db, "ingest_gsc_keyword_devices", rows, (b) => ({ p_rows: b }));
 }
 var gscSync = async (ctx) => {
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   if (!settings.gsc_site_url) return { status: "skipped", summary: "Search Console property is not set in Settings" };
   const sa = serviceAccountFromEnv(ctx.env);
   let requests = 0;
@@ -92250,7 +92430,7 @@ async function importSitemap(ctx, site) {
   return { sitemap_urls: entries.length, sitemap_added: r.added, sitemap_removed: r.removed };
 }
 var indexInspection = async (ctx) => {
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   const site = new URL(settings.site_url);
   const errors2 = [];
   const counts = {};
@@ -92567,7 +92747,7 @@ var MIN_IDEA_SEARCHES = 10;
 var mozWeekly = async (ctx) => {
   const token = ctx.env.MOZ_API_TOKEN?.trim();
   if (!token) return { status: "skipped", summary: "MOZ_API_TOKEN is not set (add it to the web app environment variables)" };
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   const ownDomain = bareDomain(settings.site_url);
   const snapshot = isoDate(ctx.now());
   const { data: quota } = await ctx.db.rpc("moz_quota_status");
@@ -93211,7 +93391,7 @@ async function readiness(ctx, origin) {
   };
 }
 var aiVisibility = async (ctx) => {
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   const site = new URL(settings.site_url);
   const errors2 = [];
   const counts = { questions: 0, checked: 0, mentioned: 0, cited: 0, failed: 0, searches: 0, cost_usd: 0, targets_assigned: 0, page_cited: 0, needs_work: 0, lost: 0 };
@@ -95124,10 +95304,10 @@ var _safeParse = (_Err) => (schema, value, _ctx) => {
   if (result instanceof Promise) {
     throw new $ZodAsyncError();
   }
-  return result.issues.length ? failure(_Err, result.issues, ctx) : { success: true, data: result.value };
+  return result.issues.length ? failure2(_Err, result.issues, ctx) : { success: true, data: result.value };
 };
 var safeParse = /* @__PURE__ */ _safeParse($ZodRealError);
-function failure(Err, issues, ctx) {
+function failure2(Err, issues, ctx) {
   let error62;
   return {
     success: false,
@@ -95151,7 +95331,7 @@ var _safeParseAsync = (_Err) => async (schema, value, _ctx) => {
   let result = schema._zod.run({ value, issues: [] }, ctx);
   if (result instanceof Promise)
     result = await result;
-  return result.issues.length ? failure(_Err, result.issues, ctx) : { success: true, data: result.value };
+  return result.issues.length ? failure2(_Err, result.issues, ctx) : { success: true, data: result.value };
 };
 var safeParseAsync = /* @__PURE__ */ _safeParseAsync($ZodRealError);
 var COMPILE_INVALID = /* @__PURE__ */ Symbol.for("zod.compile.invalid");
@@ -128883,7 +129063,7 @@ async function clusterGuard(ctx) {
   return { pages: pagesNeedingConsolidation(clusters), open: (openCons ?? []).length > 0 };
 }
 var autoOptimize = async (ctx) => {
-  const { data: s } = await ctx.db.from("seo_settings").select("automation_mode, automation_daily_pages, automation_score_threshold, automation_opportunities").eq("company_id", COMPANY_ID).maybeSingle();
+  const { data: s } = await ctx.db.from("seo_settings").select("automation_mode, automation_daily_pages, automation_score_threshold, automation_opportunities").eq("company_id", ctx.siteId).maybeSingle();
   const setting = s?.automation_mode ?? "off";
   if (setting === "off") return { status: "skipped", summary: "Automation is off (Settings \u2192 Automation)" };
   let mode = setting;
@@ -129597,7 +129777,7 @@ function planLinkEdits(changes, files, arText, alternatives = /* @__PURE__ */ ne
   return { applied, skipped, fileEdits, arNew };
 }
 async function liveAlternatives(ctx, changes) {
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   const host2 = new URL(settings.site_url).hostname, origin = new URL(settings.site_url).origin;
   const texts = /* @__PURE__ */ new Map();
   const out = /* @__PURE__ */ new Map();
@@ -130062,8 +130242,8 @@ var changeRequests = async (ctx) => {
   if (error62) throw new Error(`Could not list change requests: ${error62.message}`);
   const rows = data2 ?? [];
   if (!rows.length) return { status: "succeeded", counts, summary: "No approved or open change requests" };
-  const settings = await loadSettings(ctx.db);
-  const { data: auto } = await ctx.db.from("seo_settings").select("automation_mode").eq("company_id", COMPANY_ID).maybeSingle();
+  const settings = await loadSettings(ctx.db, ctx.siteId);
+  const { data: auto } = await ctx.db.from("seo_settings").select("automation_mode").eq("company_id", ctx.siteId).maybeSingle();
   const autoMerge = auto?.automation_mode === "auto";
   const siteHost = new URL(settings.site_url).hostname;
   let repo = null;
@@ -130607,7 +130787,7 @@ function indexNowStatusMessage(status) {
 
 // src/lib/runner/jobs/index-submit.ts
 var indexSubmit = async (ctx) => {
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   const site = new URL(settings.site_url);
   const errors2 = [];
   const records = [];
@@ -130927,7 +131107,7 @@ async function fetchPosts(c, loc, maxPages = 10) {
 var gbpSync = async (ctx) => {
   const missing = missingGbpEnv(ctx.env);
   if (missing.length) return { status: "skipped", summary: `Business Profile access is not configured: set ${missing.join(", ")} (docs/GOOGLE.md)` };
-  const { data: settings, error: sErr } = await ctx.db.from("seo_settings").select("site_url, gbp_location_id").eq("company_id", COMPANY_ID).maybeSingle();
+  const { data: settings, error: sErr } = await ctx.db.from("seo_settings").select("site_url, gbp_location_id").eq("company_id", ctx.siteId).maybeSingle();
   if (sErr) throw new Error(`Could not read settings: ${sErr.message}`);
   const s = settings ?? {};
   let requests = 0;
@@ -131149,7 +131329,7 @@ async function fetchListing(url2, ctx, lookup) {
 function makeNapCheck(lookup = defaultLookup) {
   return async (ctx) => {
     const [{ data: settings, error: sErr }, { data: gbp }, { data: list, error: cErr }] = await Promise.all([
-      ctx.db.from("seo_settings").select("business_name, business_phone, business_address").eq("company_id", COMPANY_ID).maybeSingle(),
+      ctx.db.from("seo_settings").select("business_name, business_phone, business_address").eq("company_id", ctx.siteId).maybeSingle(),
       ctx.db.from("gbp_profile").select("title, primary_phone, address").maybeSingle(),
       ctx.db.from("citation_sources").select("id, name, listing_url, status").not("listing_url", "is", null).neq("status", "not_suitable").order("nap_checked_at", { ascending: true, nullsFirst: true }).limit(numParam(ctx.params, "max_listings", 40, 1, 200))
     ]);
@@ -131381,7 +131561,7 @@ function positionOf(organic, domain2) {
 var rankTracking = async (ctx) => {
   const apiKey = ctx.env.SERPER_API_KEY?.trim();
   if (!apiKey) return { status: "skipped", summary: "SERPER_API_KEY is not set: daily SERP tracking is off (Search Console positions are still shown)" };
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   const own2 = bareDomain(settings.site_url);
   const checkedOn = isoDate(ctx.now());
   const max = numParam(ctx.params, "max_keywords", 200, 1, 2e3);
@@ -131392,7 +131572,7 @@ var rankTracking = async (ctx) => {
   const [{ data: kws, error: error62 }, { data: comps }, { data: biz }] = await Promise.all([
     ctx.db.from("seo_keywords").select("id, keyword, locale").eq("tracked", true).order("keyword").limit(max),
     ctx.db.from("competitors").select("id, domain").eq("active", true),
-    ctx.db.from("seo_settings").select("business_name, business_cid").eq("company_id", COMPANY_ID).maybeSingle()
+    ctx.db.from("seo_settings").select("business_name, business_cid").eq("company_id", ctx.siteId).maybeSingle()
   ]);
   const me = {
     domain: own2,
@@ -131612,7 +131792,7 @@ ${JSON.stringify(data2)}` }]
       { onConflict: "company_id,period_type,period_start" }
     ).select("id").single();
     if (error62) throw new Error(`Could not save the report: ${error62.message}`);
-    const { data: s } = await ctx.db.from("seo_settings").select("report_recipients, daily_report_enabled, weekly_report_enabled").eq("company_id", COMPANY_ID).maybeSingle();
+    const { data: s } = await ctx.db.from("seo_settings").select("report_recipients, daily_report_enabled, weekly_report_enabled").eq("company_id", ctx.siteId).maybeSingle();
     const enabled = kind === "daily" ? s?.daily_report_enabled : s?.weekly_report_enabled;
     const to = recipients(s?.report_recipients, ctx.env);
     let delivery = { emailed: false };
@@ -131719,7 +131899,7 @@ function buildSuggestions(pages, targets, existing, o = { perTarget: 3, max: 300
 
 // src/lib/runner/jobs/technical-audit.ts
 var technicalAudit = async (ctx) => {
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   const site = new URL(settings.site_url);
   if (ctx.params.only === "old_urls") return oldUrlsOnly(ctx, site);
   const max = numParam(ctx.params, "max_pages", 200, 1, 2e3);
@@ -132002,6 +132182,7 @@ var wait = (ms, signal) => new Promise((resolve2) => {
 });
 async function runTask(db, o) {
   const handlers = o.handlers ?? TASK_HANDLERS;
+  const siteId = db.siteId ?? COMPANY_ID;
   const { data: task, error: error62 } = await db.from("scheduled_tasks").select("task_key, module, enabled, params").eq("task_key", o.taskKey).maybeSingle();
   if (error62) throw new Error(`Could not read scheduled_tasks: ${error62.message}`);
   if (!task) {
@@ -132025,7 +132206,7 @@ async function runTask(db, o) {
     return { status: "locked", runId: null, summary: "Another run of this module is still active" };
   }
   o.log("run_started", { task: o.taskKey, module: task.module, run_id: runId, dry_run: o.dryRun });
-  if (!o.dryRun) await maybeAlert({ db, env: o.env ?? process.env, fetch: o.fetchImpl ?? fetch, log: o.log, now: o.now }, task.task_key, runId);
+  if (!o.dryRun) await maybeAlert({ db, siteId, env: o.env ?? process.env, fetch: o.fetchImpl ?? fetch, log: o.log, now: o.now }, task.task_key, runId);
   const handler = handlers[task.task_key];
   const controller = new AbortController();
   const deadline = Date.now() + o.maxMinutes * 6e4;
@@ -132036,6 +132217,7 @@ async function runTask(db, o) {
     try {
       const r = handler ? await handler({
         db,
+        siteId,
         runId,
         dryRun: o.dryRun,
         signal: controller.signal,
@@ -132090,7 +132272,7 @@ async function runTask(db, o) {
   if (finishErr) throw new Error(`finish_run failed: ${finishErr.message}`);
   o.log("run_finished", { task: o.taskKey, run_id: runId, status: result.status, summary: result.summary, counts: result.counts });
   if (!o.dryRun && result.status === "failed") {
-    await maybeAlert({ db, env: o.env ?? process.env, fetch: o.fetchImpl ?? fetch, log: o.log, now: o.now }, task.task_key, runId);
+    await maybeAlert({ db, siteId, env: o.env ?? process.env, fetch: o.fetchImpl ?? fetch, log: o.log, now: o.now }, task.task_key, runId);
   }
   return { status: result.status, runId, summary: result.summary ?? "" };
 }
@@ -132129,7 +132311,7 @@ async function main() {
     jsonLog("config_error", { message: e.message });
     return e instanceof ConfigError ? 2 : 1;
   }
-  const db = createClient(cfg.supabaseUrl, cfg.serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const db = createSiteServiceClient(cfg.supabaseUrl, cfg.serviceRoleKey, COMPANY_ID);
   if (args.mode === "db-test") {
     const checks = await dbTest(db);
     for (const c of checks) process.stdout.write(`${c.ok ? "\u2714" : "\u2718"} ${c.name}${c.detail ? `: ${c.detail}` : ""}

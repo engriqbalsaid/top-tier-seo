@@ -90,7 +90,7 @@ const DRAFT = {
 const claude = (draft = DRAFT) => (async () => json({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: "end_turn", stop_sequence: null,
   usage: { input_tokens: 2000, output_tokens: 600 }, content: [{ type: "text", text: JSON.stringify(draft) }] })) as unknown as typeof fetch;
 const ctx = (db: SupabaseClient, f: typeof fetch, env: Record<string, string> = { ANTHROPIC_API_KEY: "sk-test" }, now = new Date("2026-12-03T20:00:00Z")): TaskContext =>
-  ({ db, runId: "r", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {}, env, fetch: f, now: () => now });
+  ({ db, siteId: "00000000-0000-0000-0000-000000000001", runId: "r", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {}, env, fetch: f, now: () => now });
 const SCORES = [
   { page_id: "en1", path: "/services/ac-maintenance-repair-dubai", locale: "en", score: 60, impressions: 241, failed: ["focus_not_in_title", "focus_not_in_meta"] },
   { page_id: "solo", path: "/blog/only-english", locale: "en", score: 50, impressions: 900, failed: ["focus_not_in_title"] },
@@ -184,7 +184,7 @@ function gh(runs: { name: string; status: string; conclusion: string | null }[] 
   }) as typeof fetch;
   return { f, calls, now };
 }
-const runCtx = (db: SupabaseClient, f: typeof fetch, now: Date): TaskContext => ({ db, runId: "r", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {},
+const runCtx = (db: SupabaseClient, f: typeof fetch, now: Date): TaskContext => ({ db, siteId: "00000000-0000-0000-0000-000000000001", runId: "r", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {},
   params: {}, env: GH_ENV, fetch: f, now: () => now });
 const OK = [{ name: "check", status: "completed", conclusion: "success" }, { name: "arabic", status: "completed", conclusion: "success" }];
 

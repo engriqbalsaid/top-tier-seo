@@ -19,7 +19,7 @@ interface PageRow { id: string; url: string; locale: Locale; page_type: string }
  * site is covered over a few runs and every page is re-checked weekly.
  */
 export const technicalAudit: TaskHandler = async (ctx) => {
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   const site = new URL(settings.site_url);
   if (ctx.params.only === "old_urls") return oldUrlsOnly(ctx, site);
   const max = numParam(ctx.params, "max_pages", 200, 1, 2000);

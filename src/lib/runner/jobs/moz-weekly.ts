@@ -25,7 +25,7 @@ export const MIN_IDEA_SEARCHES = 10;
 export const mozWeekly: TaskHandler = async (ctx) => {
   const token = ctx.env.MOZ_API_TOKEN?.trim();
   if (!token) return { status: "skipped", summary: "MOZ_API_TOKEN is not set (add it to the web app environment variables)" };
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   const ownDomain = bareDomain(settings.site_url);
   const snapshot = isoDate(ctx.now());
 

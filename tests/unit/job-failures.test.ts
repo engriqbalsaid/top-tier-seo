@@ -120,7 +120,7 @@ describe("failure alerts", () => {
   it("emails the recipients once the job has failed the set number of times in a row, with the reason and fix", async () => {
     const { db, inserts } = fakeDb({ seo_settings: [settings], research_runs: [failed("3"), failed("2"), failed("1")], job_alerts: [] });
     const { f, sent } = fetchSpy();
-    expect(await maybeAlert({ db, env, fetch: f, log: () => {} }, "gsc_sync", "run-3")).toBe("sent");
+    expect(await maybeAlert({ db, siteId: "00000000-0000-0000-0000-000000000001", env, fetch: f, log: () => {} }, "gsc_sync", "run-3")).toBe("sent");
     expect(sent[0].to).toEqual(["owner@example.com"]);
     expect(sent[0].html).toContain("failed 3 times in a row");
     expect(sent[0].html).toContain("Missing or rejected credentials");
@@ -130,7 +130,7 @@ describe("failure alerts", () => {
 
   it("stays quiet when the streak is shorter, an alert went out today, or alerts are off", async () => {
     const { f, sent } = fetchSpy();
-    const deps = (rows: Record<string, unknown[]>) => ({ db: fakeDb(rows).db, env, fetch: f, log: () => {} });
+    const deps = (rows: Record<string, unknown[]>) => ({ db: fakeDb(rows).db, siteId: "00000000-0000-0000-0000-000000000001", env, fetch: f, log: () => {} });
     expect(await maybeAlert(deps({ seo_settings: [settings], research_runs: [failed("3"), { ...failed("2"), status: "succeeded" }, failed("1")] }), "gsc_sync", "r")).toBe("none");
     expect(await maybeAlert(deps({ seo_settings: [settings], research_runs: [failed("3"), failed("2"), failed("1")], job_alerts: [{ id: "a" }] }), "gsc_sync", "r")).toBe("none");
     expect(await maybeAlert(deps({ seo_settings: [{ ...settings, failure_alerts_enabled: false }], research_runs: [failed("3"), failed("2"), failed("1")] }), "gsc_sync", "r")).toBe("none");
@@ -139,7 +139,7 @@ describe("failure alerts", () => {
 
   it("records the alert with the reason it was not emailed when email is not set up", async () => {
     const { db, inserts } = fakeDb({ seo_settings: [settings], research_runs: [failed("3"), failed("2"), failed("1")], job_alerts: [] });
-    expect(await maybeAlert({ db, env: {}, fetch: fetchSpy().f, log: () => {} }, "gsc_sync", "run-3")).toBe("recorded");
+    expect(await maybeAlert({ db, siteId: "00000000-0000-0000-0000-000000000001", env: {}, fetch: fetchSpy().f, log: () => {} }, "gsc_sync", "run-3")).toBe("recorded");
     expect(inserts[0].row).toMatchObject({ emailed: false, note: expect.stringMatching(/Resend is not configured/) });
   });
 });

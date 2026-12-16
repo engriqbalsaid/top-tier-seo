@@ -245,7 +245,7 @@ function fakeDb(tables: Record<string, unknown>, rpcResults: Record<string, unkn
 
 function ctx(db: SupabaseClient, fetchImpl: typeof fetch, extra: Partial<TaskContext> = {}): TaskContext {
   return {
-    db, runId: "run", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {},
+    db, siteId: "00000000-0000-0000-0000-000000000001", runId: "run", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {},
     env: ENV, fetch: fetchImpl, now: () => new Date("2026-11-25T08:00:00Z"), ...extra,
   };
 }

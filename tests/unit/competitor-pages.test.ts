@@ -152,7 +152,7 @@ function fakeDb(targets: unknown[], fresh: string[]) {
   return { db, calls };
 }
 const ctx = (db: SupabaseClient, fetchImpl: typeof fetch, params: Record<string, unknown> = {}): TaskContext => ({
-  db, runId: "r", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: { pause_ms: 0, ...params },
+  db, siteId: "00000000-0000-0000-0000-000000000001", runId: "r", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: { pause_ms: 0, ...params },
   env: {}, fetch: fetchImpl, now: () => new Date("2026-12-10T05:00:00Z"),
 });
 const T = (url: string, own = false) => ({ keyword_id: "k1", keyword: "ac repair dubai", locale: "en", checked_on: "2026-12-09", position: own ? 6 : 1, url, domain: new URL(url).hostname.replace(/^www\./, ""), own });

@@ -10,6 +10,7 @@ import { normalizePath } from "@/lib/seo/urls";
 import { assignChanges, consolidateProblems, consolidationChanges, type ConsolidateChange } from "@/lib/seo/url-clusters";
 import { loadClusters } from "@/lib/seo/url-clusters-data";
 import type { ActionState } from "./types";
+import { currentSiteId } from "@/lib/site";
 
 const ONE_OPEN = "change_requests_one_open_per_page";
 
@@ -102,7 +103,7 @@ export async function checkOldUrlsNow(): Promise<ActionState> {
     .gte("started_at", new Date(Date.now() - 35 * 60_000).toISOString()).limit(1);
   if (running?.length) return { ok: false, message: "A technical audit is already running. This list updates when it finishes." };
   const { runTaskInBackground } = await import("@/lib/run-in-app");
-  runTaskInBackground("technical_audit", "manual", { only: "old_urls" });
+  runTaskInBackground(await currentSiteId(), "technical_audit", "manual", { only: "old_urls" });
   await ctx.supabase.rpc("log_activity", { p_module: "technical", p_action: "old_urls.check", p_entity_type: "page", p_entity_id: null, p_details: {} });
   revalidatePath("/technical");
   return { ok: true, message: "Checking every old URL (a few minutes). Refresh the page afterwards." };

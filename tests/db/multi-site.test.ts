@@ -296,3 +296,22 @@ describe("isolation between sites", () => {
     await expect(onSite(AC, () => svc(() => q("select public.ingest_sitemap('[]'::jsonb, '{}')")))).rejects.toThrow(/empty/);
   });
 });
+
+describe("the portal's list of site tables (src/lib/site-scope.ts)", () => {
+  it("matches the database: every table is a site table, a child of one, or shared", async () => {
+    const { SITE_TABLES, CHILD_TABLES, SHARED_TABLES } = await import("@/lib/site-scope");
+    const rows = await q<{ t: string; has: boolean }>(`
+      select c.table_name as t, bool_or(c.column_name = 'company_id') as has
+      from information_schema.columns c join information_schema.tables t using (table_schema, table_name)
+      where c.table_schema = 'public' and t.table_type = 'BASE TABLE' group by 1 order by 1`);
+    expect(rows.filter((r) => r.has).map((r) => r.t)).toEqual([...SITE_TABLES].sort());
+    expect(rows.filter((r) => !r.has).map((r) => r.t)).toEqual([...Object.keys(CHILD_TABLES), ...SHARED_TABLES].sort());
+    const fks = await q<{ child: string; col: string; parent: string }>(`
+      select con.conrelid::regclass::text as child, a.attname as col, con.confrelid::regclass::text as parent
+      from pg_constraint con join pg_attribute a on a.attrelid = con.conrelid and a.attnum = con.conkey[1]
+      where con.contype = 'f' and con.connamespace = 'public'::regnamespace`);
+    for (const [child, { fk, parent }] of Object.entries(CHILD_TABLES)) {
+      expect(fks, child).toContainEqual({ child, col: fk, parent });
+    }
+  });
+});

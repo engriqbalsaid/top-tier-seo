@@ -110,7 +110,7 @@ const site = (url: string) => url.endsWith("/llms.txt") ? new Response("not foun
 const answer = (text: string, url: string) => json({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: "end_turn", stop_sequence: null,
   usage: usage(2), content: [{ type: "text", text, citations: [{ type: "web_search_result_location", url, title: "t", cited_text: "c", encrypted_index: "e" }] }] });
 const ctx = (db: SupabaseClient, f: typeof fetch, env: Record<string, string>, extra: Partial<TaskContext> = {}): TaskContext => ({
-  db, runId: "run", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {}, env, fetch: f, now: () => new Date("2026-12-02T05:00:00Z"), ...extra });
+  db, siteId: "00000000-0000-0000-0000-000000000001", runId: "run", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {}, env, fetch: f, now: () => new Date("2026-12-02T05:00:00Z"), ...extra });
 
 describe("ai_visibility job", () => {
   it("checks readiness, asks each question and records mentions, citations and cost", async () => {

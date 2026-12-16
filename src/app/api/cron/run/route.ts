@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { COMPANY_ID } from "@/lib/constants";
 import { cronAuthorized, RUNNABLE_TASKS, runTaskInBackground } from "@/lib/run-in-app";
 
 export const dynamic = "force-dynamic";
@@ -17,8 +18,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `Unknown task. Use one of: ${RUNNABLE_TASKS.join(", ")}` }, { status: 400 });
   }
   const { createAdminClient } = await import("@/lib/supabase/admin");
-  const { data } = await createAdminClient().from("scheduled_tasks").select("enabled").eq("task_key", task).maybeSingle();
+  // the scheduled jobs run for Top Tier only until the runner works through every site
+  const { data } = await createAdminClient(COMPANY_ID).from("scheduled_tasks").select("enabled").eq("task_key", task).maybeSingle();
   if (!data?.enabled) return NextResponse.json({ status: "disabled", task, message: "Enable the job in Settings first" }, { status: 409 });
-  runTaskInBackground(task, "api");
+  runTaskInBackground(COMPANY_ID, task, "api");
   return NextResponse.json({ status: "started", task }, { status: 202 });
 }

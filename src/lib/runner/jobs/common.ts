@@ -1,5 +1,4 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { COMPANY_ID } from "@/lib/constants";
 
 export interface SiteSettings {
   site_url: string;
@@ -7,9 +6,9 @@ export interface SiteSettings {
   ga4_property_id: string | null;
 }
 
-export async function loadSettings(db: SupabaseClient): Promise<SiteSettings> {
+export async function loadSettings(db: SupabaseClient, siteId: string): Promise<SiteSettings> {
   const { data, error } = await db.from("seo_settings").select("site_url, gsc_site_url, ga4_property_id")
-    .eq("company_id", COMPANY_ID).maybeSingle<SiteSettings>();
+    .eq("company_id", siteId).maybeSingle<SiteSettings>();
   if (error || !data) throw new Error(`Could not read settings: ${error?.message ?? "no settings row"}`);
   return data;
 }

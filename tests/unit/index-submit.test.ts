@@ -93,7 +93,7 @@ const google = (sitemapStatus = 204) => (url: string): Response | null => {
 };
 
 function ctx(db: SupabaseClient, f: typeof fetch, extra: Partial<TaskContext> = {}): TaskContext {
-  return { db, runId: "run-1", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {}, env: ENV, fetch: f,
+  return { db, siteId: "00000000-0000-0000-0000-000000000001", runId: "run-1", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {}, env: ENV, fetch: f,
     now: () => new Date("2026-11-30T04:00:00Z"), ...extra };
 }
 

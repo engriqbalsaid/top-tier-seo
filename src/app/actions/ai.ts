@@ -13,6 +13,7 @@ import { periodRange } from "@/lib/periods";
 import { pageContentScore } from "@/lib/seo/content-score";
 import { isoDate } from "@/lib/seo/dates";
 import { loadKeywordComparison, MAX_SUGGESTION_KEYWORDS } from "@/lib/seo/keyword-compare";
+import { currentSiteId } from "@/lib/site";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { ActionState } from "./types";
 
@@ -45,7 +46,7 @@ async function writePageDraft(ctx: EditorCtx, pageId: string, extraChecks: strin
     queries: (queries ?? []) as DraftInput["queries"], failedChecks: [...new Set([...scored, ...extraChecks])], ...extra,
   };
 
-  const admin = createAdminClient();
+  const admin = createAdminClient(await currentSiteId());
   try {
     const { draft, cost, model } = await writeDraft(claudeClient(), db, admin, input);
     const { data: saved, error } = await admin.from("content_drafts").insert({
@@ -129,7 +130,7 @@ export async function writeDraftFinalCopy(_: ActionState, formData: FormData): P
   };
   if (!textOf("en") && !textOf("ar")) return { ok: false, message: "Run the technical audit first so the page's text is available." };
 
-  const admin = createAdminClient();
+  const admin = createAdminClient(await currentSiteId());
   try {
     const brief = (s: DraftSection[]) => s.map((x) => ({ heading: x.heading, summary: x.summary }));
     const { copy, cost, model } = await writeFinalCopy(claudeClient(), db, admin, {
@@ -244,7 +245,7 @@ async function suggestForKeyword(ctx: EditorCtx, keywordId: string): Promise<{ o
   if (!c.ours.measured || !above.length) {
     return { ok: false, message: "The pages have not been measured yet. Run the competitor_pages job (Settings → Scheduled jobs) and try again." };
   }
-  const admin = createAdminClient();
+  const admin = createAdminClient(await currentSiteId());
   try {
     const { result, cost, model } = await suggestFromCompetitors(claudeClient(), ctx.supabase, admin, {
       keyword: c.keyword, locale: c.locale, ours: c.ours, above, gaps: c.gaps.map((g) => g.text),

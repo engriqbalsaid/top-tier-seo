@@ -1,4 +1,3 @@
-import { COMPANY_ID } from "@/lib/constants";
 import { fetchMetrics, fetchPosts, fetchReviews, gbpTokenProvider, listLocations, missingGbpEnv, pickLocation, type GbpClient } from "@/lib/google/gbp";
 import { addDays, chunkRange, isoDate } from "@/lib/seo/dates";
 import type { TaskHandler } from "../tasks";
@@ -12,7 +11,7 @@ import { ingestInBatches, numParam, recordUsage } from "./common";
 export const gbpSync: TaskHandler = async (ctx) => {
   const missing = missingGbpEnv(ctx.env);
   if (missing.length) return { status: "skipped", summary: `Business Profile access is not configured: set ${missing.join(", ")} (docs/GOOGLE.md)` };
-  const { data: settings, error: sErr } = await ctx.db.from("seo_settings").select("site_url, gbp_location_id").eq("company_id", COMPANY_ID).maybeSingle();
+  const { data: settings, error: sErr } = await ctx.db.from("seo_settings").select("site_url, gbp_location_id").eq("company_id", ctx.siteId).maybeSingle();
   if (sErr) throw new Error(`Could not read settings: ${sErr.message}`);
   const s = (settings ?? {}) as { site_url?: string | null; gbp_location_id?: string | null };
 

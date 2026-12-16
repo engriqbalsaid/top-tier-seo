@@ -84,7 +84,7 @@ async function syncKeyEvents(ctx: TaskContext, client: Ga4ClientOptions, end: st
 
 /** Imports GA4 landing-page data by channel: recent days every run, then up to 16 months of history. */
 export const ga4Sync: TaskHandler = async (ctx) => {
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   if (!settings.ga4_property_id) return { status: "skipped", summary: "GA4 property ID is not set in Settings" };
   const sa = serviceAccountFromEnv(ctx.env);
   let requests = 0;

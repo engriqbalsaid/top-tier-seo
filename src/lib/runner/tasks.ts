@@ -17,7 +17,8 @@ import { reportDaily, reportWeekly } from "./jobs/reports";
 import { technicalAudit } from "./jobs/technical-audit";
 
 export interface TaskContext {
-  db: SupabaseClient;
+  db: SupabaseClient;                           // limited to the site (see src/lib/site-scope.ts)
+  siteId: string;                               // the site this run works on (public.companies.id)
   runId: string;
   dryRun: boolean;
   signal: AbortSignal;   // aborted when the time limit is reached: stop, save the cursor, return "partial"

@@ -113,7 +113,7 @@ export function planLinkEdits(changes: LinkChange[], files: Record<string, strin
 
 /** For each change, the text around every occurrence of its anchor on the live source page (own website only). */
 async function liveAlternatives(ctx: TaskContext, changes: LinkChange[]): Promise<Map<string, string[]>> {
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   const host = new URL(settings.site_url).hostname, origin = new URL(settings.site_url).origin;
   const texts = new Map<string, string | null>();
   const out = new Map<string, string[]>();

@@ -52,7 +52,7 @@ export async function importSitemap(ctx: TaskContext, site: URL): Promise<Record
  * pages checked longest ago with the URL Inspection API (default 200 per day; Google allows 2,000).
  */
 export const indexInspection: TaskHandler = async (ctx) => {
-  const settings = await loadSettings(ctx.db);
+  const settings = await loadSettings(ctx.db, ctx.siteId);
   const site = new URL(settings.site_url);
   const errors: { step: string; message: string }[] = [];
   const counts: Record<string, unknown> = {};

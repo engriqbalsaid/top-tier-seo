@@ -10,6 +10,7 @@ import { linkProblems } from "@/lib/changes/links";
 import { metaProblems } from "@/lib/changes/meta";
 import { periodRange } from "@/lib/periods";
 import { MAX_REFOCUS, findAnchor, hasQueryWords } from "@/lib/seo/cannibalization";
+import { currentSiteId } from "@/lib/site";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { ActionState } from "./types";
 
@@ -120,7 +121,7 @@ export async function fixCannibalization(_: ActionState, formData: FormData): Pr
       const { data: range } = await db.rpc("google_data_range");
       const last = (range as { gsc_last: string | null } | null)?.gsc_last;
       const r = last ? periodRange("3m", last) : { from: "2000-01-01", to: "2000-01-01" };
-      const admin = createAdminClient();
+      const admin = createAdminClient(await currentSiteId());
       for (const p of client ? targets.slice(0, MAX_REFOCUS) : []) {
         if (!p.alternate_page_id) { notes.push(`${p.path} has no linked ${p.locale === "en" ? "Arabic" : "English"} version: English and Arabic must change together.`); continue; }
         const [{ data: content }, { data: queries }, { data: alt }] = await Promise.all([

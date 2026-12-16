@@ -151,7 +151,7 @@ function fakeRepo(files: Record<string, string>) {
   return { repo: repo as never, writes };
 }
 const ctx = (fetchImpl: typeof fetch = fetch, db: unknown = null): TaskContext => ({
-  db: db as SupabaseClient, runId: "r", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {}, env: {},
+  siteId: "00000000-0000-0000-0000-000000000001", db: db as SupabaseClient, runId: "r", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {}, env: {},
   fetch: fetchImpl, now: () => new Date("2027-05-05T05:00:00Z"),
 });
 
