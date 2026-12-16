@@ -2,9 +2,9 @@
 
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { SITE_COOKIE, listSites } from "@/lib/site";
+import { SITE_ID_RE } from "@/lib/site-scope";
 
 const ONE_YEAR = 60 * 60 * 24 * 365;
 
@@ -14,10 +14,12 @@ const ONE_YEAR = 60 * 60 * 24 * 365;
  */
 export async function switchSite(formData: FormData): Promise<void> {
   const { profile } = await requireUser();
-  const id = z.uuid().safeParse(formData.get("site"));
+  // Site ids are fixed ids such as 00000000-0000-0000-0000-000000000002, not random (version 4) UUIDs, so zod's
+  // z.uuid() rejects them; SITE_ID_RE is the format the rest of the portal uses for site ids.
+  const id = String(formData.get("site") ?? "").toLowerCase();
   const sites = profile ? await listSites() : [];
-  if (!id.success || !sites.some((s) => s.id === id.data)) redirect("/");
-  (await cookies()).set(SITE_COOKIE, id.data, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/", maxAge: ONE_YEAR });
+  if (!SITE_ID_RE.test(id) || !sites.some((s) => s.id === id)) redirect("/");
+  (await cookies()).set(SITE_COOKIE, id, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/", maxAge: ONE_YEAR });
   // the module page the user was on (a detail page of the old site, e.g. /content/<page id>, does not exist on the new one)
   const from = String(formData.get("from") ?? "/");
   const section = /^\/[a-z-]+/.exec(from)?.[0] ?? "/";
