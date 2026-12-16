@@ -87198,6 +87198,9 @@ var jsonLog = (event, data2 = {}) => {
   process.stdout.write(JSON.stringify({ ts: (/* @__PURE__ */ new Date()).toISOString(), event, ...data2 }) + "\n");
 };
 
+// src/lib/constants.ts
+var COMPANY_ID = "00000000-0000-0000-0000-000000000001";
+
 // src/lib/runner/email.ts
 var emailConfigured = (env) => !!env.RESEND_API_KEY && !!env.NOTIFY_EMAIL_FROM;
 function recipients(fromSettings, env) {
@@ -87310,7 +87313,7 @@ function alertEmailHtml(task, runs, kind, appUrl) {
 }
 async function maybeAlert(d, taskKey, runId) {
   try {
-    const { data: s, error: se } = await d.db.from("seo_settings").select("failure_alerts_enabled, failure_alert_after, report_recipients").maybeSingle();
+    const { data: s, error: se } = await d.db.from("seo_settings").select("failure_alerts_enabled, failure_alert_after, report_recipients").eq("company_id", COMPANY_ID).maybeSingle();
     if (se || !s || s.failure_alerts_enabled === false) return "none";
     const after2 = Math.min(Math.max(Number(s.failure_alert_after) || 3, 2), 10);
     const { data: runs, error: re2 } = await d.db.from("research_runs").select("id, mode, status, started_at, summary, errors").eq("mode", taskKey).eq("dry_run", false).neq("status", "running").order("started_at", { ascending: false }).limit(after2);
@@ -87595,9 +87598,6 @@ function classifyPath(path5) {
 function queryLocale(q) {
   return /[؀-ۿݐ-ݿ]/.test(q) ? "ar" : "en";
 }
-
-// src/lib/constants.ts
-var COMPANY_ID = "00000000-0000-0000-0000-000000000001";
 
 // src/lib/runner/jobs/common.ts
 async function loadSettings(db) {
@@ -131392,7 +131392,7 @@ var rankTracking = async (ctx) => {
   const [{ data: kws, error: error62 }, { data: comps }, { data: biz }] = await Promise.all([
     ctx.db.from("seo_keywords").select("id, keyword, locale").eq("tracked", true).order("keyword").limit(max),
     ctx.db.from("competitors").select("id, domain").eq("active", true),
-    ctx.db.from("seo_settings").select("business_name, business_cid").maybeSingle()
+    ctx.db.from("seo_settings").select("business_name, business_cid").eq("company_id", COMPANY_ID).maybeSingle()
   ]);
   const me = {
     domain: own2,
