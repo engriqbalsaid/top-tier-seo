@@ -10,7 +10,8 @@ import type { TaskHandler } from "@/lib/runner/tasks";
 
 describe("runner arguments and config", () => {
   it("parses the supported command lines", () => {
-    expect(parseArgs(["--task", "gsc_sync"])).toEqual({ mode: "task", task: "gsc_sync", dryRun: false, force: false });
+    expect(parseArgs(["--task", "gsc_sync"])).toEqual({ mode: "task", task: "gsc_sync", dryRun: false, force: false, site: null });
+    expect(parseArgs(["--task", "gsc_sync", "--site", "rapid-plumbers-dubai"]).site).toBe("rapid-plumbers-dubai");
     expect(parseArgs(["--task", "gsc_sync", "--dry-run", "--force"])).toMatchObject({ dryRun: true, force: true });
     expect(parseArgs(["--db-test"]).mode).toBe("db-test");
     expect(parseArgs(["--print-deploy-info"]).mode).toBe("info");
@@ -22,6 +23,8 @@ describe("runner arguments and config", () => {
     expect(() => parseArgs(["--task", "rm -rf"])).toThrow(ConfigError);
     expect(() => parseArgs(["--mode", "deploy"])).toThrow(/Unknown --mode/);
     expect(() => parseArgs(["--what"])).toThrow(/Unknown argument/);
+    expect(() => parseArgs(["--task", "gsc_sync", "--site"])).toThrow(/site slug/);
+    expect(() => parseArgs(["--task", "gsc_sync", "--site", "Top Tier"])).toThrow(ConfigError);
   });
 
   it("validates the environment and caps the time limit below Hostinger's 30 minutes", () => {

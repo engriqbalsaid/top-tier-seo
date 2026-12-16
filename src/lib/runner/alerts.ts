@@ -3,6 +3,7 @@
 // Runs in the runner after a run is recorded; it never changes the run's result. No server-only imports.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { emailConfigured, esc, recipients, sendEmail } from "./email";
+import { runnerSite } from "./sites";
 import { classifyFailure, FAILURE_KINDS, type FailureKind } from "./failures";
 import type { LogFn } from "./log";
 
@@ -60,7 +61,9 @@ export async function maybeAlert(d: AlertDeps, taskKey: string, runId: string): 
     else if (!to.length) note = "Not emailed: no report recipients in Settings.";
     else {
       try {
-        await sendEmail(d.fetch, d.env, to, `SEO job failing: ${task?.description ?? taskKey}`.slice(0, 180),
+        const site = await runnerSite(d.db, d.siteId).catch(() => null);
+        const name = site?.short_name ?? site?.name ?? null;
+        await sendEmail(d.fetch, d.env, to, `SEO job failing${name ? ` (${name})` : ""}: ${task?.description ?? taskKey}`.slice(0, 180),
           alertEmailHtml({ key: taskKey, description: task?.description ?? null }, recent, kind, d.env.APP_URL));
         emailed = true;
       } catch (e) { note = `Not emailed: ${(e as Error).message}`.slice(0, 500); }

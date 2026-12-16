@@ -46,7 +46,7 @@ describe("Google Ads keyword metrics", () => {
   });
 
   it("schedules the weekly job", async () => {
-    expect(await q("select schedule from public.scheduled_tasks where task_key = 'google_ads_keywords'")).toEqual([{ schedule: "15 4 * * 1" }]);
+    expect(await q("select schedule from public.scheduled_tasks where company_id = public.default_company_id() and task_key = 'google_ads_keywords'")).toEqual([{ schedule: "15 4 * * 1" }]);
   });
 });
 

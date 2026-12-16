@@ -97,7 +97,13 @@ curl -fsS -X POST -H "Authorization: Bearer YOUR_CRON_SECRET" "https://seo.topti
 | `ai_visibility` | `0 5 * * 3` | Wed 09:00 (AI search questions with web search + AI readiness; ~$0.05–0.15 per question) |
 
 Only jobs **enabled** in Settings run this way (others answer "disabled"). The call returns at once (HTTP 202)
-and the job continues in the background. Note that the secret is visible to anyone with access to your hPanel cron
+and the job continues in the background.
+
+**Several websites.** Each website (switch with the site menu in the sidebar) has its own list of jobs in Settings,
+all switched off at first. One cron line serves every website: without `site`, the call runs the job for each
+website where it is enabled, one after the other (the answer lists them in `sites`). To give a website its own
+time, add `&site=<slug>` (`top-tier`, `rapid-plumbers-dubai`, `ac-experts-dubai`) and use a separate cron line.
+`change_requests` and `auto_optimize` change the live website, so they only run for a website whose publishing is set up. Note that the secret is visible to anyone with access to your hPanel cron
 list; if that is a concern, use option B.
 
 Hostinger stops a Node.js app that has had no requests for a few minutes, which used to cut in-app jobs off about
@@ -124,9 +130,11 @@ see the web app's variables.
    ```
    <node_binary> --env-file=<home>/seo-runner.env <script_absolute_path> --task <task_key> >> <home>/seo-runner.log 2>&1
    ```
+   This runs the job for every website where it is enabled, one after the other (each with its own 25-minute
+   limit). Add `--site <slug>` to run one website only. `--db-test` checks every website (or the one in `--site`).
 
-Runner exit codes: `0` ok or nothing to do, `1` failed, `2` configuration error, `3` partial (time limit) or
-another run of the same job still active.
+Runner exit codes (over all websites run): `0` ok or nothing to do, `1` a run failed, `2` configuration error,
+`3` partial (time limit) or another run of the same job still active.
 
 Implemented so far: `gsc_sync`, `ga4_sync`, `index_inspection` (set up with `docs/GOOGLE.md`), `moz_weekly`,
 `rank_tracking` (set up with `docs/MOZ.md`), and `technical_audit`, `pagespeed` (phase 4: run `index_inspection` first so the

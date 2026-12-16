@@ -4,10 +4,12 @@ export interface SiteSettings {
   site_url: string;
   gsc_site_url: string | null;
   ga4_property_id: string | null;
+  /** The website's languages, e.g. {en, ar}; missing in older test fixtures (= treated as bilingual). */
+  locales?: string[] | null;
 }
 
 export async function loadSettings(db: SupabaseClient, siteId: string): Promise<SiteSettings> {
-  const { data, error } = await db.from("seo_settings").select("site_url, gsc_site_url, ga4_property_id")
+  const { data, error } = await db.from("seo_settings").select("site_url, gsc_site_url, ga4_property_id, locales")
     .eq("company_id", siteId).maybeSingle<SiteSettings>();
   if (error || !data) throw new Error(`Could not read settings: ${error?.message ?? "no settings row"}`);
   return data;

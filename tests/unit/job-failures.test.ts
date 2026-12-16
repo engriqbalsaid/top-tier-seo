@@ -91,7 +91,7 @@ describe("retries", () => {
     expect(calls).toBe(1);
     calls = 0;
     const t = { task_key: "auto_optimize", module: "automation", enabled: true, params: {} };
-    await runTask(fakeDb({}, t).db, { ...base, taskKey: "auto_optimize", handlers: { auto_optimize: fail("fetch failed") }, sleep: async () => {} });
+    await runTask(fakeDb({ companies: [{ publishing_enabled: true, github_repo: "engriqbalsaid/top-tier" }] }, t).db, { ...base, taskKey: "auto_optimize", handlers: { auto_optimize: fail("fetch failed") }, sleep: async () => {} });
     expect(calls).toBe(1);
   });
 

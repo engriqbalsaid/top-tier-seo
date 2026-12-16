@@ -86,7 +86,8 @@ function schemaTypes(raw: string[]): { types: string[]; invalid: number } {
   return { types: [...types].sort(), invalid };
 }
 
-export function analyzePage(html: string, page: PageMeta, fetch: FetchInfo, siteOrigin: string) {
+/** `bilingual`: the website is published in English and Arabic, so each page should link its other-language version. */
+export function analyzePage(html: string, page: PageMeta, fetch: FetchInfo, siteOrigin: string, o: { bilingual?: boolean } = {}) {
   const $ = cheerio.load(html);
   const issues: Issue[] = [];
   const add = (code: string, severity: Severity, details?: Record<string, unknown>) => issues.push({ code, severity, details });
@@ -157,8 +158,10 @@ export function analyzePage(html: string, page: PageMeta, fetch: FetchInfo, site
   if (h1.length === 0) add("h1_missing", "warning");
   else if (h1.length > 1) add("h1_multiple", "info", { count: h1.length });
   const other = page.locale === "en" ? "ar" : "en";
-  if (!Object.keys(hreflang).some((k) => k.toLowerCase().startsWith(other))) add("hreflang_missing", "warning");
-  else if (!hreflang["x-default"]) add("hreflang_xdefault_missing", "info");
+  if (o.bilingual !== false) {
+    if (!Object.keys(hreflang).some((k) => k.toLowerCase().startsWith(other))) add("hreflang_missing", "warning");
+    else if (!hreflang["x-default"]) add("hreflang_xdefault_missing", "info");
+  }
   if (page.locale === "ar" ? !(htmlLang?.startsWith("ar") && htmlDir === "rtl") : !htmlLang?.startsWith("en")) {
     add("lang_mismatch", "warning", { lang: htmlLang, dir: htmlDir });
   }

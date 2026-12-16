@@ -18,7 +18,7 @@ beforeAll(async () => {
 
 describe("keyword ideas from Moz", () => {
   it("switches the Google Ads job off and keeps its row", async () => {
-    expect(await q("select enabled, description from public.scheduled_tasks where task_key = 'google_ads_keywords'"))
+    expect(await q("select enabled, description from public.scheduled_tasks where company_id = public.default_company_id() and task_key = 'google_ads_keywords'"))
       .toEqual([{ enabled: false, description: expect.stringMatching(/Moz/) }]);
   });
 

@@ -91,6 +91,9 @@ function fakeDb(o: { budget?: { spent_usd: number; budget_usd: number } } = {}) 
     seo_settings: { site_url: `${SITE}/`, gsc_site_url: null, ga4_property_id: null },
     ai_visibility_prompts: [{ id: "q1", prompt: "Best AC company in Dubai?", locale: "en" }, { id: "q2", prompt: "أفضل شركة صيانة مكيفات في دبي؟", locale: "ar" }],
     competitors: COMPS, seo_pages: [{ id: "home", path: "/" }], page_audits: { schema_types: ["WebSite", "HVACBusiness"] },
+    // the site's brand names come from public.companies
+    companies: { id: "00000000-0000-0000-0000-000000000001", slug: "top-tier", name: "Top Tier Technical Services LLC", short_name: "Top Tier",
+      brand_names: ["Top Tier Technical Services", "Top Tier Technical", "TopTier", "Top Tier", "توب تير"], publishing_enabled: true, github_repo: "engriqbalsaid/top-tier" },
   };
   const chain = (table: string) => {
     let op = "select", payload: unknown = null, opts: unknown;

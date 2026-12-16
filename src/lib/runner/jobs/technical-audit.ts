@@ -21,6 +21,7 @@ interface PageRow { id: string; url: string; locale: Locale; page_type: string }
 export const technicalAudit: TaskHandler = async (ctx) => {
   const settings = await loadSettings(ctx.db, ctx.siteId);
   const site = new URL(settings.site_url);
+  const bilingual = !settings.locales || settings.locales.length > 1;
   if (ctx.params.only === "old_urls") return oldUrlsOnly(ctx, site);
   const max = numParam(ctx.params, "max_pages", 200, 1, 2000);
   const concurrency = numParam(ctx.params, "concurrency", 3, 1, 6);
@@ -42,7 +43,7 @@ export const technicalAudit: TaskHandler = async (ctx) => {
   const worker = async () => {
     for (let p = queue.shift(); p && !ctx.signal.aborted; p = queue.shift()) {
       try {
-        const r = await auditOne(ctx, p, site);
+        const r = await auditOne(ctx, p, site, bilingual);
         audited++;
         if (r.failed) failed++;
         opened += r.opened; resolved += r.resolved;
@@ -157,7 +158,7 @@ async function checkOldUrls(ctx: TaskContext, site: URL, max: number, concurrenc
   return { old_urls_checked: rows.length, old_url_issues_opened: r.opened, old_url_issues_resolved: r.resolved + r.resolved_stale };
 }
 
-async function auditOne(ctx: TaskContext, p: PageRow, site: URL) {
+async function auditOne(ctx: TaskContext, p: PageRow, site: URL, bilingual: boolean) {
   let issues: Issue[], audit: Record<string, unknown>, links: unknown[] | null = null, content: unknown = null, failed = false;
   try {
     const { info, html } = await fetchOwnPage(p.url, site.hostname, { fetchImpl: ctx.fetch, signal: ctx.signal });
@@ -171,7 +172,7 @@ async function auditOne(ctx: TaskContext, p: PageRow, site: URL) {
       audit = { http_status: info.status, final_url: info.finalUrl, redirect_chain: info.redirectChain, response_ms: info.responseMs, html_bytes: info.bytes,
         error: html ? null : info.status < 400 ? "not an HTML page" : null };
     } else {
-      const r = analyzePage(html, p, info, site.origin);
+      const r = analyzePage(html, p, info, site.origin, { bilingual });
       ({ audit, links, content, issues } = r);
     }
   } catch (e) {

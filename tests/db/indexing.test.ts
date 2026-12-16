@@ -33,7 +33,7 @@ describe("index submissions", () => {
   });
 
   it("have a disabled scheduled job", async () => {
-    expect(await q("select enabled, module, schedule from public.scheduled_tasks where task_key = 'index_submit'"))
+    expect(await q("select enabled, module, schedule from public.scheduled_tasks where company_id = public.default_company_id() and task_key = 'index_submit'"))
       .toEqual([{ enabled: false, module: "indexing", schedule: "30 3 * * *" }]);
   });
 });

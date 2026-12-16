@@ -77,7 +77,7 @@ describe("measured pages and analyses", () => {
   });
 
   it("adds the weekly job, switched off", async () => {
-    expect(await q("select task_key, enabled, schedule from public.scheduled_tasks where task_key = 'competitor_pages'"))
+    expect(await q("select task_key, enabled, schedule from public.scheduled_tasks where company_id = public.default_company_id() and task_key = 'competitor_pages'"))
       .toEqual([{ task_key: "competitor_pages", enabled: false, schedule: "30 3 * * 1" }]);
   });
 });

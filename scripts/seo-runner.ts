@@ -1,6 +1,7 @@
 // Top Tier SEO scheduled runner (Hostinger cron). One-shot: starts, does one job, records it, exits.
 //
-//   node --env-file=/ABS/PATH/seo-runner.env scripts/seo-runner.mjs --task gsc_sync
+//   node --env-file=/ABS/PATH/seo-runner.env scripts/seo-runner.mjs --task gsc_sync              (every website)
+//   node --env-file=/ABS/PATH/seo-runner.env scripts/seo-runner.mjs --task gsc_sync --site top-tier
 //   node --env-file=/ABS/PATH/seo-runner.env scripts/seo-runner.mjs --db-test
 //   node scripts/seo-runner.mjs --print-deploy-info
 //
@@ -13,7 +14,8 @@ import path from "node:path";
 import { ConfigError, loadConfig, parseArgs } from "../src/lib/runner/config";
 import { dbTest } from "../src/lib/runner/db-test";
 import { jsonLog } from "../src/lib/runner/log";
-import { runTask } from "../src/lib/runner/run";
+import { exitCode, runTaskForSites } from "../src/lib/runner/run-sites";
+import { listRunnerSites, pickSites } from "../src/lib/runner/sites";
 
 function deployInfo() {
   const script = path.resolve(process.argv[1] ?? "scripts/seo-runner.mjs");
@@ -26,7 +28,7 @@ function deployInfo() {
     home,
     server_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     server_time_local: new Date().toString(),
-    suggested_cron_command: `${process.execPath} --env-file=${home}/seo-runner.env ${script} --task <task_key> >> ${home}/seo-runner.log 2>&1`,
+    suggested_cron_command: `${process.execPath} --env-file=${home}/seo-runner.env ${script} --task <task_key> [--site <site>] >> ${home}/seo-runner.log 2>&1`,
   };
 }
 
@@ -50,22 +52,30 @@ async function main(): Promise<number> {
     jsonLog("config_error", { message: (e as Error).message });
     return e instanceof ConfigError ? 2 : 1;
   }
-  // the scheduled jobs run for Top Tier only until the runner works through every site
-  const db = createSiteServiceClient(cfg.supabaseUrl, cfg.serviceRoleKey, COMPANY_ID);
+  const client = (siteId: string) => createSiteServiceClient(cfg.supabaseUrl, cfg.serviceRoleKey, siteId);
+  let sites;
+  try {
+    // companies is shared by every site, so any site's client can list them
+    sites = pickSites(await listRunnerSites(client(COMPANY_ID)), args.site);
+  } catch (e) {
+    jsonLog("config_error", { message: (e as Error).message });
+    return 2;
+  }
 
   if (args.mode === "db-test") {
-    const checks = await dbTest(db);
-    for (const c of checks) process.stdout.write(`${c.ok ? "✔" : "✘"} ${c.name}${c.detail ? `: ${c.detail}` : ""}\n`);
-    return checks.every((c) => c.ok) ? 0 : 1;
+    let ok = true;
+    for (const site of sites) {
+      process.stdout.write(`${site.name}\n`);
+      const checks = await dbTest(client(site.id));
+      for (const c of checks) process.stdout.write(`  ${c.ok ? "✔" : "✘"} ${c.name}${c.detail ? `: ${c.detail}` : ""}\n`);
+      ok &&= checks.every((c) => c.ok);
+    }
+    return ok ? 0 : 1;
   }
 
-  const outcome = await runTask(db, { taskKey: args.task!, dryRun: args.dryRun, force: args.force, maxMinutes: cfg.maxMinutes, host: os.hostname(), log: jsonLog });
-  switch (outcome.status) {
-    case "succeeded": case "skipped": case "disabled": return 0;
-    case "partial": case "locked": case "timeout": return 3;
-    case "unknown_task": return 2;
-    default: return 1;
-  }
+  const outcomes = await runTaskForSites(sites, client,
+    { taskKey: args.task!, dryRun: args.dryRun, force: args.force, maxMinutes: cfg.maxMinutes, host: os.hostname(), log: jsonLog });
+  return exitCode(outcomes);
 }
 
 main().then((code) => process.exit(code), (e) => {
