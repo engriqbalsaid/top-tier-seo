@@ -1,5 +1,6 @@
 "use server";
 
+import { currentSite } from "@/lib/site";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireRole } from "@/lib/auth";
@@ -89,7 +90,7 @@ export async function addCompetitor(_: ActionState, formData: FormData): Promise
   // the name is optional and absent when a site is added from the "above you in Google" list
   const parsed = competitorSchema.safeParse({ domain: formData.get("domain"), name: formData.get("name") ?? null });
   if (!parsed.success) return { ok: false, message: "Please correct the form.", fieldErrors: fieldErrors(parsed.error) };
-  if (parsed.data.domain === "toptiertechservices.com") return { ok: false, message: "That is your own site.", fieldErrors: { domain: "That is your own site." } };
+  if (parsed.data.domain === (await currentSite())?.domain) return { ok: false, message: "That is your own site.", fieldErrors: { domain: "That is your own site." } };
   const { data, error } = await ctx.supabase.from("competitors").insert({ ...parsed.data, created_by: ctx.user.id }).select("id").single();
   if (error) return { ok: false, message: dbError(error) };
   // Adding a domain by hand overrides an earlier "ignore"; its positions are filled in from stored Google results.

@@ -4,6 +4,7 @@ import { runAssistantTurn, type AssistantEvent } from "@/lib/ai/assistant";
 import { AiConfigError, BudgetExceededError, claudeClient } from "@/lib/ai/claude";
 import { currentSiteId } from "@/lib/site";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { loadSiteBrief, type SiteBrief } from "@/lib/ai/site-brief";
 import { createClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
@@ -39,6 +40,10 @@ export async function POST(req: NextRequest) {
   }
 
   const admin = createAdminClient(await currentSiteId());
+  let site: SiteBrief;
+  try { site = await loadSiteBrief(supabase); } catch {
+    return NextResponse.json({ error: "This website's settings could not be read." }, { status: 500 });
+  }
   await admin.from("activity_logs").insert({ actor_type: "user", actor_id: auth.user.id, actor_label: auth.user.email, module: "assistant",
     action: "assistant.question", entity_type: "ai_conversation", entity_id: conversationId, details: { length: parsed.data.message.length } });
 
@@ -48,7 +53,7 @@ export async function POST(req: NextRequest) {
       const emit = (e: AssistantEvent) => controller.enqueue(encoder.encode(JSON.stringify(e) + "\n"));
       emit({ type: "conversation", id: conversationId! });
       try {
-        await runAssistantTurn({ client, db: supabase, admin, userId: auth.user.id, conversationId: conversationId!, userText: parsed.data.message, emit, signal: req.signal });
+        await runAssistantTurn({ client, db: supabase, admin, userId: auth.user.id, site, conversationId: conversationId!, userText: parsed.data.message, emit, signal: req.signal });
       } catch (e) {
         const known = e instanceof BudgetExceededError || e instanceof AiConfigError;
         console.error("assistant error", (e as Error).message);

@@ -12,7 +12,7 @@ export function parsePeriod(v: string | string[] | undefined): PeriodKey {
 }
 
 /** Loads and scores the growth opportunities for a period ending on the newest Search Console day (RLS applies). */
-export async function loadOpportunities(supabase: SupabaseClient, period: PeriodKey):
+export async function loadOpportunities(supabase: SupabaseClient, period: PeriodKey, brandTerms?: string[]):
   Promise<{ last: string | null; from: string; to: string; list: Opportunity[]; curveSiteShare: number }> {
   const { data: range } = await supabase.rpc("google_data_range");
   const last = (range as { gsc_last: string | null } | null)?.gsc_last ?? null;
@@ -24,6 +24,6 @@ export async function loadOpportunities(supabase: SupabaseClient, period: Period
   ]);
   const curve = buildCtrCurve((ctr ?? []) as { pos: number; clicks: number; impressions: number }[]);
   const curveSiteShare = [...curve.values()].filter((c) => c.source === "site").length / curve.size;
-  const list = buildOpportunities((rows ?? []) as OpportunityRow[], curve, daysBetween(from, to) + 1);
+  const list = buildOpportunities((rows ?? []) as OpportunityRow[], curve, daysBetween(from, to) + 1, brandTerms);
   return { last, from, to, list, curveSiteShare };
 }

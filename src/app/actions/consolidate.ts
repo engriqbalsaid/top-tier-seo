@@ -10,11 +10,13 @@ import { normalizePath } from "@/lib/seo/urls";
 import { assignChanges, consolidateProblems, consolidationChanges, type ConsolidateChange } from "@/lib/seo/url-clusters";
 import { loadClusters } from "@/lib/seo/url-clusters-data";
 import type { ActionState } from "./types";
-import { currentSiteId } from "@/lib/site";
+import { currentSiteId, publishingBlocked } from "@/lib/site";
 
 const ONE_OPEN = "change_requests_one_open_per_page";
 
 async function saveDraft(ctx: Awaited<ReturnType<typeof requireRole>>, pageId: string, title: string, changes: ConsolidateChange[], reason: string): Promise<ActionState> {
+  const blocked = await publishingBlocked();
+  if (blocked) return { ok: false, message: blocked };
   const problems = consolidateProblems(changes);
   if (problems.length) return { ok: false, message: problems.join(" ") };
   const { data, error } = await ctx.supabase.from("change_requests").insert({

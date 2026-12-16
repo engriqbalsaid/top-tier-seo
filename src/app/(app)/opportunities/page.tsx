@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { currentSite } from "@/lib/site";
 import Link from "next/link";
 import { setGrowthStatus } from "@/app/actions/seo";
 import { ActionForm, SubmitButton } from "@/components/action-form";
@@ -50,7 +51,7 @@ export default async function OpportunitiesPage({ searchParams }: { searchParams
       description="Search Console queries you already appear for, grouped by how far they are from winning clicks, with the next step for each. Figures are real Search Console data; intent, relevance, priority and click estimates are worked out by the dashboard and labelled." />
   );
   const [{ last, from, to, list, curveSiteShare }, { data: auto }] = await Promise.all([
-    loadOpportunities(supabase, period),
+    loadOpportunities(supabase, period, (await currentSite())?.brand_names),
     supabase.from("seo_settings").select("automation_mode, automation_opportunities").maybeSingle(),
   ]);
   const automationOn = !!auto && auto.automation_mode !== "off" && auto.automation_opportunities !== false;

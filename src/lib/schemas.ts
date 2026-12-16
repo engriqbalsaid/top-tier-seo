@@ -35,6 +35,7 @@ export const settingsSchema = z.object({
   business_cid: optionalText(z.string().regex(/^[0-9]{5,25}$/, "The CID is the number after cid= in your Google Maps link")).optional(),
   business_phone: optionalText(z.string().regex(/^\+?[0-9 ()-]{7,25}$/, "Digits, spaces, + ( ) - only, e.g. +971 4 123 4567")).optional(),
   business_address: optionalText(z.string().min(5, "At least 5 characters").max(300, "At most 300 characters")).optional(),
+  business_summary: optionalText(z.string().min(40, "At least 40 characters").max(2000, "At most 2000 characters")).optional(),
   gbp_location_id: optionalText(z.string().regex(/^[0-9]{5,30}$/, "The number only, from locations/<number>")).optional(),
 });
 export type SettingsInput = z.infer<typeof settingsSchema>;

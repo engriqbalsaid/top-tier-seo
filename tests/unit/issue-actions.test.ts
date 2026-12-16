@@ -39,7 +39,7 @@ vi.mock("@/lib/auth", () => ({ requireRole: async () => ({ supabase, user: { id:
 vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 vi.mock("next/navigation", () => ({ redirect: (u: string) => { redirected = u; } }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => admin }));
-vi.mock("@/lib/site", () => ({ currentSiteId: async () => "00000000-0000-0000-0000-000000000001", SITE_COOKIE: "site" }));
+vi.mock("@/lib/site", () => ({ currentSiteId: async () => "00000000-0000-0000-0000-000000000001", publishingBlocked: async () => null, SITE_COOKIE: "site" }));
 vi.mock("@/lib/seo/content-score", () => ({ pageContentScore: async () => ({ failed: [] }) }));
 vi.mock("@/lib/ai/claude", () => ({ claudeClient: () => ({}), AiConfigError: class extends Error {}, BudgetExceededError: class extends Error {} }));
 vi.mock("@/lib/ai/drafts", () => ({

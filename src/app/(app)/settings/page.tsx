@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { CircleCheck, CircleDashed } from "lucide-react";
 import { Badge, Card, CardBody, CardHeader, PageHeader, RunStatus } from "@/components/ui";
 import { requireUser, roleAtLeast } from "@/lib/auth";
+import { currentSite } from "@/lib/site";
 import { integrationStatus } from "@/lib/env";
 import { formatDubai } from "@/lib/utils";
 import { RUNNABLE_TASKS } from "@/lib/run-in-app";
@@ -9,6 +10,9 @@ import { FAILURE_KINDS, groupFailures, type FailedRun, type FailureKind } from "
 import { AutomationForm, RoleForm, RunNow, SettingsForm, TaskToggle, type AutomationValues, type SettingsValues } from "./forms";
 
 export const metadata: Metadata = { title: "Settings" };
+
+const LANGUAGE: Record<string, string> = { en: "English", ar: "Arabic" };
+const languages = (locales: string[]) => (locales.length > 1 ? `${locales.map((l) => LANGUAGE[l] ?? l).join(" and ")}` : `${LANGUAGE[locales[0]] ?? locales[0]} only`);
 
 /** Rendered per request (signed-in pages are dynamic), so "now" is the time of the request. */
 function daysAgoIso(days: number): string {
@@ -18,9 +22,10 @@ function daysAgoIso(days: number): string {
 export default async function SettingsPage() {
   const { supabase, user, profile } = await requireUser();
   const isAdmin = roleAtLeast(profile?.role, "admin");
+  const site = await currentSite();
 
   const [{ data: settings }, { data: tasks }, { data: runs }, { data: users }] = await Promise.all([
-    supabase.from("seo_settings").select("gsc_site_url, ga4_property_id, target_location, ai_monthly_budget_usd, moz_monthly_row_limit, report_recipients, daily_report_enabled, weekly_report_enabled, failure_alerts_enabled, failure_alert_after, business_name, business_cid, business_phone, business_address, gbp_location_id, automation_mode, automation_daily_pages, automation_score_threshold, automation_opportunities").maybeSingle(),
+    supabase.from("seo_settings").select("gsc_site_url, ga4_property_id, target_location, ai_monthly_budget_usd, moz_monthly_row_limit, report_recipients, daily_report_enabled, weekly_report_enabled, failure_alerts_enabled, failure_alert_after, business_name, business_cid, business_phone, business_address, gbp_location_id, business_summary, site_url, locales, timezone, automation_mode, automation_daily_pages, automation_score_threshold, automation_opportunities").maybeSingle(),
     supabase.from("scheduled_tasks").select("task_key, description, schedule, enabled, last_run_at, last_status").order("schedule"),
     supabase.from("research_runs").select("mode, status, started_at, summary, errors").not("mode", "is", null)
       .order("started_at", { ascending: false }).limit(100),
@@ -48,7 +53,10 @@ export default async function SettingsPage() {
       <PageHeader title="Settings" description="Site configuration, integrations, scheduled jobs, users and roles." />
       <div className="space-y-6">
         <Card>
-          <CardHeader title="Site configuration" description="https://www.toptiertechservices.com/ · English and Arabic · Asia/Dubai" />
+          <CardHeader
+            title={`Site configuration: ${site?.name ?? "website"}`}
+            description={settings ? [settings.site_url, languages(settings.locales as string[]), settings.timezone].join(" · ") : undefined}
+          />
           <CardBody>
             {settings ? (
               <SettingsForm

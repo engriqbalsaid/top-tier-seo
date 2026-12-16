@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { currentSite } from "@/lib/site";
 import Link from "next/link";
 import { addCompetitor, ignoreCompetitorDomain, setCompetitorActive, unignoreCompetitorDomain } from "@/app/actions/seo";
 import { ActionForm, FieldError, SubmitButton } from "@/components/action-form";
@@ -34,9 +35,10 @@ function DomainButton({ action, domain, label, pending, variant = "ghost" }: {
 export default async function CompetitorsPage() {
   const { supabase, profile } = await requireUser();
   const canEdit = roleAtLeast(profile?.role, "editor");
+  const ownDomain = (await currentSite())?.domain ?? "";
   const [{ data }, { data: own }, { data: cand }, { data: meta }, { data: ign }] = await Promise.all([
     supabase.rpc("competitor_overview"),
-    supabase.rpc("backlink_overview", { p_domain: "toptiertechservices.com" }),
+    supabase.rpc("backlink_overview", { p_domain: ownDomain }),
     supabase.rpc("competitor_candidates", { p_days: 28 }),
     supabase.from("competitors").select("id, source, found_at"),
     supabase.from("competitor_ignored_domains").select("domain, created_at").order("domain"),

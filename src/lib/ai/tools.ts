@@ -1,5 +1,6 @@
 // The assistant's tools. All reads go through the signed-in user's Supabase session, so Row Level Security
 // applies; the only write (save_recommendation) creates a recommendation, never a website change.
+import type { SiteBrief } from "./site-brief";
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { BetaTool } from "@anthropic-ai/sdk/resources/beta/messages/messages";
@@ -117,6 +118,7 @@ export interface ToolContext {
   db: SupabaseClient;            // the user's session (RLS)
   admin: SupabaseClient;         // service role: only for saving AI recommendations
   userId: string;
+  site: SiteBrief;               // the website the conversation is about
 }
 
 const MAX_RESULT = 14_000;
@@ -213,9 +215,9 @@ const TOOLS: { [K in ToolName]: (input: z.infer<(typeof INPUTS)[K]>, ctx: ToolCo
     const { data } = await db.rpc("cannibalization_candidates", { p_from: r.from, p_to: r.to, p_min_impressions: 50, p_min_share: 0.1 });
     return { period: r, queries: trim(data as unknown[], 15) };
   },
-  async backlinks_and_competitors(_, { db }) {
+  async backlinks_and_competitors(_, { db, site }) {
     const [b, c, g, q] = await Promise.all([
-      db.rpc("backlink_overview", { p_domain: "toptiertechservices.com" }), db.rpc("competitor_overview"),
+      db.rpc("backlink_overview", { p_domain: site.domain }), db.rpc("competitor_overview"),
       db.rpc("link_gap", { p_min_competitors: 2, p_limit: 15 }), db.rpc("moz_quota_status"),
     ]);
     return { our_site: b.data, competitors: c.data, link_gap: g.data, moz_quota: q.data };

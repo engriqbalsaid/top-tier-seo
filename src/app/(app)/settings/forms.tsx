@@ -37,6 +37,7 @@ export interface SettingsValues {
   business_phone: string | null;
   business_address: string | null;
   gbp_location_id: string | null;
+  business_summary: string | null;
 }
 
 export function SettingsForm({ values, canEdit }: { values: SettingsValues; canEdit: boolean }) {
@@ -46,7 +47,7 @@ export function SettingsForm({ values, canEdit }: { values: SettingsValues; canE
     <form action={action} className="space-y-5">
       <fieldset disabled={!canEdit || pending} className="grid gap-4 sm:grid-cols-2">
         <Field name="gsc_site_url" label="Search Console property" defaultValue={values.gsc_site_url ?? ""}
-          placeholder="sc-domain:toptiertechservices.com" hint="Domain property (sc-domain:…) or URL prefix" error={e.gsc_site_url} />
+          placeholder="sc-domain:example.com" hint="Domain property (sc-domain:…) or URL prefix" error={e.gsc_site_url} />
         <Field name="ga4_property_id" label="GA4 property ID" defaultValue={values.ga4_property_id ?? ""}
           placeholder="412345678" inputMode="numeric" hint="GA4 Admin → Property settings" error={e.ga4_property_id} />
         <Field name="target_location" label="Target location" defaultValue={values.target_location} error={e.target_location} />
@@ -55,7 +56,7 @@ export function SettingsForm({ values, canEdit }: { values: SettingsValues; canE
         <Field name="moz_monthly_row_limit" label="Moz monthly quota (rows)" type="number" min={1} step="1"
           defaultValue={values.moz_monthly_row_limit ?? ""} hint="From your Moz API plan; jobs stop before exceeding it" error={e.moz_monthly_row_limit} />
         <Field name="report_recipients" label="Report recipients" defaultValue={values.report_recipients.join(", ")}
-          placeholder="you@toptiertechservices.com" hint="Comma-separated emails" error={e.report_recipients} />
+          placeholder="you@example.com" hint="Comma-separated emails" error={e.report_recipients} />
         <Field name="business_name" label="Google Business Profile name" defaultValue={values.business_name ?? ""}
           placeholder="Exactly as on Google Maps" hint="Used to find your listing in the map pack" error={e.business_name} />
         <Field name="business_cid" label="Google Maps CID (optional)" defaultValue={values.business_cid ?? ""} inputMode="numeric"
@@ -66,6 +67,15 @@ export function SettingsForm({ values, canEdit }: { values: SettingsValues; canE
           placeholder="Office 12, Al Quoz Industrial Area 3, Dubai" hint="As on Google Maps; used for the NAP check" error={e.business_address} />
         <Field name="gbp_location_id" label="Business Profile location ID (optional)" defaultValue={values.gbp_location_id ?? ""} inputMode="numeric"
           placeholder="Only needed if the account manages several" hint="The number from locations/<number>; found automatically when there is one" error={e.gbp_location_id} />
+        <div className="sm:col-span-2">
+          <Label htmlFor="business_summary">What the business does</Label>
+          <textarea id="business_summary" name="business_summary" rows={6} defaultValue={values.business_summary ?? ""} maxLength={2000}
+            aria-invalid={!!e.business_summary} aria-describedby="business_summary-help"
+            className="w-full rounded-lg border border-ink-200 bg-white px-3 py-2 text-sm text-ink-900 focus:border-red-500 focus:outline-none disabled:bg-ink-50" />
+          <p id="business_summary-help" className={cn("mt-1 text-xs", e.business_summary ? "text-error" : "text-ink-500")}>
+            {e.business_summary ?? "Services, areas, languages of the website and where leads come from. The AI assistant and the AI writers use it to describe this website."}
+          </p>
+        </div>
         <div className="flex flex-wrap gap-6 sm:col-span-2">
           <label className="flex items-center gap-2 text-sm text-ink-700">
             <input type="checkbox" name="daily_report_enabled" defaultChecked={values.daily_report_enabled} className="size-4 accent-red-600" />
