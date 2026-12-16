@@ -5,7 +5,7 @@ import { z } from "zod";
 import { requireRole } from "@/lib/auth";
 import { fieldErrors, roleChangeSchema, settingsSchema, taskToggleSchema } from "@/lib/schemas";
 import type { ActionState } from "./types";
-import { PUBLISHING_TASKS } from "@/lib/runner/sites";
+import { PUBLISHING_TASKS, TASK_FEATURE } from "@/lib/runner/sites";
 import { currentSiteId, publishingBlocked } from "@/lib/site";
 
 /** Same as start_run's p_stale_minutes default (core functions migration). */
@@ -53,7 +53,7 @@ export async function toggleScheduledTask(_: ActionState, formData: FormData): P
   const parsed = taskToggleSchema.safeParse(Object.fromEntries(formData));
   if (!parsed.success) return { ok: false, message: "Invalid request." };
   if (parsed.data.enabled && PUBLISHING_TASKS.has(parsed.data.task_key)) {
-    const blocked = await publishingBlocked();
+    const blocked = await publishingBlocked(TASK_FEATURE[parsed.data.task_key]);
     if (blocked) return { ok: false, message: blocked };
   }
   const { error: dbErr, count } = await supabase
@@ -76,7 +76,7 @@ export async function runTaskNow(_: ActionState, formData: FormData): Promise<Ac
   const task = String(formData.get("task_key") ?? "");
   if (!RUNNABLE_TASKS.includes(task)) return { ok: false, message: "This job is not available yet." };
   if (PUBLISHING_TASKS.has(task)) {
-    const blocked = await publishingBlocked();
+    const blocked = await publishingBlocked(TASK_FEATURE[task]);
     if (blocked) return { ok: false, message: blocked };
   }
   const { data: t } = await supabase.from("scheduled_tasks").select("module").eq("task_key", task).maybeSingle();
@@ -106,7 +106,7 @@ export async function updateAutomation(_: ActionState, formData: FormData): Prom
   const parsed = automationSchema.safeParse(Object.fromEntries(formData));
   if (!parsed.success) return { ok: false, message: "Please correct the highlighted fields.", fieldErrors: fieldErrors(parsed.error) };
   if (parsed.data.automation_mode !== "off") {
-    const blocked = await publishingBlocked();
+    const blocked = await publishingBlocked("automation");
     if (blocked) return { ok: false, message: blocked };
   }
   const { error: dbErr, count } = await supabase.from("seo_settings").update({ ...parsed.data, updated_by: user.id }, { count: "exact" }).eq("company_id", await currentSiteId());

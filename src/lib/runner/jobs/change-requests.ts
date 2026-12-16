@@ -1,4 +1,7 @@
-import { applyOverrides, checkLive, metaProblems, OVERRIDES_FILE, parseOverrides, pullRequestText, repeatedSentences, serializeOverrides, type MetaChange } from "@/lib/changes/meta";
+import { applyOverrides, checkLive, metaProblems, parseOverrides, pullRequestText, repeatedSentences, serializeOverrides, type MetaChange } from "@/lib/changes/meta";
+import { supports, TOP_TIER_PROFILE, type PublishProfile } from "@/lib/changes/profiles";
+import { COMPANY_ID } from "@/lib/constants";
+import { publishProfile, runnerSite } from "../sites";
 import { BASE_BRANCH, GitHubApiError, GitHubConfigError, websiteRepo, type WebsiteRepo } from "@/lib/github/app";
 import type { TaskContext, TaskHandler } from "../tasks";
 import { openLinkPullRequest, verifyLinks, type LinkCr } from "./link-changes";
@@ -17,7 +20,8 @@ interface Cr {
 
 /**
  * Moves approved change requests through publishing:
- *   approved  → opens a pull request on engriqbalsaid/top-tier that edits only src/i18n/seo-overrides.json
+ *   approved  → opens a pull request on the site's repository that edits only its overrides file (the site's publishing
+ *               profile, src/lib/changes/profiles.ts: src/i18n/seo-overrides.json on engriqbalsaid/top-tier)
  *   pr_opened → merged when a person merges it on GitHub (closed if it is closed without merging); a pull request with
  *               conflicts is rebuilt on the latest main instead of being resolved by hand (rebuild-conflicts.ts)
  *   merged    → verified once both live pages show the new title and description (failed after 48 hours)
@@ -33,12 +37,16 @@ export const changeRequests: TaskHandler = async (ctx) => {
   const rows = (data ?? []) as Cr[];
   if (!rows.length) return { status: "succeeded", counts, summary: "No approved or open change requests" };
 
+  // the site's repository and what it takes; plain test clients without a companies row count as Top Tier
+  const site = await runnerSite(ctx.db, ctx.siteId).catch(() => null);
+  const profile = publishProfile(site) ?? (!site && ctx.siteId === COMPANY_ID ? TOP_TIER_PROFILE : null);
+  if (!profile) return { status: "skipped", counts, summary: "Publishing changes is not set up for this website yet" };
   const settings = await loadSettings(ctx.db, ctx.siteId);
   const { data: auto } = await ctx.db.from("seo_settings").select("automation_mode").eq("company_id", ctx.siteId).maybeSingle();
   const autoMerge = auto?.automation_mode === "auto";
   const siteHost = new URL(settings.site_url).hostname;
   let repo: WebsiteRepo | null = null;
-  const getRepo = async () => (repo ??= await websiteRepo(ctx.env, ctx.fetch, ctx.signal));
+  const getRepo = async () => (repo ??= await websiteRepo(ctx.env, ctx.fetch, ctx.signal, profile));
 
   const update = async (cr: { id: string; title: string }, patch: Record<string, unknown>, action?: string) => {
     if (ctx.dryRun) return;
@@ -54,19 +62,21 @@ export const changeRequests: TaskHandler = async (ctx) => {
   for (const cr of rows) {
     if (ctx.signal.aborted) break;
     try {
+      const needs = cr.kind === "internal_link" ? "internal_link" : cr.kind === "consolidate" ? "consolidate" : "meta";
+      if (cr.status === "approved" && !supports(profile, needs)) { await fail(cr, "This kind of change cannot be published to this website from the dashboard."); continue; }
       if (cr.status === "approved" && cr.kind === "internal_link") await openLinkPullRequest(ctx, cr as unknown as LinkCr, getRepo, update, fail, counts);
       else if (cr.status === "approved" && cr.kind === "consolidate") await openConsolidatePullRequest(ctx, cr as unknown as ConsolidateCr, getRepo, update, fail, counts);
-      else if (cr.status === "approved") await openPullRequest(ctx, cr, getRepo, update, fail, counts);
+      else if (cr.status === "approved") await openPullRequest(ctx, cr, getRepo, update, fail, counts, profile);
       else if (cr.status === "pr_opened") {
         if (!cr.pr_number) { await fail(cr, "No pull request number recorded"); continue; }
         const pr = await (await getRepo()).getPull(cr.pr_number);
         if (pr.merged) { counts.merged++; await update(cr, { status: "merged", merged_at: pr.merged_at ?? new Date().toISOString(), status_note: `Pull request #${pr.number} merged` }, "change_request.merged"); }
         else if (pr.state === "closed") { counts.closed++; await update(cr, { status: "closed", status_note: `Pull request #${pr.number} was closed without merging` }, "change_request.closed"); }
-        else if (!ctx.dryRun && (pr.mergeable === false || (cr.kind === "meta" && !(await overridesValid(await getRepo(), pr))))) {
+        else if (!ctx.dryRun && (pr.mergeable === false || (cr.kind === "meta" && !(await overridesValid(await getRepo(), pr, profile))))) {
           // Conflicts, or a merge of main into the branch (GitHub's "Update branch") that left invalid JSON.
           const strict = autoMerge && cr.created_by === AUTOMATION_USER;
-          const problem = pr.mergeable === false ? CONFLICTS : INVALID_JSON;
-          const outcome = await rebuildConflicted(ctx, await getRepo(), cr, pr, update, fail, strict, problem);
+          const problem = pr.mergeable === false ? CONFLICTS : invalidJson(profile);
+          const outcome = await rebuildConflicted(ctx, await getRepo(), cr, pr, update, fail, strict, problem, profile);
           if (outcome === "rebuilt") counts.rebuilt++;
           else if (outcome !== "failed") counts.waiting++;
         }
@@ -100,29 +110,31 @@ type Update = (cr: { id: string; title: string }, patch: Record<string, unknown>
 type Fail = (cr: { id: string; title: string }, message: string) => Promise<void>;
 
 const CONFLICTS = "has conflicts with main";
-const INVALID_JSON = `has an invalid ${OVERRIDES_FILE} (a merge of main into the branch dropped a closing "},")`;
+const invalidJson = (profile: PublishProfile) => `has an invalid ${profile.overridesFile} (a merge of main into the branch dropped a closing "},")`;
 
 /**
  * Whether the pull request's seo-overrides.json is valid JSON as committed (no repair applied). Best effort: if the
  * file cannot be read this run, the pull request is treated as before (the website's own checks still catch it).
  */
-async function overridesValid(repo: WebsiteRepo, pr: PullRequest): Promise<boolean> {
+async function overridesValid(repo: WebsiteRepo, pr: PullRequest, profile: PublishProfile): Promise<boolean> {
   let file: { text: string } | null;
-  try { file = await repo.readFile(OVERRIDES_FILE, pr.head.sha ?? pr.head.ref); } catch { return true; }
+  try { file = await repo.readFile(profile.overridesFile, pr.head.sha ?? pr.head.ref); } catch { return true; }
   if (!file) return true;
   try { JSON.parse(file.text); return true; } catch { return false; }
 }
 
-async function openPullRequest(ctx: TaskContext, cr: Cr, getRepo: () => Promise<WebsiteRepo>, update: Update, fail: Fail, counts: Record<string, number>) {
-  const problems = metaProblems(cr.changes);
+async function openPullRequest(ctx: TaskContext, cr: Cr, getRepo: () => Promise<WebsiteRepo>, update: Update, fail: Fail, counts: Record<string, number>,
+  profile: PublishProfile) {
+  const OVERRIDES_FILE = profile.overridesFile;
+  const problems = metaProblems(cr.changes, profile);
   if (problems.length) return fail(cr, problems.join(" "));
   if (ctx.dryRun) { counts.opened++; return; }
   const repo = await getRepo();
-  const text = pullRequestText(cr, ctx.env.APP_URL);
+  const text = pullRequestText(cr, ctx.env.APP_URL, profile);
   const mainSha = await repo.branchSha(BASE_BRANCH);
   if (!mainSha) throw new Error("The website repository has no main branch");
   const onMain = await repo.readFile(OVERRIDES_FILE, BASE_BRANCH);
-  if (!onMain) return fail(cr, `The website has no ${OVERRIDES_FILE} yet: merge the "SEO title/description overrides" pull request on top-tier first, then move this change back to draft and submit it again.`);
+  if (!onMain) return fail(cr, `The website has no ${OVERRIDES_FILE} yet: merge the "SEO title/description overrides" pull request on ${profile.repo} first, then move this change back to draft and submit it again.`);
   const next = applyOverrides(onMain.text, cr.changes, cr.id);
   if (next === serializeOverrides(parseOverrides(onMain.text))) return fail(cr, "The website already has exactly these titles and descriptions.");
   const repeated = repeatedSentences(parseOverrides(next), cr.changes.map((c) => c.path));
@@ -159,11 +171,11 @@ async function verifyLive(ctx: TaskContext, cr: Cr, siteHost: string, update: Up
   const now = new Date().toISOString();
   if (allOk) {
     counts.verified++;
-    return update(cr, { status: "verified", verified_at: now, last_check_at: now, last_check: { results }, status_note: "Both pages show the change" }, "change_request.verified");
+    return update(cr, { status: "verified", verified_at: now, last_check_at: now, last_check: { results }, status_note: cr.changes.length > 1 ? "Both pages show the change" : "The page shows the change" }, "change_request.verified");
   }
   const mergedAt = cr.merged_at ? new Date(cr.merged_at).getTime() : ctx.now().getTime();
   await update(cr, { last_check_at: now, last_check: { results } });
-  if (ctx.now().getTime() - mergedAt > VERIFY_WINDOW_MS) return fail(cr, "The live pages still do not show the change 48 hours after the merge. Check the deploy on Hostinger.");
+  if (ctx.now().getTime() - mergedAt > VERIFY_WINDOW_MS) return fail(cr, `The live page${cr.changes.length > 1 ? "s still do" : " still does"} not show the change 48 hours after the merge. Check the deploy on Hostinger.`);
   counts.waiting++;
 }
 

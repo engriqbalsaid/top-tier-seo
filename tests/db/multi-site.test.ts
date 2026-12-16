@@ -401,3 +401,34 @@ describe("scheduled jobs for every site (SQL 15)", () => {
   });
 });
 
+
+describe("publishing to the English-only websites (SQL 16)", () => {
+  const change = (o: Record<string, unknown> = {}) => JSON.stringify([{ page_id: P1, path: "/services/x", url: "https://rapidplumbersdubai.com/services/x", locale: "en",
+    current: { title: "Old", description: "Old" }, proposed: { title: "A new title for the page", description: "A new description for the page that is long enough." }, ...o }]);
+  const insert = (site: string, kind: string, changes: string) => onSite(site, () => svc(() => q<{ id: string }>(
+    `insert into public.change_requests (kind, title, changes, created_by) values ($1, 'New title', $2::jsonb, '${admin}') returning id`, [kind, changes])));
+
+  it("is still off for the new websites until you switch it on", async () => {
+    await expect(insert(RAPID, "meta", change())).rejects.toThrow(/not set up for this website/);
+  });
+
+  it("then takes one English page's title and description, and nothing else", async () => {
+    await q(`update public.companies set publishing_enabled = true where id in ('${RAPID}', '${AC}')`);
+    try {
+      const [{ id }] = await insert(RAPID, "meta", change());
+      expect(id).toBeTruthy();
+      await expect(insert(AC, "internal_link", "[]")).rejects.toThrow(/Only title and description changes/);
+      await expect(insert(AC, "meta", JSON.stringify([...JSON.parse(change()), ...JSON.parse(change())]))).rejects.toThrow(/one English page/);
+      await expect(insert(AC, "meta", change({ locale: "ar" }))).rejects.toThrow(/one English page/);
+      await expect(insert(AC, "meta", change({ proposed: { title: "A new title", description: "A new description.", h1: "New H1" } }))).rejects.toThrow(/one English page/);
+      // a draft cannot be edited into something the website does not take either
+      await expect(onSite(RAPID, () => svc(() => q(`update public.change_requests set changes = $1::jsonb where id = '${id}'`,
+        [change({ proposed: { title: "A new title", description: "A new description.", faqs: [] } })])))).rejects.toThrow(/one English page/);
+      // Top Tier (English + Arabic) is unchanged: an English + Arabic change with an H1 is accepted
+      const pair = JSON.stringify([...JSON.parse(change({ proposed: { title: "T", description: "D", h1: "H" } })), ...JSON.parse(change({ locale: "ar" }))]);
+      expect(await insert(TOP, "meta", pair)).toHaveLength(1);
+    } finally {
+      await q(`update public.companies set publishing_enabled = false where id in ('${RAPID}', '${AC}')`);
+    }
+  });
+});

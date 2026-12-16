@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { exitCode, runTaskForSites, type SiteOutcome } from "@/lib/runner/run-sites";
 import { runTask } from "@/lib/runner/run";
-import { brandNames, canPublish, pickSites, type RunnerSite } from "@/lib/runner/sites";
+import { brandNames, canPublish, pickSites, publishProfile, type RunnerSite } from "@/lib/runner/sites";
 import type { TaskHandler } from "@/lib/runner/tasks";
 
 const TOP: RunnerSite = { id: "00000000-0000-0000-0000-000000000001", slug: "top-tier", name: "Top Tier Technical Services LLC", short_name: "Top Tier",
@@ -39,12 +39,19 @@ describe("choosing the websites", () => {
     expect(() => pickSites(SITES, "nope")).toThrow(/Unknown site "nope". Use one of: all, top-tier, rapid-plumbers-dubai, ac-experts-dubai/);
   });
 
-  it("publishes only where publishing is on and the repository is the one the GitHub App can reach", () => {
+  it("publishes only where publishing is on, to a repository the dashboard has a publishing profile for", () => {
     expect(canPublish(TOP)).toBe(true);
     expect(canPublish(RAPID)).toBe(false);
-    expect(canPublish({ ...RAPID, publishing_enabled: true })).toBe(false);
     expect(canPublish({ ...TOP, publishing_enabled: false })).toBe(false);
+    expect(canPublish({ ...TOP, github_repo: "someone/else" })).toBe(false);
     expect(canPublish(null)).toBe(false);
+    // once switched on, the English-only websites take title and description changes, but not the automation
+    const rapidOn = { ...RAPID, publishing_enabled: true };
+    expect(canPublish(rapidOn)).toBe(true);
+    expect(canPublish(rapidOn, "automation")).toBe(false);
+    expect(canPublish(TOP, "automation")).toBe(true);
+    expect(publishProfile(rapidOn)?.overridesFile).toBe("lib/seo-overrides.json");
+    expect(publishProfile(TOP)?.overridesFile).toBe("src/i18n/seo-overrides.json");
   });
 
   it("uses each site's own brand names for AI answers, else its name", () => {
@@ -68,6 +75,14 @@ describe("the publishing guard", () => {
       expect(ran).toBe(false);
       expect(calls).toEqual([]);
     }
+  });
+
+  it("does not run the automation on an English-only website even with publishing on", async () => {
+    const calls: string[] = [];
+    const r = await runTask(siteDb({ ...RAPID, publishing_enabled: true }, { task_key: "auto_optimize", module: "automation", enabled: true }, calls),
+      { ...base, taskKey: "auto_optimize", handlers: { auto_optimize: ok } });
+    expect(r).toMatchObject({ status: "disabled", summary: "This job is not available for this website" });
+    expect(calls).toEqual([]);
   });
 
   it("runs them for Top Tier, and runs every other job for every site", async () => {

@@ -1,9 +1,11 @@
-// GitHub App client for the website repository only. Authenticates as the App (RS256 JWT, node crypto),
-// exchanges it for a short-lived installation token limited to engriqbalsaid/top-tier with contents and pull
+// GitHub App client for one website repository at a time. Authenticates as the App (RS256 JWT, node crypto),
+// exchanges it for a short-lived installation token limited to that repository (a publishing profile in
+// src/lib/changes/profiles.ts: engriqbalsaid/top-tier unless another site's profile is given) with contents and pull
 // requests write, and offers only the few calls needed to open a pull request. It never pushes to main; it merges a pull
 // request only when the automation (fully automatic mode in Settings) asks, after every check on it has passed.
 // Runner-safe: no server-only imports.
 import { createSign } from "node:crypto";
+import { PUBLISH_PROFILES, repoParts, TOP_TIER_PROFILE, type PublishProfile } from "../changes/profiles";
 
 export const REPO_OWNER = "engriqbalsaid";
 export const REPO_NAME = "top-tier";
@@ -67,8 +69,12 @@ export interface CheckRun { name: string; status: string; conclusion: string | n
 /** A branch name in a URL path: each part encoded, slashes kept (seo/cr-1 → seo/cr-1). */
 const encRef = (ref: string) => ref.split("/").map(encodeURIComponent).join("/");
 
-/** A client limited to the website repository. */
-export async function websiteRepo(env: Record<string, string | undefined>, fetchImpl: FetchLike = fetch, signal?: AbortSignal) {
+/** A client limited to one website repository (Top Tier's unless another publishing profile is given). */
+export async function websiteRepo(env: Record<string, string | undefined>, fetchImpl: FetchLike = fetch, signal?: AbortSignal,
+  profile: PublishProfile = TOP_TIER_PROFILE) {
+  // only the repositories the dashboard knows how to publish to
+  if (!PUBLISH_PROFILES.includes(profile)) throw new GitHubConfigError(`No publishing profile for ${profile.repo}`);
+  const { owner: REPO_OWNER, name: REPO_NAME } = repoParts(profile);
   const cfg = githubConfigFromEnv(env);
   const { token } = await gh<{ token: string }>(fetchImpl, appJwt(cfg), "POST", `/app/installations/${encodeURIComponent(cfg.installationId)}/access_tokens`,
     { repositories: [REPO_NAME], permissions: { contents: "write", pull_requests: "write" } }, signal);

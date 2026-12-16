@@ -1,9 +1,10 @@
 // The page-change form fields (approval center, new and edit): title and description, and the optional H1, intro,
-// extra sections and FAQs, each in English and Arabic. Server component; plain form fields only.
+// extra sections and FAQs, each in English and Arabic. On an English-only website (`englishOnly`): the English title and
+// description only. Server component; plain form fields only.
 import { Input, Label } from "@/components/ui";
 import type { ChangeFormValues } from "@/lib/changes/form";
 import {
-  ANSWER_MAX, DESC_MAX, FAQS_MAX, H1_MAX, HEADING_MAX, INTRO_MAX_PARAGRAPHS, PARAGRAPH_MAX, PARAGRAPH_MIN, QUESTION_MAX, SECTIONS_MAX, TITLE_IDEAL, TITLE_MAX,
+  ANSWER_MAX, DESC_MAX, FAQS_MAX, H1_MAX, HEADING_MAX, INTRO_MAX_PARAGRAPHS, PARAGRAPH_MAX, PARAGRAPH_MIN, QUESTION_MAX, SECTIONS_MAX, TITLE_MAX, TITLE_SHOWN_MAX,
 } from "@/lib/changes/meta";
 
 const textareaClass = "w-full rounded-lg border border-ink-200 px-3 py-2 text-sm focus:border-red-600 focus:outline-none focus:ring-2 focus:ring-red-100";
@@ -30,20 +31,29 @@ function Side({ k, children }: { k: "en" | "ar"; children: React.ReactNode }) {
   return <div className="min-w-0 space-y-2" dir={k === "ar" ? "rtl" : "ltr"} lang={k}>{children}</div>;
 }
 
-export function ChangeFields({ v, idPrefix = "" }: { v: ChangeFormValues; idPrefix?: string }) {
+/**
+ * `brandSuffix`: what the website adds to a title that does not name the brand ("" = titles are used as written).
+ * `englishOnly`: one English page, title and description only (the website takes nothing else from the dashboard).
+ */
+export function ChangeFields({ v, idPrefix = "", brandSuffix = " | Top Tier", englishOnly = false }:
+  { v: ChangeFormValues; idPrefix?: string; brandSuffix?: string; englishOnly?: boolean }) {
   const id = (s: string) => `${idPrefix}${s}`;
+  const titleHint = brandSuffix
+    ? <>({TITLE_MAX} max, best {TITLE_SHOWN_MAX - brandSuffix.length} or fewer: the site adds &quot;{brandSuffix}&quot;)</>
+    : <>({TITLE_MAX} max, best {TITLE_SHOWN_MAX} or fewer: used exactly as written)</>;
   return (
     <div className="space-y-5">
       <p className="text-xs text-ink-500">
-        Change one language or both. A title, description or H1 left empty keeps what that page shows now. Page copy written
-        in one language only is translated into the other when you save; check it before submitting for approval.
+        {englishOnly
+          ? "A title or description left empty keeps what the page shows now. This website takes title and description changes from the dashboard."
+          : "Change one language or both. A title, description or H1 left empty keeps what that page shows now. Page copy written in one language only is translated into the other when you save; check it before submitting for approval."}
       </p>
-      <div className="grid gap-5 lg:grid-cols-2">
-        {LANGS.map(([k, label]) => (
+      <div className={englishOnly ? "grid gap-5" : "grid gap-5 lg:grid-cols-2"}>
+        {LANGS.filter(([k]) => !englishOnly || k === "en").map(([k, label]) => (
           <fieldset key={k} className="min-w-0 space-y-3" dir={k === "ar" ? "rtl" : "ltr"} lang={k}>
             <legend className="mb-1 text-xs font-semibold uppercase tracking-wide text-ink-500">{label}</legend>
             <div>
-              <Label htmlFor={id(`${k}_title`)}>Title <span className="font-normal text-ink-500">({TITLE_MAX} max, best {TITLE_IDEAL} or fewer: the site adds &quot; | Top Tier&quot;)</span></Label>
+              <Label htmlFor={id(`${k}_title`)}>Title <span className="font-normal text-ink-500">{titleHint}</span></Label>
               <Input id={id(`${k}_title`)} name={`${k}_title`} defaultValue={v[k].title} maxLength={TITLE_MAX} />
             </div>
             <div>
@@ -54,16 +64,16 @@ export function ChangeFields({ v, idPrefix = "" }: { v: ChangeFormValues; idPref
         ))}
       </div>
 
-      <Part name="include_h1" checked={v.include.h1} title="Change the H1" hint="the page's main heading; leave a language empty to keep its H1">
+      {!englishOnly && <Part name="include_h1" checked={v.include.h1} title="Change the H1" hint="the page's main heading; leave a language empty to keep its H1">
         {PART_LANGS.map(([k, label]) => (
           <Side key={k} k={k}>
             <Label htmlFor={id(`${k}_h1`)}><bdi>{label} H1 <span className="font-normal text-ink-500">(10–{H1_MAX})</span></bdi></Label>
             <Input id={id(`${k}_h1`)} name={`${k}_h1`} defaultValue={v[k].h1} maxLength={H1_MAX} />
           </Side>
         ))}
-      </Part>
+      </Part>}
 
-      {v.bodyAllowed ? (
+      {!englishOnly && v.bodyAllowed ? (
         <div className="space-y-4">
           <div>
             <p className="text-sm font-semibold text-ink-900">Page copy</p>
@@ -119,7 +129,7 @@ export function ChangeFields({ v, idPrefix = "" }: { v: ChangeFormValues; idPref
             </Part>
           ))}
         </div>
-      ) : (
+      ) : englishOnly ? null : (
         <p className="text-xs text-ink-500">The intro, sections and FAQs can be changed on service and sub-service pages only; on this page the change covers the title, description and H1.</p>
       )}
     </div>

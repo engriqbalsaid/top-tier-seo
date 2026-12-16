@@ -2,24 +2,27 @@
 // extra sections and FAQs): validation, the edit to the website's src/i18n/seo-overrides.json, the pull request text
 // and the live check. Pure functions (runner-safe, unit-tested).
 import * as cheerio from "cheerio";
+import { supports, TOP_TIER_PROFILE, type PublishProfile } from "./profiles";
 
-export const OVERRIDES_FILE = "src/i18n/seo-overrides.json";
+/** Top Tier's overrides file; other websites have their own (PublishProfile.overridesFile). */
+export const OVERRIDES_FILE = TOP_TIER_PROFILE.overridesFile;
 // Limits enforced by the website's `npm run i18n:check`. The site adds " | Top Tier" (" | توب تير" in Arabic) to every
 // title that does not already name the brand, and the Technical audit flags titles longer than TITLE_SHOWN_MAX as shown
 // on the page. TITLE_IDEAL is the longest English title that still fits once the suffix is added.
 export const TITLE_MIN = 10, TITLE_MAX = 70, TITLE_SHOWN_MAX = 65;
-const BRAND_SUFFIX = { en: " | Top Tier", ar: " | توب تير" } as const;
-export const TITLE_IDEAL = TITLE_SHOWN_MAX - BRAND_SUFFIX.en.length;
+/** The longest English title that still fits once the website adds its brand suffix. */
+export const titleIdeal = (profile: PublishProfile = TOP_TIER_PROFILE) => TITLE_SHOWN_MAX - profile.brandSuffix.en.length;
+export const TITLE_IDEAL = titleIdeal();
 
 /** True when the title already names the brand; the website then shows it as it is, without the suffix. */
-export function titleHasBrand(title: string): boolean {
-  return /top tier|توب تير/i.test(title);
+export function titleHasBrand(title: string, profile: PublishProfile = TOP_TIER_PROFILE): boolean {
+  return profile.brand.test(title);
 }
 
-/** Length of the title as the website shows it in the <title> tag (with " | Top Tier" added unless it names the brand). */
-export function shownTitleLength(title: string, locale: string): number {
+/** Length of the title as the website shows it in the <title> tag (with the brand suffix added unless it names the brand). */
+export function shownTitleLength(title: string, locale: string, profile: PublishProfile = TOP_TIER_PROFILE): number {
   const t = title.trim();
-  return titleHasBrand(t) ? t.length : t.length + BRAND_SUFFIX[locale === "ar" ? "ar" : "en"].length;
+  return titleHasBrand(t, profile) ? t.length : t.length + profile.brandSuffix[locale === "ar" ? "ar" : "en"].length;
 }
 export const DESC_MIN = 50, DESC_MAX = 170;
 export const H1_MIN = 10, H1_MAX = 90;
@@ -109,11 +112,16 @@ export function overrideKey(path: string): string {
  * as it is, and the H1 may change on one page only; page copy changes on both pages together (translate-copy.ts fills in
  * a language left empty).
  */
-export function metaProblems(changes: MetaChange[]): string[] {
+export function metaProblems(changes: MetaChange[], profile: PublishProfile = TOP_TIER_PROFILE): string[] {
   const out: string[] = [];
   const locales = new Set(changes.map((c) => c.locale));
-  if (!locales.has("en") || !locales.has("ar") || changes.length !== 2) {
+  if (profile.bilingual && (!locales.has("en") || !locales.has("ar") || changes.length !== 2)) {
     out.push("A change needs the English page and its Arabic page together (link the pages' language versions first).");
+  }
+  if (!profile.bilingual) {
+    if (changes.length !== 1 || changes[0].locale !== "en") out.push("A change on this website is for one English page.");
+    if (!supports(profile, "h1") && changes.some((c) => c.proposed.h1 !== undefined)) out.push("This website takes title and description changes only (no H1).");
+    if (!supports(profile, "page_copy") && changes.some((c) => hasBody(c.proposed))) out.push("This website takes title and description changes only (no page copy).");
   }
   for (const c of changes) {
     const lang = c.locale === "ar" ? "Arabic" : "English";
@@ -137,7 +145,7 @@ export function metaProblems(changes: MetaChange[]): string[] {
   const unchanged = (c: MetaChange) => !hasBody(c.proposed) && c.proposed.title.trim() === c.current.title.trim()
     && c.proposed.description.trim() === c.current.description.trim()
     && (c.proposed.h1 === undefined || c.proposed.h1.trim() === (c.current.h1 ?? "").trim());
-  if (changes.length && changes.every(unchanged)) out.push("Nothing changes: write the new English or Arabic text.");
+  if (changes.length && changes.every(unchanged)) out.push(profile.bilingual ? "Nothing changes: write the new English or Arabic text." : "Nothing changes: write the new title or description.");
   const [a, b] = [changes.find((c) => c.locale === "en")?.proposed, changes.find((c) => c.locale === "ar")?.proposed];
   if (a && b) {
     for (const part of BODY_PARTS) {
@@ -172,13 +180,14 @@ export function repeatedSentences(table: OverrideTable, paths: string[]): string
 }
 
 /** Soft warnings shown to the reviewer (the change can still be approved). */
-export function metaWarnings(changes: MetaChange[]): string[] {
+export function metaWarnings(changes: MetaChange[], profile: PublishProfile = TOP_TIER_PROFILE): string[] {
   return changes.flatMap((c) => {
     const lang = c.locale === "ar" ? "Arabic" : "English";
     const w: string[] = [];
-    const shown = shownTitleLength(c.proposed.title, c.locale);
+    const shown = shownTitleLength(c.proposed.title, c.locale, profile);
+    const suffix = profile.brandSuffix[c.locale === "ar" ? "ar" : "en"].trim();
     if (shown > TITLE_SHOWN_MAX) {
-      w.push(`${lang} title shows as ${shown} characters${titleHasBrand(c.proposed.title) ? "" : ` with "${c.locale === "ar" ? BRAND_SUFFIX.ar.trim() : BRAND_SUFFIX.en.trim()}" added`}; keep it to ${TITLE_SHOWN_MAX} or fewer so Google does not cut it off (the Technical audit flags it).`);
+      w.push(`${lang} title shows as ${shown} characters${titleHasBrand(c.proposed.title, profile) || !suffix ? "" : ` with "${suffix}" added`}; keep it to ${TITLE_SHOWN_MAX} or fewer so Google does not cut it off (the Technical audit flags it).`);
     }
     if (c.proposed.description.trim().length > 160) w.push(`${lang} description is over 160 characters; Google may cut it off.`);
     return w;
@@ -268,7 +277,8 @@ export function applyOverrides(currentText: string | null, changes: MetaChange[]
 
 const mdCell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
 
-export function pullRequestText(cr: { id: string; title: string; reason: string; changes: MetaChange[]; approvedBy?: string | null }, appUrl?: string) {
+export function pullRequestText(cr: { id: string; title: string; reason: string; changes: MetaChange[]; approvedBy?: string | null }, appUrl?: string,
+  profile: PublishProfile = TOP_TIER_PROFILE) {
   const en = cr.changes.find((c) => c.locale === "en");
   const withH1 = cr.changes.some((c) => c.proposed.h1 !== undefined);
   const withBody = cr.changes.some((c) => hasBody(c.proposed));
@@ -295,8 +305,10 @@ export function pullRequestText(cr: { id: string; title: string; reason: string;
     `Pages: ${cr.changes.map((c) => c.url).join(" · ")}`,
     "",
     withBody ? "Page copy: the intro replaces the page's opening paragraph(s); new sections go after the page's own sections; new FAQs go before its own FAQs (and into the FAQ schema). The full text is in the diff.\n" : "",
-    `Only \`${OVERRIDES_FILE}\` changes (English and Arabic together). Nothing is live until this pull request is merged;`,
-    "after the deploy the dashboard checks both pages and marks the change verified.",
+    profile.bilingual
+      ? `Only \`${profile.overridesFile}\` changes (English and Arabic together). Nothing is live until this pull request is merged;`
+      : `Only \`${profile.overridesFile}\` changes. Nothing is live until this pull request is merged;`,
+    profile.bilingual ? "after the deploy the dashboard checks both pages and marks the change verified." : "after the deploy the dashboard checks the page and marks the change verified.",
     appUrl ? `\nChange request: ${appUrl.replace(/\/$/, "")}/approvals?cr=${cr.id}` : "",
   ].filter((l) => l !== "").join("\n");
   return { title, body, branch: `seo/cr-${cr.id.slice(0, 8)}`, commitMessage: `${title}\n\nChange request ${cr.id}` };

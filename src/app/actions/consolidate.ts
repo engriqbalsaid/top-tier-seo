@@ -15,7 +15,7 @@ import { currentSiteId, publishingBlocked } from "@/lib/site";
 const ONE_OPEN = "change_requests_one_open_per_page";
 
 async function saveDraft(ctx: Awaited<ReturnType<typeof requireRole>>, pageId: string, title: string, changes: ConsolidateChange[], reason: string): Promise<ActionState> {
-  const blocked = await publishingBlocked();
+  const blocked = await publishingBlocked("consolidate");
   if (blocked) return { ok: false, message: blocked };
   const problems = consolidateProblems(changes);
   if (problems.length) return { ok: false, message: problems.join(" ") };
