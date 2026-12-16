@@ -21,9 +21,10 @@ beforeAll(async () => {
 
 describe("schema and seed data", () => {
   it("seeds the company, settings and all scheduled tasks (disabled)", async () => {
-    expect(await rows("select name from public.companies")).toEqual([{ name: "Top Tier Technical Services LLC" }]);
+    expect(await rows("select name from public.companies order by sort_order")).toEqual(
+      [{ name: "Top Tier Technical Services LLC" }, { name: "Rapid Plumbers Dubai" }, { name: "AC Experts Dubai" }]);
     const [s] = await rows<{ gsc_site_url: string; timezone: string; locales: string[]; ai_monthly_budget_usd: string }>(
-      "select gsc_site_url, timezone, locales, ai_monthly_budget_usd from public.seo_settings");
+      "select gsc_site_url, timezone, locales, ai_monthly_budget_usd from public.seo_settings where company_id = public.default_company_id()");
     expect(s).toMatchObject({ gsc_site_url: "sc-domain:toptiertechservices.com", timezone: "Asia/Dubai", locales: ["en", "ar"] });
     expect(Number(s.ai_monthly_budget_usd)).toBe(100);
     const tasks = await rows<{ task_key: string; enabled: boolean }>("select task_key, enabled from public.scheduled_tasks");

@@ -1,4 +1,5 @@
 import { bareDomain } from "@/lib/moz/client";
+import { COMPANY_ID } from "@/lib/constants";
 import { localPackPosition, positionOf, RANK_DEPTH_PAGES, resultDomain, serperTopResults } from "@/lib/serp/serper";
 import { isoDate } from "@/lib/seo/dates";
 import { assignTargetPages } from "@/lib/seo/target-pages";
@@ -30,7 +31,7 @@ export const rankTracking: TaskHandler = async (ctx) => {
   const [{ data: kws, error }, { data: comps }, { data: biz }] = await Promise.all([
     ctx.db.from("seo_keywords").select("id, keyword, locale").eq("tracked", true).order("keyword").limit(max),
     ctx.db.from("competitors").select("id, domain").eq("active", true),
-    ctx.db.from("seo_settings").select("business_name, business_cid").maybeSingle(),
+    ctx.db.from("seo_settings").select("business_name, business_cid").eq("company_id", COMPANY_ID).maybeSingle(),
   ]);
   const me = { domain: own, name: (biz as { business_name?: string | null } | null)?.business_name ?? null,
     cid: (biz as { business_cid?: string | null } | null)?.business_cid ?? null };

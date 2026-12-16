@@ -2,6 +2,7 @@
 // At most one alert per job per day. Every decision is recorded in job_alerts, emailed or not, so Settings shows it.
 // Runs in the runner after a run is recorded; it never changes the run's result. No server-only imports.
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { COMPANY_ID } from "../constants";
 import { emailConfigured, esc, recipients, sendEmail } from "./email";
 import { classifyFailure, FAILURE_KINDS, type FailureKind } from "./failures";
 import type { LogFn } from "./log";
@@ -38,7 +39,8 @@ export interface AlertDeps { db: SupabaseClient; env: Record<string, string | un
 /** Checks the job's recent runs after a failed run and sends (or records) an alert when the failure streak reaches the setting. */
 export async function maybeAlert(d: AlertDeps, taskKey: string, runId: string): Promise<"sent" | "recorded" | "none"> {
   try {
-    const { data: s, error: se } = await d.db.from("seo_settings").select("failure_alerts_enabled, failure_alert_after, report_recipients").maybeSingle();
+    const { data: s, error: se } = await d.db.from("seo_settings").select("failure_alerts_enabled, failure_alert_after, report_recipients")
+      .eq("company_id", COMPANY_ID).maybeSingle();
     if (se || !s || s.failure_alerts_enabled === false) return "none";   // also: migration not applied yet
     const after = Math.min(Math.max(Number(s.failure_alert_after) || 3, 2), 10);
     const { data: runs, error: re } = await d.db.from("research_runs").select("id, mode, status, started_at, summary, errors")

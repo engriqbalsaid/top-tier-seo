@@ -1,0 +1,298 @@
+// Several websites in one portal: every site sees and changes only its own data.
+//
+// The current site comes from the x-company-id request header (PostgREST) or the app.company_id setting.
+// Top Tier (…0001) is the default; Rapid Plumbers (…0002) and AC Experts (…0003) are added by the migration.
+// The generic tests below seed Top Tier data marked "leakmarker" and then call every function as another site.
+import { beforeAll, describe, expect, it } from "vitest";
+import type { PGlite } from "@electric-sql/pglite";
+import { as, createUser, freshDb } from "./harness";
+
+const TOP = "00000000-0000-0000-0000-000000000001";
+const RAPID = "00000000-0000-0000-0000-000000000002";
+const AC = "00000000-0000-0000-0000-000000000003";
+const NONE = "00000000-0000-0000-0000-000000000000";
+
+// Fixed ids of the seeded Top Tier rows, so function calls get the same arguments before and after seeding.
+const P1 = "a0000000-0000-0000-0000-000000000001";
+const P2 = "a0000000-0000-0000-0000-000000000002";
+const K1 = "b0000000-0000-0000-0000-000000000001";
+const C1 = "c0000000-0000-0000-0000-000000000001";
+const Q1 = "d0000000-0000-0000-0000-000000000001";
+const CR = "e0000000-0000-0000-0000-000000000001";
+const RUN = "f0000000-0000-0000-0000-000000000001";
+
+let db: PGlite;
+let admin: string;
+
+const q = async <T = Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
+
+/** Runs fn with the given current site (null = no setting, i.e. the default). */
+async function onSite<T>(site: string | null, fn: () => Promise<T>): Promise<T> {
+  await db.query("select set_config('app.company_id', $1, false)", [site ?? ""]);
+  try { return await fn(); } finally { await db.query("select set_config('app.company_id', '', false)"); }
+}
+/** Like onSite, but through the PostgREST request header instead of the setting. */
+async function withHeader<T>(site: string, fn: () => Promise<T>): Promise<T> {
+  await db.query("select set_config('request.headers', $1, false)", [JSON.stringify({ "x-company-id": site })]);
+  try { return await fn(); } finally { await db.query("select set_config('request.headers', '', false)"); }
+}
+const svc = <T>(fn: () => Promise<T>) => as(db, "service_role", null, fn);
+const asAdmin = <T>(fn: () => Promise<T>) => as(db, "authenticated", admin, fn);
+
+const seedSql = (admin: string) => `
+  insert into public.seo_pages (id, url, path, locale, page_type, title) values
+    ('${P1}', 'https://www.toptiertechservices.com/leakmarker', '/leakmarker', 'en', 'service', 'leakmarker page'),
+    ('${P2}', 'https://www.toptiertechservices.com/leakmarker-2', '/leakmarker-2', 'en', 'service', 'leakmarker page 2');
+  insert into public.seo_keywords (id, keyword, normalized, locale, tracked, target_page_id)
+    values ('${K1}', 'leakmarker ac', 'leakmarker ac', 'en', true, '${P1}');
+  insert into public.competitors (id, domain, active) values ('${C1}', 'leakmarker-rival.com', true);
+  insert into public.gsc_queries (id, query, locale, first_seen_on) values ('${Q1}', 'leakmarker query', 'en', current_date - 30);
+
+  insert into public.gsc_daily_site (date, device, clicks, impressions, position)
+    select current_date - g, 'MOBILE', 7, 700, 4.5 from generate_series(3, 40) g;
+  insert into public.gsc_daily_page (date, page_id, clicks, impressions, position)
+    select current_date - g, p, 7, 700, 4.5 from generate_series(3, 40) g, unnest(array['${P1}', '${P2}']::uuid[]) p;
+  insert into public.gsc_daily_query (date, query_id, clicks, impressions, position)
+    select current_date - g, '${Q1}', 7, 700, 4.5 from generate_series(3, 40) g;
+  insert into public.gsc_daily_query_page (date, query_id, page_id, clicks, impressions, position)
+    select current_date - g, '${Q1}', p, 7, 700, 4.5 from generate_series(3, 40) g, unnest(array['${P1}', '${P2}']::uuid[]) p;
+  insert into public.gsc_keyword_device_daily (keyword_id, date, device, clicks, impressions, position)
+    select '${K1}', current_date - g, 'MOBILE', 7, 700, 4.5 from generate_series(3, 40) g;
+  insert into public.keyword_rank_history (keyword_id, checked_on, position, ranking_url, page_id, device, source)
+    select '${K1}', current_date - g, 3, 'https://www.toptiertechservices.com/leakmarker', '${P1}', 'desktop', 'serper' from generate_series(0, 40) g;
+  insert into public.serp_results (keyword_id, checked_on, position, url, domain)
+    select '${K1}', current_date - g, pos, 'https://' || d || '/leakmarker', d
+    from generate_series(0, 10) g, (values (1, 'leakmarker-rival.com'), (2, 'leakmarker-other.com'), (3, 'toptiertechservices.com')) v(pos, d);
+  insert into public.competitor_keyword_positions (competitor_id, keyword_id, checked_on, position)
+    select '${C1}', '${K1}', current_date - g, 1 from generate_series(0, 10) g;
+  insert into public.competitor_linking_domains (competitor_id, domain, last_seen_on) values ('${C1}', 'leakmarker-links.com', current_date);
+  insert into public.competitor_link_pages (competitor_id, source_domain, source_url, fetched_on)
+    values ('${C1}', 'leakmarker-links.com', 'https://leakmarker-links.com/a', current_date);
+  insert into public.competitor_pages (url, domain, title) values ('https://leakmarker-rival.com/x', 'leakmarker-rival.com', 'leakmarker');
+  insert into public.competitor_ignored_domains (domain) values ('leakmarker-ignored.com');
+  insert into public.referring_domains (domain, first_seen_on, last_seen_on) values ('leakmarker-ref.com', current_date - 60, current_date);
+  insert into public.backlink_opportunities (domain) values ('leakmarker-opp.com');
+  insert into public.backlink_domain_reviews (domain, decision) values ('leakmarker-ref.com', 'disavow');
+  insert into public.domain_metrics_history (domain, snapshot_date) values ('toptiertechservices.com', current_date), ('leakmarker-rival.com', current_date);
+
+  insert into public.ga4_daily_landing (date, landing_path, channel_group, sessions, engaged_sessions, total_users, key_events)
+    select current_date - g, '/leakmarker', 'Organic Search', 70, 50, 60, 3 from generate_series(3, 40) g;
+  insert into public.ga4_daily_events (date, event_name, landing_path, page_path, events)
+    select current_date - g, 'phone_click', '/leakmarker', '/leakmarker', 3 from generate_series(3, 40) g;
+  insert into public.ga4_daily_notset (date, event_name, events, sessions)
+    select current_date - g, 'phone_click', 3, 2 from generate_series(3, 40) g;
+  insert into public.gbp_daily_metrics (date, metric, value)
+    select current_date - g, 'CALL_CLICKS', 9 from generate_series(3, 40) g;
+  insert into public.gbp_reviews (review_id, create_time, star_rating, comment) values ('leakmarker-review', now() - interval '3 days', 5, 'leakmarker');
+  insert into public.gbp_posts (post_name, summary) values ('leakmarker-post', 'leakmarker');
+  insert into public.gbp_profile (account_name, location_name) values ('accounts/1', 'locations/1');
+
+  insert into public.page_audits (page_id) values ('${P1}'), ('${P2}');
+  insert into public.audit_issues (page_id, issue_code, severity) values ('${P1}', 'missing_h1', 'warning');
+  insert into public.page_links (source_page_id, target_url, target_page_id) values ('${P1}', 'https://www.toptiertechservices.com/leakmarker-2', '${P2}');
+  insert into public.page_content (page_id) values ('${P1}');
+  insert into public.index_status_history (page_id) values ('${P1}');
+  insert into public.pagespeed_results (page_id) values ('${P1}');
+  insert into public.internal_link_suggestions (source_page_id, target_page_id, anchor_text) values ('${P1}', '${P2}', 'leakmarker');
+
+  insert into public.change_requests (id, title, changes, created_by) values ('${CR}', 'leakmarker change', '[{"field":"title"}]', '${admin}');
+  insert into public.seo_recommendations (source, title, dedupe_key) values ('system', 'leakmarker rec', 'leakmarker');
+  insert into public.activity_logs (actor_type, module, action) values ('system', 'leakmarker', 'seed');
+  insert into public.research_runs (id, module, trigger, status, started_at, finished_at)
+    values ('${RUN}', 'leakmarker', 'test', 'failed', now() - interval '1 hour', now());
+  insert into public.api_usage (usage_date, provider, cost_usd) values (current_date, 'anthropic', 1.23);
+  insert into public.ai_visibility_prompts (prompt, locale) values ('leakmarker prompt about ac', 'en');
+  insert into public.keyword_ideas (keyword, normalized, locale) values ('leakmarker idea', 'leakmarker idea', 'en');
+  insert into public.citation_sources (name, category) values ('leakmarker directory', 'directory');
+  insert into public.cannibalization_dismissals (query_id) values ('${Q1}');
+  insert into public.seo_opportunity_status (query_id) values ('${Q1}');
+  insert into public.index_submissions (url, channel, status) values ('https://www.toptiertechservices.com/leakmarker', 'indexnow', 'sent');
+  insert into public.job_alerts (task_key, failures, reason) values ('leakmarker', 3, 'leakmarker');
+  insert into public.seo_reports (period_type, period_start, period_end) values ('weekly', current_date - 7, current_date);
+  insert into public.sitemap_snapshots (url_count) values (2);
+  insert into public.content_drafts (page_id, en, ar) values ('${P1}', '{"title":"leakmarker"}', '{}');
+`;
+
+/** A text fingerprint of every Top Tier row (and of the child rows of Top Tier parents), to prove nothing changed. */
+async function topTierFingerprint(): Promise<Record<string, string>> {
+  const tables = await q<{ t: string; has: boolean }>(`
+    select c.table_name as t, bool_or(c.column_name = 'company_id') as has
+    from information_schema.columns c join information_schema.tables t using (table_schema, table_name)
+    where c.table_schema = 'public' and t.table_type = 'BASE TABLE' and c.table_name not in ('companies', 'profiles')
+    group by 1 order by 1`);
+  const out: Record<string, string> = {};
+  for (const { t, has } of tables) {
+    const where = has ? `where x.company_id = '${TOP}'` : "";
+    const [{ h }] = await q<{ h: string }>(`select md5(coalesce(string_agg(x::text, '|' order by x::text), '')) as h from public.${t} x ${where}`);
+    out[t] = h;
+  }
+  return out;
+}
+
+interface Fn { name: string; args: { name: string; type: string; hasDefault: boolean }[]; volatile: boolean }
+async function listFunctions(): Promise<Fn[]> {
+  const rows = await q<{ name: string; names: string[] | null; types: string[]; nargs: number; ndefaults: number; vol: string }>(`
+    select p.proname as name, p.proargnames as names, array(select format_type(t, null) from unnest(p.proargtypes) t) as types,
+           p.pronargs as nargs, p.pronargdefaults as ndefaults, p.provolatile as vol
+    from pg_proc p
+    where p.pronamespace = 'public'::regnamespace and p.prokind = 'f' and p.prorettype <> 'trigger'::regtype
+    order by 1`);
+  return rows.map((r) => ({
+    name: r.name,
+    volatile: r.vol === "v",
+    args: r.types.map((type, i) => ({ name: r.names?.[i] ?? `a${i}`, type, hasDefault: i >= r.nargs - r.ndefaults })),
+  }));
+}
+
+/** Arguments that point at Top Tier's seeded rows wherever a function takes an id or a domain. */
+function argFor(fn: Fn, a: Fn["args"][number]): string {
+  const n = a.name;
+  switch (a.type) {
+    case "uuid": return n.includes("keyword") ? `'${K1}'` : n.includes("competitor") ? `'${C1}'` : n === "p_id" ? `'${RUN}'` : n === "p_user" ? "null" : `'${P1}'`;
+    case "uuid[]": return `array['${P1}', '${P2}']::uuid[]`;
+    case "date": return n.includes("to") ? "current_date" : "current_date - 60";
+    case "integer": case "bigint": return n.includes("limit") || n.includes("max") ? "100" : n.includes("min") ? "1" : "28";
+    case "numeric": return "0";
+    case "boolean": return fn.volatile ? "true" : "false";
+    case "jsonb": return n === "p" || n === "p_result" || n === "p_audit" || n === "p_found" || n === "p_counts" || n === "p_content" ? "'{}'::jsonb" : "'[]'::jsonb";
+    case "text[]": return "'{}'::text[]";
+    case "text":
+      if (n.includes("domain")) return "'leakmarker-rival.com'";
+      if (n.includes("locale") || n.includes("channel")) return "null";
+      if (n.includes("url")) return "'https://www.toptiertechservices.com/leakmarker'";
+      if (n.includes("path")) return "'/leakmarker'";
+      if (n === "p_kind") return "'page'";
+      if (n === "p_status") return "'failed'";
+      return "'leakmarker'";
+    default: return "null";
+  }
+}
+/** Works for scalar and set-returning functions alike: every row, as one JSON text. */
+const callSql = (fn: Fn) =>
+  `select coalesce(jsonb_agg(to_jsonb(x)), '[]')::text as r from public.${fn.name}(${fn.args.map((a) => argFor(fn, a)).join(", ")}) x`;
+
+/** Every read-only function's result as the given site (errors count as results too). */
+async function readAll(site: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const fn of (await listFunctions()).filter((f) => !f.volatile)) {
+    out[fn.name] = await onSite(site, () => svc(async () => {
+      try { return (await q<{ r: string | null }>(callSql(fn)))[0].r ?? "null"; } catch (e) { return `error: ${(e as Error).message}`; }
+    }));
+  }
+  return out;
+}
+
+beforeAll(async () => {
+  db = await freshDb();
+  admin = await createUser(db, "admin@toptier.test");
+}, 120_000);
+
+describe("current site", () => {
+  it("is Top Tier without a header or setting", async () => {
+    const [{ id }] = await q<{ id: string }>("select public.default_company_id() as id");
+    expect(id).toBe(TOP);
+  });
+  it("follows the x-company-id header and the app.company_id setting", async () => {
+    expect(await withHeader(RAPID, async () => (await q<{ id: string }>("select public.default_company_id() as id"))[0].id)).toBe(RAPID);
+    expect(await withHeader(AC.toUpperCase(), async () => (await q<{ id: string }>("select public.default_company_id() as id"))[0].id)).toBe(AC);
+    expect(await onSite(AC, async () => (await q<{ id: string }>("select public.default_company_id() as id"))[0].id)).toBe(AC);
+  });
+  it("is no site at all for an unknown or malformed id (never falls back to Top Tier)", async () => {
+    for (const bad of ["11111111-1111-1111-1111-111111111111", "not-a-uuid", "' or 1=1 --"]) {
+      expect(await withHeader(bad, async () => (await q<{ id: string }>("select public.default_company_id() as id"))[0].id)).toBe(NONE);
+    }
+  });
+  it("lists the three sites with their settings", async () => {
+    const sites = await q<{ id: string; slug: string; domain: string; github_repo: string }>(
+      "select id, slug, domain, github_repo from public.companies order by sort_order");
+    expect(sites).toEqual([
+      { id: TOP, slug: "top-tier", domain: "toptiertechservices.com", github_repo: "engriqbalsaid/top-tier" },
+      { id: RAPID, slug: "rapid-plumbers-dubai", domain: "rapidplumbersdubai.com", github_repo: "engriqbalsaid/rapid-plumbers-dubai" },
+      { id: AC, slug: "ac-experts-dubai", domain: "acexpertsdubai.com", github_repo: "engriqbalsaid/ac-experts-dubai" },
+    ]);
+    const settings = await q<{ company_id: string; site_url: string; locales: string[]; gsc_site_url: string | null }>(
+      "select company_id, site_url, locales, gsc_site_url from public.seo_settings order by company_id");
+    expect(settings).toEqual([
+      { company_id: TOP, site_url: "https://www.toptiertechservices.com/", locales: ["en", "ar"], gsc_site_url: "sc-domain:toptiertechservices.com" },
+      { company_id: RAPID, site_url: "https://rapidplumbersdubai.com/", locales: ["en"], gsc_site_url: null },
+      { company_id: AC, site_url: "https://acexpertsdubai.com/", locales: ["en"], gsc_site_url: null },
+    ]);
+    // no scheduled jobs for the new sites yet (the runner does not run them before it knows about sites)
+    expect(await q("select 1 from public.scheduled_tasks where company_id <> $1", [TOP])).toEqual([]);
+  });
+});
+
+describe("isolation between sites", () => {
+  let before: Record<string, string>;
+
+  it("seeds Top Tier data after recording what another site sees", async () => {
+    before = await readAll(RAPID);
+    await db.exec(seedSql(admin));
+    const [{ n }] = await q<{ n: number }>("select count(*)::int as n from public.seo_pages where company_id = $1", [TOP]);
+    expect(n).toBe(2);
+  }, 120_000);
+
+  it("Top Tier's functions see the seeded data (so the check below is not vacuous)", async () => {
+    const [top, other] = [await readAll(TOP), await readAll(RAPID)];
+    const same = Object.keys(top).filter((n) => top[n] === other[n]);
+
+    expect(Object.keys(top).length - same.length).toBeGreaterThan(40);
+  }, 120_000);
+
+  it("every read function returns the same for another site before and after Top Tier's data exists", async () => {
+    const after = await readAll(RAPID);
+    const leaks = Object.keys(after).filter((n) => after[n] !== before[n]).map((n) => `${n}: ${after[n].slice(0, 300)}`);
+    expect(leaks).toEqual([]);
+  }, 120_000);
+
+  it("signed-in users only see the current site's rows", async () => {
+    const tables = await q<{ t: string }>(`select table_name as t from information_schema.tables
+      where table_schema = 'public' and table_type = 'BASE TABLE' and table_name not in ('companies', 'profiles') order by 1`);
+    const seenTop: string[] = [];
+    for (const { t } of tables) {
+      const [{ n }] = await asAdmin(() => q<{ n: number }>(`select count(*)::int as n from public.${t}`));
+      if (n > 0) seenTop.push(t);
+      const [{ m }] = await withHeader(RAPID, () => asAdmin(() => q<{ m: number }>(`select count(*)::int as m from public.${t}`)));
+      if (t === "seo_settings") expect(m, t).toBe(1);
+      else expect(m, t).toBe(0);
+    }
+    expect(seenTop).toEqual(expect.arrayContaining(["seo_pages", "gsc_daily_page", "keyword_rank_history", "serp_results", "page_links"]));
+  });
+
+  it("a signed-in user cannot write rows into another site", async () => {
+    await expect(withHeader(RAPID, () => asAdmin(() =>
+      q(`insert into public.seo_keywords (keyword, normalized, company_id) values ('x', 'x', '${TOP}')`)))).rejects.toThrow(/row-level security/);
+    await expect(withHeader(RAPID, () => asAdmin(() =>
+      q(`insert into public.keyword_rank_history (keyword_id, checked_on, position, device, source) values ('${K1}', current_date, 1, 'mobile', 'serper')`)))).rejects.toThrow(/row-level security/);
+    const upd = await withHeader(RAPID, () => asAdmin(() => q(`update public.seo_keywords set tracked = false where id = '${K1}' returning id`)));
+    expect(upd).toEqual([]);
+    const del = await withHeader(RAPID, () => asAdmin(() => q(`delete from public.competitors where id = '${C1}' returning id`)));
+    expect(del).toEqual([]);
+    // a new row lands in the current site
+    const [{ company_id }] = await withHeader(RAPID, () => asAdmin(() =>
+      q<{ company_id: string }>(`insert into public.seo_keywords (keyword, normalized) values ('blocked drain', 'blocked drain') returning company_id`)));
+    expect(company_id).toBe(RAPID);
+    await q("delete from public.seo_keywords where company_id = $1", [RAPID]);
+  });
+
+  it("no function changes Top Tier's data when run as another site, even when given Top Tier's ids", async () => {
+    const fp = await topTierFingerprint();
+    const skip = new Set(["set_user_role"]);   // roles are global, not per site
+    for (const fn of (await listFunctions()).filter((f) => f.volatile && !skip.has(f.name))) {
+      await onSite(RAPID, () => svc(async () => { try { await q(callSql(fn)); } catch { /* refusing is fine */ } }));
+    }
+    expect(await topTierFingerprint()).toEqual(fp);
+  }, 120_000);
+
+  it("a sitemap import for another site adds its pages there and leaves Top Tier's pages alone", async () => {
+    const entries = [{ url: "https://acexpertsdubai.com/ac-repair", path: "/ac-repair", locale: "en", page_type: "service" }];
+    await onSite(AC, () => svc(() => q("select public.ingest_sitemap($1::jsonb, $2)", [JSON.stringify(entries), ["https://acexpertsdubai.com/sitemap.xml"]])));
+    const rows = await q<{ company_id: string; n: number }>("select company_id, count(*)::int as n from public.seo_pages group by 1 order by 1");
+    expect(rows).toEqual([{ company_id: TOP, n: 2 }, { company_id: AC, n: 1 }]);
+    // Top Tier's pages are not in AC Experts' sitemap, but they are not marked as removed
+    const top = await q<{ removed: boolean }>("select removed_at is not null as removed from public.seo_pages where company_id = $1", [TOP]);
+    expect(top).toEqual([{ removed: false }, { removed: false }]);
+    // an empty sitemap is refused before anything changes
+    await expect(onSite(AC, () => svc(() => q("select public.ingest_sitemap('[]'::jsonb, '{}')")))).rejects.toThrow(/empty/);
+  });
+});
