@@ -23,6 +23,7 @@ Apply these files in order, if you have not applied them yet. Each one is in `su
 2. `20270824000001_site_settings.sql` (SQL 14): site settings and the publishing switch
 3. `20270831000001_site_schedules.sql` (SQL 15): per-site scheduled jobs (copied from Top Tier, all **off**)
 4. `20270907000001_site_publishing.sql` (SQL 16): what can be published to an English-only site
+5. `20270914000001_audit_timeouts.sql` (SQL 17): faster old-URL checks and link suggestions in the weekend site audit, and a 60-second timeout for server jobs (fixes "canceling statement due to statement timeout")
 
 Then deploy the latest `main` on Hostinger.
 

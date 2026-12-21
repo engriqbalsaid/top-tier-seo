@@ -187,7 +187,7 @@ describe("technical_audit job", () => {
       seo_settings: { site_url: `${SITE}/`, gsc_site_url: null, ga4_property_id: null },
       seo_pages: [{ id: "p1", url: `${SITE}/services/ac`, locale: "en", page_type: "service" }, { id: "p2", url: `${SITE}/gone`, locale: "en", page_type: "static" }],
       page_content: [], page_links: [], seo_keywords: [],
-    }, { record_page_audit: { opened: 1, resolved: 0 }, content_scores: [], replace_link_suggestions: 0,
+    }, { record_page_audit: { opened: 1, resolved: 0 }, page_search_totals: [], replace_link_suggestions: 0,
       record_findings: { opened: 0, resolved: 0 }, old_url_candidates: [{ page_id: "o1", url: `${SITE}/old-ac`, impressions: 30, clicks: 2 }],
       record_old_url_checks: { opened: 1, resolved: 0, resolved_stale: 0 } });
     const fetchImpl = (async (u: URL) => u.pathname === "/gone"
@@ -200,6 +200,9 @@ describe("technical_audit job", () => {
     expect(audits.find((c) => c.args.p_page_id === "p1")?.args).toMatchObject({ p_issues: [], p_audit: { http_status: 200 } });
     expect(audits.find((c) => c.args.p_page_id === "p2")?.args).toMatchObject({ p_issues: [{ code: "http_error", severity: "critical" }], p_links: null, p_content: null });
     expect(calls.some((c) => c.fn === "replace_link_suggestions")).toBe(true);
+    // link suggestions read only impressions and top searches, not the full (slow) content scores
+    expect(calls.find((c) => c.fn === "page_search_totals")?.args).toEqual({ p_from: "2026-08-30", p_to: "2026-11-27" });
+    expect(calls.some((c) => c.fn === "content_scores")).toBe(false);
     expect(r.counts).toMatchObject({ audited: 2, unreachable: 1, near_duplicates: 0, old_urls_checked: 1 });
     // the old URL is followed to its sitemap page: a correct single 301 is info, with the impressions it still gets
     expect(calls.find((c) => c.fn === "record_old_url_checks")?.args).toEqual({ p_days: 28, p_rows: [{ page_id: "o1", final_url: `${SITE}/services/ac`,

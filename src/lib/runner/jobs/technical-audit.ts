@@ -111,7 +111,7 @@ async function refreshNearDuplicates(ctx: TaskContext): Promise<Record<string, n
     ctx.db.from("seo_pages").select("id, locale, path").eq("in_sitemap", true).is("removed_at", null).not("last_audited_at", "is", null).limit(5000),
     ctx.db.from("page_content").select("page_id, text").limit(5000),
   ]);
-  for (const r of [pagesRes, contentRes]) if (r.error) throw new Error(r.error.message);
+  for (const [name, r] of Object.entries({ seo_pages: pagesRes, page_content: contentRes })) if (r.error) throw new Error(`${name}: ${r.error.message}`);
   const text = new Map((contentRes.data ?? []).map((c: { page_id: string; text: string }) => [c.page_id, c.text]));
   const pages = ((pagesRes.data ?? []) as { id: string; locale: string; path: string }[])
     .filter((p) => text.has(p.id)).map((p) => ({ ...p, text: text.get(p.id)! }));
@@ -134,7 +134,7 @@ async function checkOldUrls(ctx: TaskContext, site: URL, max: number, concurrenc
     ctx.db.rpc("old_url_candidates", { p_days: 28, p_limit: max }),
     ctx.db.from("seo_pages").select("url").eq("in_sitemap", true).is("removed_at", null).limit(10000),
   ]);
-  for (const r of [candRes, liveRes]) if (r.error) throw new Error(r.error.message);
+  for (const [name, r] of Object.entries({ old_url_candidates: candRes, seo_pages: liveRes })) if (r.error) throw new Error(`${name}: ${r.error.message}`);
   // live pages by a key that ignores trailing slashes, case and percent-encoding, to the URL as the inventory stores it
   const liveUrl = new Map(((liveRes.data ?? []) as { url: string }[]).map((p) => [urlKey(p.url), p.url]));
   const live = new Set(liveUrl.keys());
@@ -237,10 +237,11 @@ async function refreshSuggestions(ctx: TaskContext, loadTexts: (ctx: TaskContext
     ctx.db.from("seo_pages").select("id, locale, path, url, alternate_page_id").eq("in_sitemap", true).is("removed_at", null).limit(5000),
     ctx.db.from("page_content").select("page_id, text").limit(5000),
     ctx.db.from("page_links").select("source_page_id, target_page_id, target_url").limit(100000),
-    ctx.db.rpc("content_scores", { p_from: from, p_to: to }),
+    ctx.db.rpc("page_search_totals", { p_from: from, p_to: to }),
     ctx.db.from("seo_keywords").select("normalized, target_page_id, tracked, search_volume").not("target_page_id", "is", null),
   ]);
-  for (const r of [pagesRes, contentRes, linksRes, scoresRes, kwRes]) if (r.error) throw new Error(r.error.message);
+  const named = { seo_pages: pagesRes, page_content: contentRes, page_links: linksRes, page_search_totals: scoresRes, seo_keywords: kwRes };
+  for (const [name, r] of Object.entries(named)) if (r.error) throw new Error(`${name}: ${r.error.message}`);
   const text = new Map((contentRes.data ?? []).map((c: { page_id: string; text: string }) => [c.page_id, c.text]));
   const scores = (scoresRes.data ?? []) as { page_id: string; impressions: number; top_query: string | null }[];
   const impressions = new Map(scores.map((s) => [s.page_id, Number(s.impressions)]));

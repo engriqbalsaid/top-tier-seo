@@ -131984,7 +131984,7 @@ async function refreshNearDuplicates(ctx) {
     ctx.db.from("seo_pages").select("id, locale, path").eq("in_sitemap", true).is("removed_at", null).not("last_audited_at", "is", null).limit(5e3),
     ctx.db.from("page_content").select("page_id, text").limit(5e3)
   ]);
-  for (const r2 of [pagesRes, contentRes]) if (r2.error) throw new Error(r2.error.message);
+  for (const [name, r2] of Object.entries({ seo_pages: pagesRes, page_content: contentRes })) if (r2.error) throw new Error(`${name}: ${r2.error.message}`);
   const text3 = new Map((contentRes.data ?? []).map((c) => [c.page_id, c.text]));
   const pages = (pagesRes.data ?? []).filter((p) => text3.has(p.id)).map((p) => ({ ...p, text: text3.get(p.id) }));
   const dups = nearDuplicates(pages);
@@ -132005,7 +132005,7 @@ async function checkOldUrls(ctx, site, max, concurrency) {
     ctx.db.rpc("old_url_candidates", { p_days: 28, p_limit: max }),
     ctx.db.from("seo_pages").select("url").eq("in_sitemap", true).is("removed_at", null).limit(1e4)
   ]);
-  for (const r2 of [candRes, liveRes]) if (r2.error) throw new Error(r2.error.message);
+  for (const [name, r2] of Object.entries({ old_url_candidates: candRes, seo_pages: liveRes })) if (r2.error) throw new Error(`${name}: ${r2.error.message}`);
   const liveUrl = new Map((liveRes.data ?? []).map((p) => [urlKey(p.url), p.url]));
   const live = new Set(liveUrl.keys());
   const queue = (candRes.data ?? []).map((c) => ({ id: c.page_id, url: c.url, impressions: Number(c.impressions), clicks: Number(c.clicks) }));
@@ -132110,10 +132110,11 @@ async function refreshSuggestions(ctx, loadTexts) {
     ctx.db.from("seo_pages").select("id, locale, path, url, alternate_page_id").eq("in_sitemap", true).is("removed_at", null).limit(5e3),
     ctx.db.from("page_content").select("page_id, text").limit(5e3),
     ctx.db.from("page_links").select("source_page_id, target_page_id, target_url").limit(1e5),
-    ctx.db.rpc("content_scores", { p_from: from, p_to: to }),
+    ctx.db.rpc("page_search_totals", { p_from: from, p_to: to }),
     ctx.db.from("seo_keywords").select("normalized, target_page_id, tracked, search_volume").not("target_page_id", "is", null)
   ]);
-  for (const r of [pagesRes, contentRes, linksRes, scoresRes, kwRes]) if (r.error) throw new Error(r.error.message);
+  const named = { seo_pages: pagesRes, page_content: contentRes, page_links: linksRes, page_search_totals: scoresRes, seo_keywords: kwRes };
+  for (const [name, r] of Object.entries(named)) if (r.error) throw new Error(`${name}: ${r.error.message}`);
   const text3 = new Map((contentRes.data ?? []).map((c) => [c.page_id, c.text]));
   const scores = scoresRes.data ?? [];
   const impressions = new Map(scores.map((s) => [s.page_id, Number(s.impressions)]));
