@@ -254,15 +254,31 @@ describe("choosing opportunities", () => {
     expect(pickOpportunities(scored([opp({ query_id: "a", page_id: "p1" }), opp({ query_id: "b", page_id: "p2" })]), new Set(), 1)).toHaveLength(1);
   });
 
-  it("gives links to strong page 2-5 searches whose page already covers them", () => {
+  it("takes every page-2 search a page change can help: words missing from the title, H1 or (service pages) the text", () => {
+    const b = (x: Partial<OpportunityRow>) => opp({ avg_position: 14, clicks: 1, in_title: true, in_h1: true, in_text: true, impressions: 15, ...x });
+    const picked = pickOpportunities(scored([
+      b({ query_id: "h1", page_id: "p1", in_h1: false }),                         // H1 missing the words (15 impressions is enough for band B)
+      b({ query_id: "txt", page_id: "p2", in_text: false }),                      // service page that never mentions the search: a new section
+      b({ query_id: "blog", page_id: "p3", in_text: false, page_type: "blog" }),  // blog posts take no new sections: links only
+      b({ query_id: "ok", page_id: "p4" }),                                       // already in title, H1 and text: links only
+      b({ query_id: "thin", page_id: "p5", in_h1: false, impressions: 5 }),       // below the Opportunities page's 10 impressions
+    ]), new Set(), 10);
+    expect(picked.map((o) => o.query_id).sort()).toEqual(["h1", "txt"]);
+  });
+
+  it("gives links to every page-2 lead and strong page 3-5 searches, once each", () => {
     const picked = pickLinkOpportunities(scored([
       opp({ query_id: "b", page_id: "p1", avg_position: 14, clicks: 1, in_title: true, in_h1: true }),
       opp({ query_id: "c", page_id: "p2", avg_position: 30, clicks: 0 }),
       opp({ query_id: "a", page_id: "p3" }),                                                     // band A: a title, not links
       opp({ query_id: "w", page_id: "p4", avg_position: 14, query: "plumber" }),                // one word: no safe anchor
-      opp({ query_id: "m", page_id: "p5", avg_position: 14, page_type: "blog", query: "how to fix ac" }),   // not high relevance
-    ]), 5);
-    expect(picked.map((o) => o.query_id).sort()).toEqual(["b", "c"]);
+      opp({ query_id: "m", page_id: "p5", avg_position: 14, page_type: "blog", query: "how to fix ac" }),   // page 2, medium relevance: links
+      opp({ query_id: "cm", page_id: "p6", avg_position: 30, page_type: "blog", query: "how to fix ac" }),  // page 3-5 needs high relevance
+      opp({ query_id: "t", page_id: "p7", avg_position: 14, status: "in_progress", status_note: "Automation: title and description (change x)" }),  // new title, no links yet
+      opp({ query_id: "l", page_id: "p8", avg_position: 14, status: "in_progress", status_note: "Automation: 3 internal link suggestion(s) to this page" }),  // has its links
+      opp({ query_id: "j", page_id: "p9", avg_position: 14, query: "ac technician jobs dubai" }),   // low relevance
+    ]), 10);
+    expect(picked.map((o) => o.query_id).sort()).toEqual(["b", "c", "m", "t"]);
   });
 });
 
