@@ -13,6 +13,8 @@ const eslintConfig = defineConfig([
     "build/**",
     "next-env.d.ts",
     "scripts/seo-runner.mjs",
+    // vendored third-party code (see vendor/README.md)
+    "vendor/**",
   ]),
 ]);
 
