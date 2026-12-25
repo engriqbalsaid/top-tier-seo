@@ -1,0 +1,33 @@
+{
+  "name": "cheerio-select",
+  "description": "CSS selector engine supporting jQuery selectors (vendored by Top Tier SEO: patched for css-select 7, domutils 4 and domhandler 6, which fix CVE-2026-145164/145165/145167/145168; drop once cheerio ships these)",
+  "version": "2.1.0-toptier.1",
+  "author": "Felix Boehm <me@feedic.com>",
+  "license": "BSD-2-Clause",
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "git://github.com/cheeriojs/cheerio-select.git"
+  },
+  "directories": {
+    "lib": "lib/"
+  },
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "module": "lib/esm/index.js",
+  "exports": {
+    "require": "./lib/index.js",
+    "import": "./lib/esm/index.js"
+  },
+  "files": [
+    "lib/**/*"
+  ],
+  "dependencies": {
+    "boolbase": "^1.0.0",
+    "css-select": "^7.0.0",
+    "css-what": "^8.1.0",
+    "domelementtype": "^3.0.0",
+    "domhandler": "^6.0.1",
+    "domutils": "^4.1.0"
+  }
+}
