@@ -45,6 +45,8 @@ const LINKS_PER_NIGHT = 10;
 
 const OPP_MIN_IMPRESSIONS = 50;         // over 3 months: less is too little evidence to rewrite a band A title for
 const OPP_MIN_IMPRESSIONS_B = 10;       // band B: every page-2 search the Opportunities page lists (10+ impressions)
+const OPP_PARALLEL = 5;                 // SEO opportunity pages written at the same time
+const OPP_STEP_MINUTES = 16;            // of the run's 25: the rest is for links and cannibalization
 const OPP_LINK_TARGETS = 6;             // opportunities that get link suggestions per night
 const OPP_LINKS_EACH = 3;               // link suggestions per opportunity
 const LINK_SOURCE_TYPES = ["service", "sub_service", "service_area", "area", "blog", "home"];
@@ -233,27 +235,29 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   if (client && last && remaining > 0 && opportunities.length) {
     const r = periodRange("3m", last);
     // SEO opportunities come first and may use the whole night: they are searches Google already shows the site for
-    let budget = remaining;
-    for (const o of pickOpportunities(opportunities, exclude, budget * 2, profile)) {
-      if (budget <= 0 || ctx.signal.aborted) break;
+    let budget = remaining, stop = false;
+    const queue = pickOpportunities(opportunities, exclude, budget * 2, profile);
+    const stopAt = Date.now() + OPP_STEP_MINUTES * 60_000;   // leave the rest of the run for links and cannibalization
+    // One opportunity: true when Claude worked on it (it counts against tonight's pages), false when it was skipped first.
+    const one = async (o: Opportunity): Promise<boolean> => {
       counts.pages_checked++;
       const { data: page } = await ctx.db.from("seo_pages").select("id, url, path, locale, page_type, title, meta_description, h1, word_count, alternate_page_id")
         .eq("id", o.page_id!).maybeSingle();
-      if (!page?.alternate_page_id || exclude.has(page.alternate_page_id)) { counts.skipped++; continue; }
+      if (!page?.alternate_page_id || exclude.has(page.alternate_page_id)) { counts.skipped++; return false; }
+      exclude.add(page.alternate_page_id);   // claimed: no other worker takes this page's other language tonight
       const [{ data: content }, { data: queries }, { data: alt }, { data: altContent }] = await Promise.all([
         ctx.db.from("page_content").select("text, headings").eq("page_id", page.id).maybeSingle(),
         ctx.db.rpc("content_page_queries", { p_page_id: page.id, p_from: r.from, p_to: r.to }),
         ctx.db.from("seo_pages").select("path, page_type").eq("id", page.alternate_page_id).maybeSingle(),
         ctx.db.from("page_content").select("text").eq("page_id", page.alternate_page_id).maybeSingle(),
       ]);
-      if (!content?.text) { counts.skipped++; continue; }
+      if (!content?.text) { counts.skipped++; exclude.delete(page.alternate_page_id); return false; }
       const band = o.band as "A" | "B";
       const fixTitle = band === "A" || o.in_title === false || o.in_h1 === false;
       const wantSection = band === "B" && o.in_text === false && canAddSection(profile, page.page_type);
       const input: DraftInput = { page, alternatePath: alt?.path ?? null, headings: (content.headings ?? []) as DraftInput["headings"], text: content.text,
         queries: (queries ?? []) as DraftInput["queries"], failedChecks: [],
         opportunity: { query: o.query, band, position: Number(o.avg_position), impressions: o.impressions, clicks: o.clicks, ...(wantSection ? { addSection: true } : {}) } };
-      budget--; remaining--;
       try {
         const { draft, cost, model } = await writeDraft(client, ctx.db, ctx.db, input);
         counts.cost_usd += cost;
@@ -262,7 +266,7 @@ export const autoOptimize: TaskHandler = async (ctx) => {
         if (fixTitle && !titleOk && !wantSection) {   // the point of the change is the search: never file a title without it
           counts.skipped++;
           await log(ctx, "automation.skipped", null, { page: page.path, query: o.query, problems: ["the new title does not use the search's words"] });
-          continue;
+          return true;
         }
         const useTitle = fixTitle && titleOk;
         const { data: savedDraft } = await ctx.db.from("content_drafts").insert({ page_id: page.id, focus_query: draft.focus_query, rationale: draft.rationale,
@@ -273,7 +277,7 @@ export const autoOptimize: TaskHandler = async (ctx) => {
           ar: useTitle ? { title: draft.ar.title, description: draft.ar.meta_description, ...(withH1 ? { h1: draft.ar.h1 } : {}) } : { title: "", description: "" },
         };
         let built = await buildMetaChanges(ctx.db, page.id, written, profile ?? undefined);
-        if ("error" in built) { counts.skipped++; errors.push({ step: page.path, message: built.error }); continue; }
+        if ("error" in built) { counts.skipped++; errors.push({ step: page.path, message: built.error }); return true; }
         // band B, page text silent on the search: one new section (English + Arabic) after the page's own sections
         let sectionNote: string | null = null;
         if (wantSection) {
@@ -282,9 +286,9 @@ export const autoOptimize: TaskHandler = async (ctx) => {
           if ("changes" in added) { built = { ...built, changes: added.changes }; sectionNote = added.heading; }
           else await log(ctx, "automation.section_skipped", null, { page: page.path, query: o.query, reason: added.skipped });
         }
-        if (!useTitle && !sectionNote) { counts.skipped++; continue; }
+        if (!useTitle && !sectionNote) { counts.skipped++; return true; }
         const problems = metaProblems(built.changes, profile ?? undefined);
-        if (problems.length) { counts.skipped++; await log(ctx, "automation.skipped", null, { page: page.path, query: o.query, problems }); continue; }
+        if (problems.length) { counts.skipped++; await log(ctx, "automation.skipped", null, { page: page.path, query: o.query, problems }); return true; }
         const evidence = `Search Console (last 3 months): "${o.query}" — ${o.impressions} impressions, ${o.clicks} clicks, average position ${o.avg_position}` +
           ` (band ${band}: ${band === "A" ? "page 1 without clicks" : "page 2"}). Estimate, not a measurement: about ${Math.round(o.estClicks28d)} more clicks per 28 days at position ${o.targetPosition}.`;
         const what = [useTitle && (withH1 ? "title, description and H1" : "title and description"), sectionNote && "a new section"].filter(Boolean).join(" and ");
@@ -294,7 +298,7 @@ export const autoOptimize: TaskHandler = async (ctx) => {
           reason: `${draft.rationale}\n\nWritten automatically for an SEO opportunity. ${evidence}${sectionNote ? `\nThe page text did not mention the search, so a section answering it was added: "${sectionNote}".` : ""}`.slice(0, 4000),
           page_id: built.mainPageId, changes: built.changes, content_draft_id: savedDraft?.id ?? null,
         }).select("id").single();
-        if (error) { counts.skipped++; if (error.code !== "23505") errors.push({ step: page.path, message: error.message }); continue; }
+        if (error) { counts.skipped++; if (error.code !== "23505") errors.push({ step: page.path, message: error.message }); return true; }
         await advance(ctx, cr.id, mode, `Written automatically for the search "${o.query}" (band ${band})`);
         exclude.add(page.id); exclude.add(page.alternate_page_id);
         await setOpportunity(o, `Automation: ${what} (change ${cr.id})`);
@@ -302,12 +306,26 @@ export const autoOptimize: TaskHandler = async (ctx) => {
         if (sectionNote) counts.opportunity_sections++;
         await log(ctx, "automation.opportunity_title", cr.id, { page: built.enPath, query: o.query, band, mode, title: useTitle, section: sectionNote, cost_usd: Math.round(cost * 10000) / 10000 });
       } catch (e) {
-        if (e instanceof BudgetExceededError) { errors.push({ step: "budget", message: e.message }); break; }
-        if (ctx.signal.aborted) break;
+        if (e instanceof BudgetExceededError) { if (!stop) errors.push({ step: "budget", message: e.message }); stop = true; return true; }
+        if (ctx.signal.aborted) return true;
         counts.skipped++;
         errors.push({ step: page.path, message: (e as Error).message });
       }
-    }
+      return true;
+    };
+    // OPP_PARALLEL pages at a time, so a night of up to 50 pages fits in the run's time limit
+    const worker = async () => {
+      while (!stop && queue.length && budget > 0 && !ctx.signal.aborted && Date.now() < stopAt) {
+        const o = queue.shift()!;
+        if (exclude.has(o.page_id!)) continue;
+        exclude.add(o.page_id!);                    // claimed before any await: no two workers take the same page
+        budget--; remaining--;
+        const used = await one(o);
+        if (!used) { budget++; remaining++; exclude.delete(o.page_id!); }
+      }
+    };
+    await Promise.all(Array.from({ length: OPP_PARALLEL }, worker));
+    if (queue.length && budget > 0 && Date.now() >= stopAt) errors.push({ step: "opportunities", message: `Stopped after ${OPP_STEP_MINUTES} minutes to leave time for links and cannibalization; the rest are picked up next night` });
   }
 
   // ---------------------------------------------------------------- 1. titles and descriptions
