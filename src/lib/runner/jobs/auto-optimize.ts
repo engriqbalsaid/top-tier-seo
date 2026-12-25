@@ -3,7 +3,11 @@
 //     and description (and H1, when the main search is missing from it) from Claude (written from the page's own text and Search Console queries), checked like a person's;
 //     Pages that should answer a tracked AI question but are not cited (AI search visibility) go first, and the
 //     questions are given to Claude so the new text answers them;
-//  2. the best new internal-link suggestions are bundled into one link change.
+//  2. the best new internal-link suggestions are bundled into one link change;
+//  3. the most severe cannibalization (two or more pages sharing a search) is fixed like "Fix this" on the
+//     Cannibalization page: the automation picks the main page (the search's target page in Keywords, else the page
+//     Google already prefers), links the competing pages to it and gives them refocused titles (English + Arabic).
+//     Searches with duplicate pages (they need a 301 and a merge) or a fix in the last month are left alone.
 // With "Work through SEO opportunities" on (the default), up to half of the night's pages go first to the best open
 // SEO opportunities (band A: page 1 without clicks; band B: page 2), with the search given to Claude, and strong
 // band B/C searches get internal-link suggestions that use their words, which step 2 then bundles.
@@ -20,10 +24,13 @@ import { buildLinkChanges, buildMetaChanges } from "@/lib/changes/build";
 import { linkProblems } from "@/lib/changes/links";
 import { metaProblems } from "@/lib/changes/meta";
 import { periodRange } from "@/lib/periods";
-import { findAnchor, hasQueryWords } from "@/lib/seo/cannibalization";
+import { MAX_REFOCUS, findAnchor, hasQueryWords } from "@/lib/seo/cannibalization";
+import { FIX_PAGE_COLS, GSC_SETTLE_DAYS, choosePrimary, draftCannibalizationFix, fixOnItsWay, pickCannibalization, type Candidate, type FixPage } from "@/lib/seo/cannibalization-fix";
+import { duplicatePairs, loadDupPages } from "@/lib/seo/duplicates";
 import { buildCtrCurve, buildOpportunities, type Opportunity, type OpportunityRow } from "@/lib/seo/opportunities";
 import { pagesNeedingConsolidation } from "@/lib/seo/url-clusters";
 import { loadClusters } from "@/lib/seo/url-clusters-data";
+import { canPublish, runnerSite } from "../sites";
 import type { TaskContext, TaskHandler } from "../tasks";
 
 /** Checks a new title, description and H1 can fix (the others need body text changes, which stay with people). */
@@ -36,6 +43,10 @@ const OPP_MIN_IMPRESSIONS = 50;         // over 3 months: less is too little evi
 const OPP_LINK_TARGETS = 2;             // opportunities that get link suggestions per night
 const OPP_LINKS_EACH = 2;               // link suggestions per opportunity
 const LINK_SOURCE_TYPES = ["service", "sub_service", "service_area", "area", "blog", "home"];
+
+export const CANNIBAL_PER_NIGHT = 3;          // searches fixed per night
+const CANNIBAL_REFOCUS_PER_NIGHT = 3;         // competing pages given a new title per night (about a minute of AI each)
+export const CANNIBAL_TITLE = "Auto cannibalization fix";
 
 /**
  * Opportunities a new title can help tonight: open (status "new"), band A (page 1, no clicks) or band B (page 2) with the
@@ -119,7 +130,8 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   let mode = setting;
   const daily = Number(s?.automation_daily_pages ?? 5), threshold = Number(s?.automation_score_threshold ?? 85);
   const errors: { step: string; message: string }[] = [];
-  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, opportunity_titles: 0, opportunity_link_suggestions: 0, skipped: 0, links: 0, cost_usd: 0, cluster_pages_skipped: 0, duplicate_pages_skipped: 0 };
+  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, opportunity_titles: 0, opportunity_link_suggestions: 0, skipped: 0, links: 0, cost_usd: 0, cluster_pages_skipped: 0, duplicate_pages_skipped: 0,
+    cannibalization_searches: 0, cannibalization_changes: 0 };
   const opportunitiesOn = s?.automation_opportunities !== false;
   let aiPriority = new Map<string, string[]>();
   try { aiPriority = priorityPages(await promptStatuses(ctx.db)); } catch (e) { errors.push({ step: "ai_questions", message: (e as Error).message }); }
@@ -139,8 +151,10 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   // Duplicate-pattern clusters: pages whose old URLs still need consolidating are left alone (their impressions are
   // still moving between URLs), and while a consolidation is open the night's changes wait for a person.
   let consolidating = false;
+  let clusterPages = new Set<string>();
   try {
     const guard = await clusterGuard(ctx);
+    clusterPages = guard.pages;
     for (const id of guard.pages) exclude.add(id);
     counts.cluster_pages_skipped = guard.pages.size;
     consolidating = guard.open;
@@ -148,8 +162,10 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   } catch (e) { errors.push({ step: "clusters", message: (e as Error).message }); }
 
   let client: ReturnType<typeof claudeClient> | null = null;
+  let clientProblem: string | undefined;
   try { client = claudeClient(ctx.env, ctx.fetch); } catch (e) {
     if (!(e instanceof AiConfigError)) throw e;
+    clientProblem = e.message;
     errors.push({ step: "claude", message: e.message });
   }
 
@@ -334,7 +350,9 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   }
 
   // ---------------------------------------------------------------- 2. internal links
-  const { data: openLinks } = await ctx.db.from("change_requests").select("id").eq("kind", "internal_link").eq("created_by", AUTOMATION_USER).in("status", OPEN);
+  // (cannibalization fixes have their own link changes and do not hold this up)
+  const { data: openLinks } = await ctx.db.from("change_requests").select("id").eq("kind", "internal_link").eq("created_by", AUTOMATION_USER).in("status", OPEN)
+    .not("title", "like", `${CANNIBAL_TITLE}%`);
   if (!(openLinks ?? []).length && !ctx.signal.aborted) {
     const { data: sugg } = await ctx.db.from("internal_link_suggestions").select("id, context").eq("status", "new").order("score", { ascending: false }).limit(25);
     const ids = ((sugg ?? []) as { id: string; context: string | null }[]).filter((x) => x.context?.trim()).slice(0, LINKS_PER_NIGHT).map((x) => x.id);
@@ -358,11 +376,99 @@ export const autoOptimize: TaskHandler = async (ctx) => {
     }
   }
 
+  // ---------------------------------------------------------------- 3. cannibalization
+  if (last && !ctx.signal.aborted) {
+    try {
+      if (canPublish(await runnerSite(ctx.db, ctx.siteId), "cannibalization")) {
+        await fixCannibalizationTonight(ctx, { mode, last, client, clientProblem, exclude, clusterPages, counts, errors });
+      }
+    } catch (e) { errors.push({ step: "cannibalization", message: (e as Error).message }); }
+  }
+
   counts.cost_usd = Math.round(counts.cost_usd * 10000) / 10000;
   const what = mode === "auto" ? "approved automatically; pull requests open and merge once the website's checks pass"
     : consolidating && setting === "auto" ? "waiting for approval (draft mode while a URL consolidation is open)" : "waiting for approval";
-  const summary = `${counts.title_changes} title/description change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities)` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""} and ${counts.links} link(s) ${what}` +
+  const summary = `${counts.title_changes} title/description change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities)` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""}, ${counts.links} link(s)` +
+    ` and ${counts.cannibalization_changes} cannibalization change(s) for ${counts.cannibalization_searches} search(es) ${what}` +
     `${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last ? "; no Search Console data yet" : ""}`;
-  const did = counts.title_changes + counts.links > 0;
+  const did = counts.title_changes + counts.links + counts.cannibalization_changes > 0;
   return { status: errors.length ? (did ? "partial" : "failed") : "succeeded", counts, errors: errors.slice(0, 10), summary, costUsd: counts.cost_usd };
 };
+
+interface CannibalState {
+  mode: string; last: string; client: ReturnType<typeof claudeClient> | null; clientProblem?: string;
+  exclude: Set<string>; clusterPages: ReadonlySet<string>;
+  counts: { cannibalization_searches: number; cannibalization_changes: number; cost_usd: number };
+  errors: { step: string; message: string }[];
+}
+
+/**
+ * Step 3: fixes tonight's most severe cannibalized searches with the same steps as "Fix this" on the Cannibalization
+ * page, choosing the main page itself. A search is left alone while a fix for it is on its way or settling in Search
+ * Console, for a month after any fix (a person's included), when its pages are duplicates (301 + merge, done by hand)
+ * or when one of them waits for a URL consolidation.
+ */
+async function fixCannibalizationTonight(ctx: TaskContext, st: CannibalState) {
+  const r = periodRange("28d", st.last);
+  const { data, error } = await ctx.db.rpc("cannibalization_candidates", { p_from: r.from, p_to: r.to, p_min_impressions: 50, p_min_share: 0.1 });
+  if (error) throw new Error(error.message);
+  const all = (Array.isArray(data) ? data : []) as Candidate[];
+  const open = all.filter((c) => !c.dismissed);
+  if (!open.length) return;
+
+  // earlier fixes: on their way, settling, or less than a month old
+  const { data: fixRows } = await ctx.db.from("cannibalization_fixes").select("query_id, change_request_ids, created_at")
+    .in("query_id", open.map((c) => c.query_id)).order("created_at", { ascending: false });
+  const latest = new Map<string, { change_request_ids: string[]; created_at: string }>();
+  for (const x of (Array.isArray(fixRows) ? fixRows : []) as { query_id: string; change_request_ids: string[]; created_at: string }[]) if (!latest.has(x.query_id)) latest.set(x.query_id, x);
+  const crIds = [...latest.values()].flatMap((x) => x.change_request_ids ?? []);
+  const crs = new Map<string, { status: string; verified_at: string | null }>();
+  for (let i = 0; i < crIds.length; i += 200) {
+    const { data: c } = await ctx.db.from("change_requests").select("id, status, verified_at").in("id", crIds.slice(i, i + 200));
+    for (const x of (Array.isArray(c) ? c : []) as { id: string; status: string; verified_at: string | null }[]) crs.set(x.id, x);
+  }
+  const settleFrom = Date.parse(`${st.last}T00:00:00Z`) - GSC_SETTLE_DAYS * 86_400_000;
+  const monthAgo = ctx.now().getTime() - RECENT_DAYS * 86_400_000;
+  const skip = new Set<string>();
+  for (const [qid, f] of latest) if (Date.parse(f.created_at) > monthAgo || fixOnItsWay(f.change_request_ids, crs, settleFrom)) skip.add(qid);
+
+  // duplicate pages among the most severe searches: those need a 301 and a merge, not a link
+  const top = pickCannibalization(open, skip, st.clusterPages, new Set(), CANNIBAL_PER_NIGHT * 4);
+  const dupPages = await loadDupPages(ctx.db, top.flatMap((c) => c.pages.map((p) => p.page_id)));
+  const dupById = new Map(dupPages.map((p) => [p.id, p]));
+  const duplicateQueries = new Set(top.filter((c) => duplicatePairs(c.pages.map((p) => dupById.get(p.page_id)).filter((p) => !!p)).length > 0).map((c) => c.query_id));
+  const picked = pickCannibalization(top, skip, st.clusterPages, duplicateQueries, CANNIBAL_PER_NIGHT);
+  if (!picked.length) return;
+
+  const { data: kwRows } = await ctx.db.from("seo_keywords").select("normalized, locale, target_page_id")
+    .in("normalized", picked.map((c) => c.query.toLowerCase())).not("target_page_id", "is", null);
+  const targets = new Map(((Array.isArray(kwRows) ? kwRows : []) as { normalized: string; locale: string; target_page_id: string }[])
+    .map((k) => [`${k.normalized}|${k.locale}`, k.target_page_id]));
+
+  let refocusLeft = CANNIBAL_REFOCUS_PER_NIGHT;
+  for (const c of picked) {
+    if (ctx.signal.aborted) break;
+    const { data: rows } = await ctx.db.from("seo_pages").select(FIX_PAGE_COLS).in("id", c.pages.map((p) => p.page_id)).is("removed_at", null);
+    const pages = new Map(((Array.isArray(rows) ? rows : []) as FixPage[]).map((p) => [p.id, p]));
+    const choice = choosePrimary(c.pages.filter((p) => pages.has(p.page_id)), targets.get(`${c.query.toLowerCase()}|${c.locale}`));
+    const primary = choice ? pages.get(choice.page.page_id) : undefined;
+    if (!choice || !primary) continue;
+    const competing = c.pages.map((p) => pages.get(p.page_id)).filter((p): p is FixPage => !!p && p.id !== primary.id && p.locale === primary.locale);
+    if (!competing.length) continue;
+    const res = await draftCannibalizationFix(ctx.db, ctx.db, {
+      query: { id: c.query_id, query: c.query, locale: c.locale }, primary, competing, links: true, refocus: refocusLeft > 0,
+      client: st.client, clientProblem: st.clientProblem, noRefocus: st.exclude, maxRefocus: Math.min(MAX_REFOCUS, refocusLeft),
+      firstNote: `Fixed automatically by the nightly automation: ${primary.path} was chosen as the main page because ${choice.why}.`,
+      author: { changeRequestsBy: AUTOMATION_USER, profileId: null, titleStart: CANNIBAL_TITLE, linkSource: "ai" },
+    });
+    st.counts.cost_usd += res.costUsd;
+    refocusLeft -= res.metaCrIds.length;
+    for (const id of res.refocused) st.exclude.add(id);
+    for (const id of res.crIds) await advance(ctx, id, st.mode, `Written automatically to fix cannibalization for "${c.query}"`);
+    st.counts.cannibalization_searches++;
+    st.counts.cannibalization_changes += res.crIds.length;
+    await log(ctx, "automation.cannibalization_fix", res.crIds[0] ?? null, { query: c.query, main_page: primary.path, why: choice.why,
+      change_requests: res.crIds, mode: st.mode, notes: res.notes, cost_usd: Math.round(res.costUsd * 10000) / 10000 });
+    if (res.budgetExceeded) { st.errors.push({ step: "budget", message: "The monthly AI budget is used up." }); break; }
+  }
+}

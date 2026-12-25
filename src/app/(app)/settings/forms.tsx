@@ -156,7 +156,7 @@ export interface AutomationValues { automation_mode: "off" | "draft" | "auto"; a
 
 const MODES = [
   { value: "off", label: "Off", text: "Nothing is changed automatically." },
-  { value: "draft", label: "Draft for approval", text: "Every night, new titles and descriptions (English + Arabic) and internal links are written and wait in the Approval center for an admin." },
+  { value: "draft", label: "Draft for approval", text: "Every night, new titles and descriptions (English + Arabic), internal links and cannibalization fixes are written and wait in the Approval center for an admin." },
   { value: "auto", label: "Fully automatic", text: "The same changes are approved and merged into the website automatically once the website's checks (Arabic, lint, build) pass. Nobody reviews them before they go live." },
 ] as const;
 
@@ -188,7 +188,8 @@ export function AutomationForm({ values, canEdit }: { values: AutomationValues; 
         </span>
       </label>
       <p className="text-xs text-ink-500">
-        Automatic changes: page titles and meta descriptions (when they are why a page scores low) and internal links. A page is changed at most once in 30 days.
+        Automatic changes: page titles and meta descriptions (when they are why a page scores low), internal links, and cannibalization fixes for up to 3 searches a night
+        (the competing pages link to the main page and get titles that stop targeting the search; duplicate pages, which need a 301 and a merge, are left to you). A page is changed at most once in 30 days.
         Body text, headings and new sections are not changed automatically; they stay as AI drafts on each page. Every change is in the Approval center and the Activity log.
         Fully automatic mode needs the GitHub App&apos;s &ldquo;Checks: Read-only&rdquo; permission and the <code>auto_optimize</code> and <code>change_requests</code> cron jobs.
       </p>
