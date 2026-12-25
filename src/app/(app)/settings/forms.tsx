@@ -184,13 +184,13 @@ export function AutomationForm({ values, canEdit }: { values: AutomationValues; 
         <input type="checkbox" name="automation_opportunities" defaultChecked={values.automation_opportunities} disabled={!canEdit} className="mt-0.5 size-4 accent-red-700" />
         <span>
           <span className="font-medium text-ink-900">Work through SEO opportunities</span>
-          <span className="block text-ink-600">Up to half of each night&apos;s pages go to the best open opportunities: searches on page 1 with no clicks (A) get a title and description that win the click; page-2 searches (B) get their words into the title and H1. Strong page 2–5 searches also get internal links that use their words.</span>
+          <span className="block text-ink-600">Each night&apos;s pages go first to the best open opportunities, following their recommended actions: searches on page 1 with no clicks (A) get a title and description that win the click; page-2 searches (B) get their words into the title and H1 when missing, and a new section that answers them (English + Arabic, service pages) when the page text never mentions them. Page-2 searches and strong page 3–5 searches also get internal links that use their words. Pages left over go to low content scores.</span>
         </span>
       </label>
       <p className="text-xs text-ink-500">
-        Automatic changes: page titles and meta descriptions (when they are why a page scores low), internal links, and cannibalization fixes for up to 3 searches a night
+        Automatic changes: page titles and meta descriptions (when they are why a page scores low), a new section for page-2 searches the page never mentions, internal links, and cannibalization fixes for up to 3 searches a night
         (the competing pages link to the main page and get titles that stop targeting the search; duplicate pages, which need a 301 and a merge, are left to you). A page is changed at most once in 30 days.
-        Body text, headings and new sections are not changed automatically; they stay as AI drafts on each page. Every change is in the Approval center and the Activity log.
+        Other body text (intros, FAQs, rewrites) is not changed automatically; it stays as AI drafts on each page. Every change is in the Approval center and the Activity log.
         Fully automatic mode needs the GitHub App&apos;s &ldquo;Checks: Read-only&rdquo; permission and the <code>auto_optimize</code> and <code>change_requests</code> cron jobs.
       </p>
       {canEdit && <div className="flex items-center gap-3"><Button type="submit" disabled={pending}>{pending ? "Saving…" : "Save automation"}</Button><Message state={state} /></div>}

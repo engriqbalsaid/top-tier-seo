@@ -73,7 +73,7 @@ export default async function OpportunitiesPage({ searchParams }: { searchParams
 
       <p className={`mb-4 rounded-lg px-4 py-2.5 text-sm ${automationOn ? "bg-green-50 text-ink-800" : "bg-ink-100 text-ink-700"}`}>
         {automationOn ? (
-          <>Automation is working through these every night ({auto?.automation_mode === "auto" ? "fully automatic" : "drafts for approval"}): band A and B searches get a new title and description, strong B and C searches get internal links. Handled ones move to &ldquo;In progress&rdquo;.</>
+          <>Automation is working through these every night ({auto?.automation_mode === "auto" ? "fully automatic" : "drafts for approval"}): band A searches get a new title and description; band B searches get their words into the title and H1 when missing, a new section when the page never mentions them (service pages) and internal links; strong C searches get internal links. Pages per night is set in Settings → Automation. Handled ones move to &ldquo;In progress&rdquo;.</>
         ) : (
           <>Automation is not working through these. Turn on the automation and &ldquo;Work through SEO opportunities&rdquo; in <Link href="/settings#automation" className="font-medium text-red-700 hover:underline">Settings → Automation</Link>.</>
         )}

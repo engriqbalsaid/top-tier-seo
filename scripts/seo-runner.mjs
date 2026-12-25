@@ -112862,7 +112862,11 @@ function draftPrompt(d) {
       `CANNIBALIZATION FIX: this page competes with ${d.refocus.primaryPath} for the search "${d.refocus.query}". That other page is now the one that should rank for it.`,
       `Refocus this page on its own distinct topic (the other searches above that it serves best). Do NOT use "${d.refocus.query}" or a close variant as the focus of the title, H1 or meta description, and pick a different focus_query. Keep it accurate to what the page actually covers.`
     ] : [],
-    ...d.opportunity ? ["", d.opportunity.band === "A" ? `PRIORITY SEARCH: "${d.opportunity.query}". The page is already on Google's first page for it (average position ${d.opportunity.position}, ${d.opportunity.impressions} impressions) but got ${d.opportunity.clicks} clicks. Make the title and meta description answer this search directly and give a clear reason to click (what is offered, where, why choose it), using the search's words naturally. Keep focus_query = "${d.opportunity.query}".` : `PRIORITY SEARCH: "${d.opportunity.query}". The page is on Google's second page for it (average position ${d.opportunity.position}, ${d.opportunity.impressions} impressions). Use the search's words naturally in the title, the H1 and the meta description so the page is clearly about it. Keep focus_query = "${d.opportunity.query}".`] : [],
+    ...d.opportunity ? [
+      "",
+      d.opportunity.band === "A" ? `PRIORITY SEARCH: "${d.opportunity.query}". The page is already on Google's first page for it (average position ${d.opportunity.position}, ${d.opportunity.impressions} impressions) but got ${d.opportunity.clicks} clicks. Make the title and meta description answer this search directly and give a clear reason to click (what is offered, where, why choose it), using the search's words naturally. Keep focus_query = "${d.opportunity.query}".` : `PRIORITY SEARCH: "${d.opportunity.query}". The page is on Google's second page for it (average position ${d.opportunity.position}, ${d.opportunity.impressions} impressions). Use the search's words naturally in the title, the H1 and the meta description so the page is clearly about it. Keep focus_query = "${d.opportunity.query}".`,
+      ...d.opportunity.addSection ? [`The page text does not cover "${d.opportunity.query}" yet. Make the FIRST entry in sections (English and Arabic) a new section that answers this search directly for a customer in Dubai, with a heading that uses the search's words naturally. Use only facts the page already gives; do not invent prices, guarantees, numbers or claims.`] : []
+    ] : [],
     ...d.competitors ? [
       "",
       `OUTRANKED: for "${d.competitors.query}" this page is #${d.competitors.position} in Google Dubai, below ${d.competitors.above.map((a) => `#${a.position} ${a.domain}`).join(", ")}.`,
@@ -112907,6 +112911,50 @@ var FinalCopySchema = external_exports.object({
   en: external_exports.array(SectionCopy).describe("English sections, same order and number as the draft's English sections"),
   ar: external_exports.array(SectionCopy).describe("Arabic sections, same order and number as the draft's Arabic sections")
 });
+function finalCopyPrompt(d) {
+  const list = (s) => s.map((x, i) => `${i + 1}. ${x.heading}
+   Brief: ${x.summary}`);
+  return [
+    `Page: ${d.path}`,
+    "",
+    `English sections (${d.en.sections.length}):`,
+    ...list(d.en.sections),
+    "",
+    `Arabic sections (${d.ar.sections.length}):`,
+    ...list(d.ar.sections),
+    "",
+    "<english_page_text>",
+    d.enText.slice(0, 7e3),
+    "</english_page_text>",
+    "",
+    "<arabic_page_text>",
+    d.arText.slice(0, 7e3) || "(not available)",
+    "</arabic_page_text>",
+    "",
+    "Write the finished copy for every English and Arabic section."
+  ].join("\n");
+}
+async function writeFinalCopy(client, db, admin, input2) {
+  await assertBudget(db);
+  const response = await client.beta.messages.parse({
+    model: MODEL,
+    max_tokens: 16e3,
+    betas: [FALLBACK_BETA],
+    fallbacks: "default",
+    output_config: { effort: "high", format: betaZodOutputFormat(FinalCopySchema) },
+    system: FINAL_COPY_SYSTEM,
+    messages: [{ role: "user", content: finalCopyPrompt(input2) }]
+  });
+  const cost = costOf(response.model, response.usage);
+  await recordAiUsage(admin, "content_final_copy", totalTokens(response.usage), cost);
+  if (response.stop_reason === "refusal") throw new Error("Claude declined to write this copy.");
+  if (response.stop_reason === "max_tokens" || !response.parsed_output) throw new Error("The copy was incomplete; please try again.");
+  const copy = response.parsed_output;
+  if (copy.en.length !== input2.en.sections.length || copy.ar.length !== input2.ar.sections.length) {
+    throw new Error("The copy did not match the draft's sections; please try again.");
+  }
+  return { copy, cost, model: response.model };
+}
 
 // src/lib/automation/constants.ts
 var AUTOMATION_USER = "00000000-0000-0000-0000-000000000a11";
@@ -130027,6 +130075,140 @@ function checkLiveLink(html3, c) {
   return { ok: found.some((t) => fold(t).includes(anchor2)), found };
 }
 
+// src/lib/github/app.ts
+import { createSign as createSign2 } from "node:crypto";
+var BASE_BRANCH = "main";
+var API2 = "https://api.github.com";
+var GitHubConfigError = class extends Error {
+};
+var GitHubApiError = class extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+  status;
+};
+function githubConfigFromEnv(env) {
+  const appId = env.GITHUB_APP_ID?.trim(), b64 = env.GITHUB_APP_PRIVATE_KEY_B64?.trim(), installationId = env.GITHUB_APP_INSTALLATION_ID?.trim();
+  if (!appId || !b64 || !installationId) throw new GitHubConfigError("GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_B64 and GITHUB_APP_INSTALLATION_ID must be set");
+  const privateKey = Buffer.from(b64, "base64").toString("utf8");
+  if (!privateKey.includes("PRIVATE KEY")) throw new GitHubConfigError("GITHUB_APP_PRIVATE_KEY_B64 is not a base64-encoded PEM private key");
+  return { appId, privateKey, installationId };
+}
+var b64url2 = (v) => Buffer.from(v).toString("base64url");
+function appJwt(cfg, nowSeconds = Math.floor(Date.now() / 1e3)) {
+  const head3 = b64url2(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const body = b64url2(JSON.stringify({ iat: nowSeconds - 60, exp: nowSeconds + 540, iss: cfg.appId }));
+  const sig = createSign2("RSA-SHA256").update(`${head3}.${body}`).sign(cfg.privateKey);
+  return `${head3}.${body}.${b64url2(sig)}`;
+}
+async function gh(fetchImpl, token, method, path5, body, signal) {
+  const res = await fetchImpl(`${API2}${path5}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${token}`,
+      accept: "application/vnd.github+json",
+      "x-github-api-version": "2022-11-28",
+      "user-agent": "TopTierSEO-Dashboard",
+      ...body === void 0 ? {} : { "content-type": "application/json" }
+    },
+    body: body === void 0 ? void 0 : JSON.stringify(body),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(3e4)]) : AbortSignal.timeout(3e4)
+  });
+  const text3 = await res.text();
+  if (!res.ok) {
+    let message = text3.slice(0, 300);
+    try {
+      message = JSON.parse(text3).message ?? message;
+    } catch {
+    }
+    throw new GitHubApiError(res.status, `GitHub ${res.status} ${method} ${path5.split("?")[0]}: ${message}`);
+  }
+  return text3 ? JSON.parse(text3) : void 0;
+}
+var encRef = (ref) => ref.split("/").map(encodeURIComponent).join("/");
+async function websiteRepo(env, fetchImpl = fetch, signal, profile = TOP_TIER_PROFILE) {
+  if (!PUBLISH_PROFILES.includes(profile)) throw new GitHubConfigError(`No publishing profile for ${profile.repo}`);
+  const { owner: REPO_OWNER, name: REPO_NAME } = repoParts(profile);
+  const cfg = githubConfigFromEnv(env);
+  const { token } = await gh(
+    fetchImpl,
+    appJwt(cfg),
+    "POST",
+    `/app/installations/${encodeURIComponent(cfg.installationId)}/access_tokens`,
+    { repositories: [REPO_NAME], permissions: { contents: "write", pull_requests: "write" } },
+    signal
+  );
+  const repo = `/repos/${REPO_OWNER}/${REPO_NAME}`;
+  const call = (method, path5, body) => gh(fetchImpl, token, method, `${repo}${path5}`, body, signal);
+  return {
+    async branchSha(branch) {
+      try {
+        return (await call("GET", `/git/ref/heads/${encodeURIComponent(branch)}`)).object.sha;
+      } catch (e) {
+        if (e instanceof GitHubApiError && e.status === 404) return null;
+        throw e;
+      }
+    },
+    async createBranch(branch, fromSha) {
+      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
+      await call("POST", "/git/refs", { ref: `refs/heads/${branch}`, sha: fromSha });
+    },
+    /** File text and blob sha on a branch, or null if the file does not exist. Files over 1 MB are read raw. */
+    async readFile(path5, ref) {
+      try {
+        const f = await call("GET", `/contents/${path5}?ref=${encodeURIComponent(ref)}`);
+        if (f.encoding === "base64") return { text: Buffer.from(f.content, "base64").toString("utf8"), sha: f.sha };
+        const res = await fetchImpl(`${API2}${repo}/contents/${path5}?ref=${encodeURIComponent(ref)}`, {
+          headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github.raw", "x-github-api-version": "2022-11-28", "user-agent": "TopTierSEO-Dashboard" },
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6e4)]) : AbortSignal.timeout(6e4)
+        });
+        if (!res.ok) throw new GitHubApiError(res.status, `GitHub ${res.status} GET /contents/${path5} (raw)`);
+        return { text: await res.text(), sha: f.sha };
+      } catch (e) {
+        if (e instanceof GitHubApiError && e.status === 404) return null;
+        throw e;
+      }
+    },
+    /** Paths of the files directly inside the given folders on a branch (with `deep`, in their sub-folders too). */
+    async listFiles(ref, folders, deep = false) {
+      const tree = await call("GET", `/git/trees/${encodeURIComponent(ref)}?recursive=1`);
+      return tree.tree.filter((t) => t.type === "blob" && folders.some((f) => t.path.startsWith(`${f}/`) && (deep || !t.path.slice(f.length + 1).includes("/")))).map((t) => t.path);
+    },
+    async writeFile(path5, branch, text3, message, sha) {
+      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
+      await call("PUT", `/contents/${path5}`, { message, branch, content: Buffer.from(text3, "utf8").toString("base64"), ...sha ? { sha } : {} });
+    },
+    async openPull(head3, title, body) {
+      const existing = await call("GET", `/pulls?state=open&head=${encodeURIComponent(`${REPO_OWNER}:${head3}`)}`);
+      if (existing.length) return existing[0];
+      return call("POST", "/pulls", { title, head: head3, base: BASE_BRANCH, body, maintainer_can_modify: true });
+    },
+    getPull: (n) => call("GET", `/pulls/${n}`),
+    /** Commits on `head` that are not on `base` (oldest first), with who made them. */
+    async branchCommits(base, head3) {
+      const r = await call(
+        "GET",
+        `/compare/${encRef(base)}...${encRef(head3)}`
+      );
+      return r.commits.map((c) => ({ sha: c.sha, merge: c.parents.length > 1, login: c.author?.login ?? null, bot: c.author?.type === "Bot", message: c.commit.message.split("\n")[0] }));
+    },
+    /** Points a dashboard branch at another commit (force). Never main. */
+    async resetBranch(branch, sha) {
+      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
+      await call("PATCH", `/git/refs/heads/${encRef(branch)}`, { sha, force: true });
+    },
+    /** The checks (GitHub Actions jobs) on a commit. Needs the App's "Checks: Read-only" permission. */
+    async checkRuns(sha) {
+      return (await call("GET", `/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`)).check_runs;
+    },
+    /** Merges a pull request, only if its head is still `sha` (so nothing pushed after the checks gets merged unchecked). */
+    async mergePull(n, sha, title) {
+      await call("PUT", `/pulls/${n}/merge`, { sha, merge_method: "merge", commit_title: title });
+    }
+  };
+}
+
 // src/lib/periods.ts
 function periodRange(period, lastDate) {
   const to = lastDate;
@@ -130939,22 +131121,27 @@ async function loadClusters(db, days = 28) {
 var META_FIXABLE = /* @__PURE__ */ new Set(["focus_not_in_title", "focus_not_in_meta", "focus_not_in_h1", "title_length", "meta_length", "low_ctr"]);
 var RECENT_DAYS = 30;
 var OPEN = ["draft", "pending_approval", "approved", "pr_opened", "merged"];
-var LINKS_PER_NIGHT = 5;
+var LINKS_PER_NIGHT = 10;
 var OPP_MIN_IMPRESSIONS = 50;
-var OPP_LINK_TARGETS = 2;
-var OPP_LINKS_EACH = 2;
+var OPP_MIN_IMPRESSIONS_B = 10;
+var OPP_LINK_TARGETS = 6;
+var OPP_LINKS_EACH = 3;
 var LINK_SOURCE_TYPES = ["service", "sub_service", "service_area", "area", "blog", "home"];
 var CANNIBAL_PER_NIGHT = 3;
 var CANNIBAL_REFOCUS_PER_NIGHT = 3;
 var CANNIBAL_TITLE = "Auto cannibalization fix";
-function pickOpportunities(list, exclude, n) {
+function canAddSection(profile, pageType) {
+  return supports(profile ?? TOP_TIER_PROFILE, "page_copy") && BODY_PAGE_TYPES.includes(pageType ?? "");
+}
+function pickOpportunities(list, exclude, n, profile = null) {
   const seen = /* @__PURE__ */ new Set();
   const out = [];
   for (const o of [...list].sort((a, b) => b.priority - a.priority || b.impressions - a.impressions)) {
     if (out.length >= n) break;
     if (o.status !== "new" || !o.page_id || exclude.has(o.page_id) || seen.has(o.page_id)) continue;
-    if (o.relevance === "low" || o.intent === "navigational" || o.impressions < OPP_MIN_IMPRESSIONS) continue;
-    if (!(o.band === "A" || o.band === "B" && (o.in_title === false || o.in_h1 === false))) continue;
+    if (o.relevance === "low" || o.intent === "navigational") continue;
+    if (o.impressions < (o.band === "B" ? OPP_MIN_IMPRESSIONS_B : OPP_MIN_IMPRESSIONS)) continue;
+    if (!(o.band === "A" || o.band === "B" && (o.in_title === false || o.in_h1 === false || o.in_text === false && canAddSection(profile, o.page_type)))) continue;
     seen.add(o.page_id);
     out.push(o);
   }
@@ -130962,7 +131149,7 @@ function pickOpportunities(list, exclude, n) {
 }
 function pickLinkOpportunities(list, n) {
   const seen = /* @__PURE__ */ new Set();
-  return [...list].sort((a, b) => b.priority - a.priority).filter((o) => o.status === "new" && o.page_id && (o.band === "B" || o.band === "C") && o.relevance === "high" && o.impressions >= OPP_MIN_IMPRESSIONS && o.query.trim().split(/\s+/).length >= 2 && !seen.has(o.page_id) && !!seen.add(o.page_id)).slice(0, n);
+  return [...list].sort((a, b) => b.priority - a.priority).filter((o) => (o.status === "new" || o.status === "in_progress" && !/internal link/.test(o.status_note ?? "")) && o.page_id && (o.band === "B" && o.relevance !== "low" && o.impressions >= OPP_MIN_IMPRESSIONS_B || o.band === "C" && o.relevance === "high" && o.impressions >= OPP_MIN_IMPRESSIONS) && o.intent !== "navigational" && o.query.trim().split(/\s+/).length >= 2 && !seen.has(o.page_id) && !!seen.add(o.page_id)).slice(0, n);
 }
 var dubaiDayStart = (now) => {
   const d = new Date(now.getTime() + 4 * 36e5);
@@ -131010,6 +131197,7 @@ var autoOptimize = async (ctx) => {
     cost_usd: 0,
     cluster_pages_skipped: 0,
     duplicate_pages_skipped: 0,
+    opportunity_sections: 0,
     cannibalization_searches: 0,
     cannibalization_changes: 0
   };
@@ -131042,6 +131230,24 @@ var autoOptimize = async (ctx) => {
   } catch (e) {
     errors2.push({ step: "clusters", message: e.message });
   }
+  let site = null;
+  try {
+    site = await runnerSite(ctx.db, ctx.siteId);
+  } catch (e) {
+    errors2.push({ step: "site", message: e.message });
+  }
+  const profile = publishProfile(site);
+  let overrides = null;
+  const getOverrides = () => overrides ??= (async () => {
+    try {
+      const p = profile ?? TOP_TIER_PROFILE;
+      const f = await (await websiteRepo(ctx.env, ctx.fetch, ctx.signal, p)).readFile(p.overridesFile, BASE_BRANCH);
+      return f ? parseOverrides(f.text) : {};
+    } catch (e) {
+      errors2.push({ step: "overrides", message: `New sections skipped: cannot read the website's overrides file (${e.message})` });
+      return null;
+    }
+  })();
   let client = null;
   let clientProblem;
   try {
@@ -131071,11 +131277,17 @@ var autoOptimize = async (ctx) => {
       errors2.push({ step: "opportunities", message: e.message });
     }
   }
-  const setOpportunity = (o, note) => ctx.db.from("seo_opportunity_status").upsert({ query_id: o.query_id, status: "in_progress", note: note.slice(0, 500), updated_by: null }, { onConflict: "company_id,query_id" });
+  const notes = /* @__PURE__ */ new Map();
+  const setOpportunity = (o, note) => {
+    const before2 = notes.get(o.query_id) ?? (o.status === "in_progress" ? o.status_note ?? "" : "");
+    const full = before2 ? `${before2}; ${note}` : note;
+    notes.set(o.query_id, full);
+    return ctx.db.from("seo_opportunity_status").upsert({ query_id: o.query_id, status: "in_progress", note: full.slice(0, 500), updated_by: null }, { onConflict: "company_id,query_id" });
+  };
   if (client && last2 && remaining > 0 && opportunities.length) {
     const r = periodRange("3m", last2);
-    let budget = Math.min(remaining, Math.ceil(daily / 2));
-    for (const o of pickOpportunities(opportunities, exclude, budget * 2)) {
+    let budget = remaining;
+    for (const o of pickOpportunities(opportunities, exclude, budget * 2, profile)) {
       if (budget <= 0 || ctx.signal.aborted) break;
       counts.pages_checked++;
       const { data: page } = await ctx.db.from("seo_pages").select("id, url, path, locale, page_type, title, meta_description, h1, word_count, alternate_page_id").eq("id", o.page_id).maybeSingle();
@@ -131083,16 +131295,19 @@ var autoOptimize = async (ctx) => {
         counts.skipped++;
         continue;
       }
-      const [{ data: content }, { data: queries }, { data: alt }] = await Promise.all([
+      const [{ data: content }, { data: queries }, { data: alt }, { data: altContent }] = await Promise.all([
         ctx.db.from("page_content").select("text, headings").eq("page_id", page.id).maybeSingle(),
         ctx.db.rpc("content_page_queries", { p_page_id: page.id, p_from: r.from, p_to: r.to }),
-        ctx.db.from("seo_pages").select("path").eq("id", page.alternate_page_id).maybeSingle()
+        ctx.db.from("seo_pages").select("path, page_type").eq("id", page.alternate_page_id).maybeSingle(),
+        ctx.db.from("page_content").select("text").eq("page_id", page.alternate_page_id).maybeSingle()
       ]);
       if (!content?.text) {
         counts.skipped++;
         continue;
       }
       const band = o.band;
+      const fixTitle = band === "A" || o.in_title === false || o.in_h1 === false;
+      const wantSection = band === "B" && o.in_text === false && canAddSection(profile, page.page_type);
       const input2 = {
         page,
         alternatePath: alt?.path ?? null,
@@ -131100,7 +131315,7 @@ var autoOptimize = async (ctx) => {
         text: content.text,
         queries: queries ?? [],
         failedChecks: [],
-        opportunity: { query: o.query, band, position: Number(o.avg_position), impressions: o.impressions, clicks: o.clicks }
+        opportunity: { query: o.query, band, position: Number(o.avg_position), impressions: o.impressions, clicks: o.clicks, ...wantSection ? { addSection: true } : {} }
       };
       budget--;
       remaining--;
@@ -131108,11 +131323,13 @@ var autoOptimize = async (ctx) => {
         const { draft, cost, model } = await writeDraft(client, ctx.db, ctx.db, input2);
         counts.cost_usd += cost;
         const own2 = page.locale === "ar" ? draft.ar : draft.en;
-        if (!hasQueryWords(own2.title, o.query)) {
+        const titleOk = hasQueryWords(own2.title, o.query);
+        if (fixTitle && !titleOk && !wantSection) {
           counts.skipped++;
           await log(ctx, "automation.skipped", null, { page: page.path, query: o.query, problems: ["the new title does not use the search's words"] });
           continue;
         }
+        const useTitle = fixTitle && titleOk;
         const { data: savedDraft } = await ctx.db.from("content_drafts").insert({
           page_id: page.id,
           focus_query: draft.focus_query,
@@ -131123,31 +131340,47 @@ var autoOptimize = async (ctx) => {
           cost_usd: cost,
           created_by: null
         }).select("id").maybeSingle();
-        const withH1 = band === "B" && o.in_h1 === false;
-        const built = await buildMetaChanges(ctx.db, page.id, {
-          en: { title: draft.en.title, description: draft.en.meta_description, ...withH1 ? { h1: draft.en.h1 } : {} },
-          ar: { title: draft.ar.title, description: draft.ar.meta_description, ...withH1 ? { h1: draft.ar.h1 } : {} }
-        });
+        const withH1 = useTitle && band === "B" && o.in_h1 === false;
+        const written = {
+          en: useTitle ? { title: draft.en.title, description: draft.en.meta_description, ...withH1 ? { h1: draft.en.h1 } : {} } : { title: "", description: "" },
+          ar: useTitle ? { title: draft.ar.title, description: draft.ar.meta_description, ...withH1 ? { h1: draft.ar.h1 } : {} } : { title: "", description: "" }
+        };
+        let built = await buildMetaChanges(ctx.db, page.id, written, profile ?? void 0);
         if ("error" in built) {
           counts.skipped++;
           errors2.push({ step: page.path, message: built.error });
           continue;
         }
-        const problems = metaProblems(built.changes);
+        let sectionNote = null;
+        if (wantSection) {
+          const added = await newSection(ctx, client, getOverrides, built.changes, draft, o.query, page.locale, content.text, altContent?.text ?? "");
+          counts.cost_usd += added.cost;
+          if ("changes" in added) {
+            built = { ...built, changes: added.changes };
+            sectionNote = added.heading;
+          } else await log(ctx, "automation.section_skipped", null, { page: page.path, query: o.query, reason: added.skipped });
+        }
+        if (!useTitle && !sectionNote) {
+          counts.skipped++;
+          continue;
+        }
+        const problems = metaProblems(built.changes, profile ?? void 0);
         if (problems.length) {
           counts.skipped++;
           await log(ctx, "automation.skipped", null, { page: page.path, query: o.query, problems });
           continue;
         }
         const evidence = `Search Console (last 3 months): "${o.query}" \u2014 ${o.impressions} impressions, ${o.clicks} clicks, average position ${o.avg_position} (band ${band}: ${band === "A" ? "page 1 without clicks" : "page 2"}). Estimate, not a measurement: about ${Math.round(o.estClicks28d)} more clicks per 28 days at position ${o.targetPosition}.`;
+        const what2 = [useTitle && (withH1 ? "title, description and H1" : "title and description"), sectionNote && "a new section"].filter(Boolean).join(" and ");
         const { data: cr, error: error62 } = await ctx.db.from("change_requests").insert({
           kind: "meta",
-          title: `Auto: title, description${withH1 ? " and H1" : ""} for ${built.enPath}`.replace(", description for", " and description for") + ` (search: "${o.query}")`,
+          title: `Auto: ${what2} for ${built.enPath} (search: "${o.query}")`,
           source: "ai",
           created_by: AUTOMATION_USER,
           reason: `${draft.rationale}
 
-Written automatically for an SEO opportunity. ${evidence}`.slice(0, 4e3),
+Written automatically for an SEO opportunity. ${evidence}${sectionNote ? `
+The page text did not mention the search, so a section answering it was added: "${sectionNote}".` : ""}`.slice(0, 4e3),
           page_id: built.mainPageId,
           changes: built.changes,
           content_draft_id: savedDraft?.id ?? null
@@ -131160,10 +131393,11 @@ Written automatically for an SEO opportunity. ${evidence}`.slice(0, 4e3),
         await advance(ctx, cr.id, mode, `Written automatically for the search "${o.query}" (band ${band})`);
         exclude.add(page.id);
         exclude.add(page.alternate_page_id);
-        await setOpportunity(o, `Automation: title change ${cr.id}`);
+        await setOpportunity(o, `Automation: ${what2} (change ${cr.id})`);
         counts.title_changes++;
         counts.opportunity_titles++;
-        await log(ctx, "automation.opportunity_title", cr.id, { page: built.enPath, query: o.query, band, mode, cost_usd: Math.round(cost * 1e4) / 1e4 });
+        if (sectionNote) counts.opportunity_sections++;
+        await log(ctx, "automation.opportunity_title", cr.id, { page: built.enPath, query: o.query, band, mode, title: useTitle, section: sectionNote, cost_usd: Math.round(cost * 1e4) / 1e4 });
       } catch (e) {
         if (e instanceof BudgetExceededError) {
           errors2.push({ step: "budget", message: e.message });
@@ -131355,7 +131589,7 @@ AI answers do not cite this page yet for: ${input2.aiQuestions.join(" \xB7 ")}` 
   }
   if (last2 && !ctx.signal.aborted) {
     try {
-      if (canPublish(await runnerSite(ctx.db, ctx.siteId), "cannibalization")) {
+      if (canPublish(site, "cannibalization")) {
         await fixCannibalizationTonight(ctx, { mode, last: last2, client, clientProblem, exclude, clusterPages, counts, errors: errors2 });
       }
     } catch (e) {
@@ -131364,7 +131598,7 @@ AI answers do not cite this page yet for: ${input2.aiQuestions.join(" \xB7 ")}` 
   }
   counts.cost_usd = Math.round(counts.cost_usd * 1e4) / 1e4;
   const what = mode === "auto" ? "approved automatically; pull requests open and merge once the website's checks pass" : consolidating && setting === "auto" ? "waiting for approval (draft mode while a URL consolidation is open)" : "waiting for approval";
-  const summary = `${counts.title_changes} title/description change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities)` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""}, ${counts.links} link(s) and ${counts.cannibalization_changes} cannibalization change(s) for ${counts.cannibalization_searches} search(es) ${what}${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last2 ? "; no Search Console data yet" : ""}`;
+  const summary = `${counts.title_changes} page change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities${counts.opportunity_sections ? `, ${counts.opportunity_sections} with a new section` : ""})` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""}, ${counts.links} link(s) and ${counts.cannibalization_changes} cannibalization change(s) for ${counts.cannibalization_searches} search(es) ${what}${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last2 ? "; no Search Console data yet" : ""}`;
   const did = counts.title_changes + counts.links + counts.cannibalization_changes > 0;
   return { status: errors2.length ? did ? "partial" : "failed" : "succeeded", counts, errors: errors2.slice(0, 10), summary, costUsd: counts.cost_usd };
 };
@@ -131440,139 +131674,34 @@ async function fixCannibalizationTonight(ctx, st) {
     }
   }
 }
-
-// src/lib/github/app.ts
-import { createSign as createSign2 } from "node:crypto";
-var BASE_BRANCH = "main";
-var API2 = "https://api.github.com";
-var GitHubConfigError = class extends Error {
-};
-var GitHubApiError = class extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-  status;
-};
-function githubConfigFromEnv(env) {
-  const appId = env.GITHUB_APP_ID?.trim(), b64 = env.GITHUB_APP_PRIVATE_KEY_B64?.trim(), installationId = env.GITHUB_APP_INSTALLATION_ID?.trim();
-  if (!appId || !b64 || !installationId) throw new GitHubConfigError("GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_B64 and GITHUB_APP_INSTALLATION_ID must be set");
-  const privateKey = Buffer.from(b64, "base64").toString("utf8");
-  if (!privateKey.includes("PRIVATE KEY")) throw new GitHubConfigError("GITHUB_APP_PRIVATE_KEY_B64 is not a base64-encoded PEM private key");
-  return { appId, privateKey, installationId };
-}
-var b64url2 = (v) => Buffer.from(v).toString("base64url");
-function appJwt(cfg, nowSeconds = Math.floor(Date.now() / 1e3)) {
-  const head3 = b64url2(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-  const body = b64url2(JSON.stringify({ iat: nowSeconds - 60, exp: nowSeconds + 540, iss: cfg.appId }));
-  const sig = createSign2("RSA-SHA256").update(`${head3}.${body}`).sign(cfg.privateKey);
-  return `${head3}.${body}.${b64url2(sig)}`;
-}
-async function gh(fetchImpl, token, method, path5, body, signal) {
-  const res = await fetchImpl(`${API2}${path5}`, {
-    method,
-    headers: {
-      authorization: `Bearer ${token}`,
-      accept: "application/vnd.github+json",
-      "x-github-api-version": "2022-11-28",
-      "user-agent": "TopTierSEO-Dashboard",
-      ...body === void 0 ? {} : { "content-type": "application/json" }
-    },
-    body: body === void 0 ? void 0 : JSON.stringify(body),
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(3e4)]) : AbortSignal.timeout(3e4)
+async function newSection(ctx, client, getOverrides, changes, draft, query, locale, ownText, altText) {
+  const [bEn, bAr] = [draft.en.sections[0], draft.ar.sections[0]];
+  if (!bEn || !bAr) return { skipped: "the draft has no section", cost: 0 };
+  const table = await getOverrides();
+  if (!table) return { skipped: "the website's overrides file could not be read", cost: 0 };
+  const en = changes.find((c) => c.locale === "en"), ar = changes.find((c) => c.locale === "ar");
+  if (!en || !ar) return { skipped: "English and Arabic pages are needed", cost: 0 };
+  const have = { en: table[overrideKey(en.path)]?.sections ?? [], ar: table[overrideKey(ar.path)]?.sections ?? [] };
+  if (have.en.length !== have.ar.length) return { skipped: "the English and Arabic pages have a different number of added sections", cost: 0 };
+  if (have.en.length >= SECTIONS_MAX) return { skipped: `the page already has ${SECTIONS_MAX} added sections`, cost: 0 };
+  const { copy, cost } = await writeFinalCopy(client, ctx.db, ctx.db, {
+    path: en.path,
+    en: { sections: [bEn] },
+    ar: { sections: [bAr] },
+    enText: locale === "en" ? ownText : altText,
+    arText: locale === "ar" ? ownText : altText
   });
-  const text3 = await res.text();
-  if (!res.ok) {
-    let message = text3.slice(0, 300);
-    try {
-      message = JSON.parse(text3).message ?? message;
-    } catch {
-    }
-    throw new GitHubApiError(res.status, `GitHub ${res.status} ${method} ${path5.split("?")[0]}: ${message}`);
-  }
-  return text3 ? JSON.parse(text3) : void 0;
-}
-var encRef = (ref) => ref.split("/").map(encodeURIComponent).join("/");
-async function websiteRepo(env, fetchImpl = fetch, signal, profile = TOP_TIER_PROFILE) {
-  if (!PUBLISH_PROFILES.includes(profile)) throw new GitHubConfigError(`No publishing profile for ${profile.repo}`);
-  const { owner: REPO_OWNER, name: REPO_NAME } = repoParts(profile);
-  const cfg = githubConfigFromEnv(env);
-  const { token } = await gh(
-    fetchImpl,
-    appJwt(cfg),
-    "POST",
-    `/app/installations/${encodeURIComponent(cfg.installationId)}/access_tokens`,
-    { repositories: [REPO_NAME], permissions: { contents: "write", pull_requests: "write" } },
-    signal
-  );
-  const repo = `/repos/${REPO_OWNER}/${REPO_NAME}`;
-  const call = (method, path5, body) => gh(fetchImpl, token, method, `${repo}${path5}`, body, signal);
-  return {
-    async branchSha(branch) {
-      try {
-        return (await call("GET", `/git/ref/heads/${encodeURIComponent(branch)}`)).object.sha;
-      } catch (e) {
-        if (e instanceof GitHubApiError && e.status === 404) return null;
-        throw e;
-      }
-    },
-    async createBranch(branch, fromSha) {
-      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
-      await call("POST", "/git/refs", { ref: `refs/heads/${branch}`, sha: fromSha });
-    },
-    /** File text and blob sha on a branch, or null if the file does not exist. Files over 1 MB are read raw. */
-    async readFile(path5, ref) {
-      try {
-        const f = await call("GET", `/contents/${path5}?ref=${encodeURIComponent(ref)}`);
-        if (f.encoding === "base64") return { text: Buffer.from(f.content, "base64").toString("utf8"), sha: f.sha };
-        const res = await fetchImpl(`${API2}${repo}/contents/${path5}?ref=${encodeURIComponent(ref)}`, {
-          headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github.raw", "x-github-api-version": "2022-11-28", "user-agent": "TopTierSEO-Dashboard" },
-          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6e4)]) : AbortSignal.timeout(6e4)
-        });
-        if (!res.ok) throw new GitHubApiError(res.status, `GitHub ${res.status} GET /contents/${path5} (raw)`);
-        return { text: await res.text(), sha: f.sha };
-      } catch (e) {
-        if (e instanceof GitHubApiError && e.status === 404) return null;
-        throw e;
-      }
-    },
-    /** Paths of the files directly inside the given folders on a branch (with `deep`, in their sub-folders too). */
-    async listFiles(ref, folders, deep = false) {
-      const tree = await call("GET", `/git/trees/${encodeURIComponent(ref)}?recursive=1`);
-      return tree.tree.filter((t) => t.type === "blob" && folders.some((f) => t.path.startsWith(`${f}/`) && (deep || !t.path.slice(f.length + 1).includes("/")))).map((t) => t.path);
-    },
-    async writeFile(path5, branch, text3, message, sha) {
-      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
-      await call("PUT", `/contents/${path5}`, { message, branch, content: Buffer.from(text3, "utf8").toString("base64"), ...sha ? { sha } : {} });
-    },
-    async openPull(head3, title, body) {
-      const existing = await call("GET", `/pulls?state=open&head=${encodeURIComponent(`${REPO_OWNER}:${head3}`)}`);
-      if (existing.length) return existing[0];
-      return call("POST", "/pulls", { title, head: head3, base: BASE_BRANCH, body, maintainer_can_modify: true });
-    },
-    getPull: (n) => call("GET", `/pulls/${n}`),
-    /** Commits on `head` that are not on `base` (oldest first), with who made them. */
-    async branchCommits(base, head3) {
-      const r = await call(
-        "GET",
-        `/compare/${encRef(base)}...${encRef(head3)}`
-      );
-      return r.commits.map((c) => ({ sha: c.sha, merge: c.parents.length > 1, login: c.author?.login ?? null, bot: c.author?.type === "Bot", message: c.commit.message.split("\n")[0] }));
-    },
-    /** Points a dashboard branch at another commit (force). Never main. */
-    async resetBranch(branch, sha) {
-      if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
-      await call("PATCH", `/git/refs/heads/${encRef(branch)}`, { sha, force: true });
-    },
-    /** The checks (GitHub Actions jobs) on a commit. Needs the App's "Checks: Read-only" permission. */
-    async checkRuns(sha) {
-      return (await call("GET", `/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`)).check_runs;
-    },
-    /** Merges a pull request, only if its head is still `sha` (so nothing pushed after the checks gets merged unchecked). */
-    async mergePull(n, sha, title) {
-      await call("PUT", `/pulls/${n}/merge`, { sha, merge_method: "merge", commit_title: title });
-    }
-  };
+  const [sEn, sAr] = [copy.en[0], copy.ar[0]];
+  const own2 = locale === "ar" ? sAr : sEn;
+  if (!hasQueryWords(`${own2.heading} ${own2.paragraphs.join(" ")}`, query)) return { skipped: "the section does not use the search's words", cost };
+  const out = changes.map((c) => {
+    const added = c.locale === "en" ? sEn : sAr, earlier = c.locale === "en" ? have.en : have.ar;
+    return { ...c, current: { ...c.current, sections: earlier }, proposed: { ...c.proposed, sections: [...earlier, { heading: added.heading, paragraphs: added.paragraphs }] } };
+  });
+  const after2 = parseOverrides(applyOverrides(serializeOverrides(table), out, "check"));
+  const repeated = repeatedSentences(after2, out.map((c) => c.path));
+  if (repeated.length) return { skipped: `a sentence repeats another page (${repeated[0]})`, cost };
+  return { changes: out, heading: own2.heading, cost };
 }
 
 // src/lib/audit/analyze.ts

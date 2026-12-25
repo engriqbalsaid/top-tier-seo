@@ -8,21 +8,25 @@
 //     Cannibalization page: the automation picks the main page (the search's target page in Keywords, else the page
 //     Google already prefers), links the competing pages to it and gives them refocused titles (English + Arabic).
 //     Searches with duplicate pages (they need a 301 and a merge) or a fix in the last month are left alone.
-// With "Work through SEO opportunities" on (the default), up to half of the night's pages go first to the best open
-// SEO opportunities (band A: page 1 without clicks; band B: page 2), with the search given to Claude, and strong
-// band B/C searches get internal-link suggestions that use their words, which step 2 then bundles.
+// With "Work through SEO opportunities" on (the default), the night's pages go first to the best open SEO opportunities,
+// following each one's recommended actions: band A (page 1 without clicks) gets a title and description that win the
+// click; band B (page 2) gets the search's words into the title and H1 when they are missing, and a new section that
+// answers the search when the page text never mentions it (service and sub-service pages, English + Arabic). Band B
+// and strong band C searches also get internal-link suggestions that use their words, which step 2 then bundles.
 // Pages whose old URLs still need consolidating (duplicate-pattern clusters) are skipped, and while a consolidation
 // change is open the automation works in draft mode.
 // In "draft" mode the changes wait in the Approval center for an admin. In "auto" mode the automation approves them
 // itself (the database allows that only for changes it wrote); the change_requests job then opens the pull request and
 // merges it once every check on it has passed, and verifies the live pages.
 import { AiConfigError, BudgetExceededError, claudeClient } from "@/lib/ai/claude";
-import { writeDraft, type DraftInput } from "@/lib/ai/drafts";
+import { writeDraft, writeFinalCopy, type Draft, type DraftInput } from "@/lib/ai/drafts";
 import { priorityPages, promptStatuses } from "@/lib/ai/visibility-targets";
 import { AUTOMATION_USER } from "@/lib/automation/constants";
 import { buildLinkChanges, buildMetaChanges } from "@/lib/changes/build";
 import { linkProblems } from "@/lib/changes/links";
-import { metaProblems } from "@/lib/changes/meta";
+import { BODY_PAGE_TYPES, SECTIONS_MAX, applyOverrides, metaProblems, overrideKey, parseOverrides, repeatedSentences, serializeOverrides, type MetaChange, type OverrideTable } from "@/lib/changes/meta";
+import { supports, TOP_TIER_PROFILE, type PublishProfile } from "@/lib/changes/profiles";
+import { BASE_BRANCH, websiteRepo } from "@/lib/github/app";
 import { periodRange } from "@/lib/periods";
 import { MAX_REFOCUS, findAnchor, hasQueryWords } from "@/lib/seo/cannibalization";
 import { FIX_PAGE_COLS, GSC_SETTLE_DAYS, choosePrimary, draftCannibalizationFix, fixOnItsWay, pickCannibalization, type Candidate, type FixPage } from "@/lib/seo/cannibalization-fix";
@@ -30,48 +34,62 @@ import { duplicatePairs, loadDupPages } from "@/lib/seo/duplicates";
 import { buildCtrCurve, buildOpportunities, type Opportunity, type OpportunityRow } from "@/lib/seo/opportunities";
 import { pagesNeedingConsolidation } from "@/lib/seo/url-clusters";
 import { loadClusters } from "@/lib/seo/url-clusters-data";
-import { canPublish, runnerSite } from "../sites";
+import { canPublish, publishProfile, runnerSite } from "../sites";
 import type { TaskContext, TaskHandler } from "../tasks";
 
 /** Checks a new title, description and H1 can fix (the others need body text changes, which stay with people). */
 export const META_FIXABLE = new Set(["focus_not_in_title", "focus_not_in_meta", "focus_not_in_h1", "title_length", "meta_length", "low_ctr"]);
 const RECENT_DAYS = 30;                 // never change the same page twice within a month
 const OPEN = ["draft", "pending_approval", "approved", "pr_opened", "merged"];
-const LINKS_PER_NIGHT = 5;
+const LINKS_PER_NIGHT = 10;
 
-const OPP_MIN_IMPRESSIONS = 50;         // over 3 months: less is too little evidence to rewrite a title for
-const OPP_LINK_TARGETS = 2;             // opportunities that get link suggestions per night
-const OPP_LINKS_EACH = 2;               // link suggestions per opportunity
+const OPP_MIN_IMPRESSIONS = 50;         // over 3 months: less is too little evidence to rewrite a band A title for
+const OPP_MIN_IMPRESSIONS_B = 10;       // band B: every page-2 search the Opportunities page lists (10+ impressions)
+const OPP_LINK_TARGETS = 6;             // opportunities that get link suggestions per night
+const OPP_LINKS_EACH = 3;               // link suggestions per opportunity
 const LINK_SOURCE_TYPES = ["service", "sub_service", "service_area", "area", "blog", "home"];
 
 export const CANNIBAL_PER_NIGHT = 3;          // searches fixed per night
 const CANNIBAL_REFOCUS_PER_NIGHT = 3;         // competing pages given a new title per night (about a minute of AI each)
 export const CANNIBAL_TITLE = "Auto cannibalization fix";
 
+/** Whether a page can take a new section (page copy) on this website. */
+export function canAddSection(profile: PublishProfile | null, pageType: string | null): boolean {
+  return supports(profile ?? TOP_TIER_PROFILE, "page_copy") && (BODY_PAGE_TYPES as readonly string[]).includes(pageType ?? "");
+}
+
 /**
- * Opportunities a new title can help tonight: open (status "new"), band A (page 1, no clicks) or band B (page 2) with the
- * search's words missing from the title or H1, a real service lead, enough impressions, one per page, best first.
+ * Opportunities a page change can help tonight: open (status "new"), a real service lead, one per page, best first.
+ * Band A (page 1, no clicks) with enough impressions; band B (page 2) when the search's words are missing from the
+ * title or H1, or from the text of a page that can take a new section.
  */
-export function pickOpportunities(list: Opportunity[], exclude: ReadonlySet<string>, n: number): Opportunity[] {
+export function pickOpportunities(list: Opportunity[], exclude: ReadonlySet<string>, n: number, profile: PublishProfile | null = null): Opportunity[] {
   const seen = new Set<string>();
   const out: Opportunity[] = [];
   for (const o of [...list].sort((a, b) => b.priority - a.priority || b.impressions - a.impressions)) {
     if (out.length >= n) break;
     if (o.status !== "new" || !o.page_id || exclude.has(o.page_id) || seen.has(o.page_id)) continue;
-    if (o.relevance === "low" || o.intent === "navigational" || o.impressions < OPP_MIN_IMPRESSIONS) continue;
-    if (!(o.band === "A" || (o.band === "B" && (o.in_title === false || o.in_h1 === false)))) continue;
+    if (o.relevance === "low" || o.intent === "navigational") continue;
+    if (o.impressions < (o.band === "B" ? OPP_MIN_IMPRESSIONS_B : OPP_MIN_IMPRESSIONS)) continue;
+    if (!(o.band === "A" || (o.band === "B" && (o.in_title === false || o.in_h1 === false || (o.in_text === false && canAddSection(profile, o.page_type)))))) continue;
     seen.add(o.page_id);
     out.push(o);
   }
   return out;
 }
 
-/** Strong page 2–5 searches whose page already covers the topic: they need authority (internal links), not new words. */
+/**
+ * Searches that need authority (internal links): every page-2 search that is a real lead (band B, high or medium
+ * relevance) and strong page 3-5 searches (band C, high relevance), 2+ words, one per page, best first.
+ */
 export function pickLinkOpportunities(list: Opportunity[], n: number): Opportunity[] {
   const seen = new Set<string>();
   return [...list].sort((a, b) => b.priority - a.priority)
-    .filter((o) => o.status === "new" && o.page_id && (o.band === "B" || o.band === "C") && o.relevance === "high"
-      && o.impressions >= OPP_MIN_IMPRESSIONS && o.query.trim().split(/\s+/).length >= 2
+    // open, or in progress for another reason (a new title): each search gets its links once
+    .filter((o) => (o.status === "new" || (o.status === "in_progress" && !/internal link/.test(o.status_note ?? ""))) && o.page_id
+      && ((o.band === "B" && o.relevance !== "low" && o.impressions >= OPP_MIN_IMPRESSIONS_B)
+        || (o.band === "C" && o.relevance === "high" && o.impressions >= OPP_MIN_IMPRESSIONS))
+      && o.intent !== "navigational" && o.query.trim().split(/\s+/).length >= 2
       && !seen.has(o.page_id) && !!seen.add(o.page_id))
     .slice(0, n);
 }
@@ -131,7 +149,7 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   const daily = Number(s?.automation_daily_pages ?? 5), threshold = Number(s?.automation_score_threshold ?? 85);
   const errors: { step: string; message: string }[] = [];
   const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, opportunity_titles: 0, opportunity_link_suggestions: 0, skipped: 0, links: 0, cost_usd: 0, cluster_pages_skipped: 0, duplicate_pages_skipped: 0,
-    cannibalization_searches: 0, cannibalization_changes: 0 };
+    opportunity_sections: 0, cannibalization_searches: 0, cannibalization_changes: 0 };
   const opportunitiesOn = s?.automation_opportunities !== false;
   let aiPriority = new Map<string, string[]>();
   try { aiPriority = priorityPages(await promptStatuses(ctx.db)); } catch (e) { errors.push({ step: "ai_questions", message: (e as Error).message }); }
@@ -161,6 +179,22 @@ export const autoOptimize: TaskHandler = async (ctx) => {
     if (consolidating && mode === "auto") mode = "draft";
   } catch (e) { errors.push({ step: "clusters", message: (e as Error).message }); }
 
+  let site: Awaited<ReturnType<typeof runnerSite>> = null;
+  try { site = await runnerSite(ctx.db, ctx.siteId); } catch (e) { errors.push({ step: "site", message: (e as Error).message }); }
+  const profile = publishProfile(site);
+  // The website's seo-overrides.json, read once when a new section is written (a page's earlier sections must stay).
+  let overrides: Promise<OverrideTable | null> | null = null;
+  const getOverrides = () => (overrides ??= (async () => {
+    try {
+      const p = profile ?? TOP_TIER_PROFILE;
+      const f = await (await websiteRepo(ctx.env, ctx.fetch, ctx.signal, p)).readFile(p.overridesFile, BASE_BRANCH);
+      return f ? parseOverrides(f.text) : {};
+    } catch (e) {
+      errors.push({ step: "overrides", message: `New sections skipped: cannot read the website's overrides file (${(e as Error).message})` });
+      return null;
+    }
+  })());
+
   let client: ReturnType<typeof claudeClient> | null = null;
   let clientProblem: string | undefined;
   try { client = claudeClient(ctx.env, ctx.fetch); } catch (e) {
@@ -186,61 +220,87 @@ export const autoOptimize: TaskHandler = async (ctx) => {
         buildCtrCurve((Array.isArray(ctr) ? ctr : []) as { pos: number; clicks: number; impressions: number }[]), days);
     } catch (e) { errors.push({ step: "opportunities", message: (e as Error).message }); }
   }
-  const setOpportunity = (o: Opportunity, note: string) => ctx.db.from("seo_opportunity_status")
-    .upsert({ query_id: o.query_id, status: "in_progress", note: note.slice(0, 500), updated_by: null }, { onConflict: "company_id,query_id" });
+  // notes add up: a search can get a new title and its internal links (on the same night or later)
+  const notes = new Map<string, string>();
+  const setOpportunity = (o: Opportunity, note: string) => {
+    const before = notes.get(o.query_id) ?? (o.status === "in_progress" ? o.status_note ?? "" : "");
+    const full = before ? `${before}; ${note}` : note;
+    notes.set(o.query_id, full);
+    return ctx.db.from("seo_opportunity_status")
+      .upsert({ query_id: o.query_id, status: "in_progress", note: full.slice(0, 500), updated_by: null }, { onConflict: "company_id,query_id" });
+  };
 
   if (client && last && remaining > 0 && opportunities.length) {
     const r = periodRange("3m", last);
-    let budget = Math.min(remaining, Math.ceil(daily / 2));
-    for (const o of pickOpportunities(opportunities, exclude, budget * 2)) {
+    // SEO opportunities come first and may use the whole night: they are searches Google already shows the site for
+    let budget = remaining;
+    for (const o of pickOpportunities(opportunities, exclude, budget * 2, profile)) {
       if (budget <= 0 || ctx.signal.aborted) break;
       counts.pages_checked++;
       const { data: page } = await ctx.db.from("seo_pages").select("id, url, path, locale, page_type, title, meta_description, h1, word_count, alternate_page_id")
         .eq("id", o.page_id!).maybeSingle();
       if (!page?.alternate_page_id || exclude.has(page.alternate_page_id)) { counts.skipped++; continue; }
-      const [{ data: content }, { data: queries }, { data: alt }] = await Promise.all([
+      const [{ data: content }, { data: queries }, { data: alt }, { data: altContent }] = await Promise.all([
         ctx.db.from("page_content").select("text, headings").eq("page_id", page.id).maybeSingle(),
         ctx.db.rpc("content_page_queries", { p_page_id: page.id, p_from: r.from, p_to: r.to }),
-        ctx.db.from("seo_pages").select("path").eq("id", page.alternate_page_id).maybeSingle(),
+        ctx.db.from("seo_pages").select("path, page_type").eq("id", page.alternate_page_id).maybeSingle(),
+        ctx.db.from("page_content").select("text").eq("page_id", page.alternate_page_id).maybeSingle(),
       ]);
       if (!content?.text) { counts.skipped++; continue; }
       const band = o.band as "A" | "B";
+      const fixTitle = band === "A" || o.in_title === false || o.in_h1 === false;
+      const wantSection = band === "B" && o.in_text === false && canAddSection(profile, page.page_type);
       const input: DraftInput = { page, alternatePath: alt?.path ?? null, headings: (content.headings ?? []) as DraftInput["headings"], text: content.text,
         queries: (queries ?? []) as DraftInput["queries"], failedChecks: [],
-        opportunity: { query: o.query, band, position: Number(o.avg_position), impressions: o.impressions, clicks: o.clicks } };
+        opportunity: { query: o.query, band, position: Number(o.avg_position), impressions: o.impressions, clicks: o.clicks, ...(wantSection ? { addSection: true } : {}) } };
       budget--; remaining--;
       try {
         const { draft, cost, model } = await writeDraft(client, ctx.db, ctx.db, input);
         counts.cost_usd += cost;
         const own = page.locale === "ar" ? draft.ar : draft.en;
-        if (!hasQueryWords(own.title, o.query)) {   // the point of the change is the search: never file a title without it
+        const titleOk = hasQueryWords(own.title, o.query);
+        if (fixTitle && !titleOk && !wantSection) {   // the point of the change is the search: never file a title without it
           counts.skipped++;
           await log(ctx, "automation.skipped", null, { page: page.path, query: o.query, problems: ["the new title does not use the search's words"] });
           continue;
         }
+        const useTitle = fixTitle && titleOk;
         const { data: savedDraft } = await ctx.db.from("content_drafts").insert({ page_id: page.id, focus_query: draft.focus_query, rationale: draft.rationale,
           en: draft.en, ar: draft.ar, model, cost_usd: cost, created_by: null }).select("id").maybeSingle();
-        const withH1 = band === "B" && o.in_h1 === false;
-        const built = await buildMetaChanges(ctx.db, page.id, {
-          en: { title: draft.en.title, description: draft.en.meta_description, ...(withH1 ? { h1: draft.en.h1 } : {}) },
-          ar: { title: draft.ar.title, description: draft.ar.meta_description, ...(withH1 ? { h1: draft.ar.h1 } : {}) } });
+        const withH1 = useTitle && band === "B" && o.in_h1 === false;
+        const written = {
+          en: useTitle ? { title: draft.en.title, description: draft.en.meta_description, ...(withH1 ? { h1: draft.en.h1 } : {}) } : { title: "", description: "" },
+          ar: useTitle ? { title: draft.ar.title, description: draft.ar.meta_description, ...(withH1 ? { h1: draft.ar.h1 } : {}) } : { title: "", description: "" },
+        };
+        let built = await buildMetaChanges(ctx.db, page.id, written, profile ?? undefined);
         if ("error" in built) { counts.skipped++; errors.push({ step: page.path, message: built.error }); continue; }
-        const problems = metaProblems(built.changes);
+        // band B, page text silent on the search: one new section (English + Arabic) after the page's own sections
+        let sectionNote: string | null = null;
+        if (wantSection) {
+          const added = await newSection(ctx, client, getOverrides, built.changes, draft, o.query, page.locale, content.text, altContent?.text ?? "");
+          counts.cost_usd += added.cost;
+          if ("changes" in added) { built = { ...built, changes: added.changes }; sectionNote = added.heading; }
+          else await log(ctx, "automation.section_skipped", null, { page: page.path, query: o.query, reason: added.skipped });
+        }
+        if (!useTitle && !sectionNote) { counts.skipped++; continue; }
+        const problems = metaProblems(built.changes, profile ?? undefined);
         if (problems.length) { counts.skipped++; await log(ctx, "automation.skipped", null, { page: page.path, query: o.query, problems }); continue; }
         const evidence = `Search Console (last 3 months): "${o.query}" — ${o.impressions} impressions, ${o.clicks} clicks, average position ${o.avg_position}` +
           ` (band ${band}: ${band === "A" ? "page 1 without clicks" : "page 2"}). Estimate, not a measurement: about ${Math.round(o.estClicks28d)} more clicks per 28 days at position ${o.targetPosition}.`;
+        const what = [useTitle && (withH1 ? "title, description and H1" : "title and description"), sectionNote && "a new section"].filter(Boolean).join(" and ");
         const { data: cr, error } = await ctx.db.from("change_requests").insert({
-          kind: "meta", title: `Auto: title, description${withH1 ? " and H1" : ""} for ${built.enPath}`.replace(", description for", " and description for") + ` (search: "${o.query}")`,
+          kind: "meta", title: `Auto: ${what} for ${built.enPath} (search: "${o.query}")`,
           source: "ai", created_by: AUTOMATION_USER,
-          reason: `${draft.rationale}\n\nWritten automatically for an SEO opportunity. ${evidence}`.slice(0, 4000),
+          reason: `${draft.rationale}\n\nWritten automatically for an SEO opportunity. ${evidence}${sectionNote ? `\nThe page text did not mention the search, so a section answering it was added: "${sectionNote}".` : ""}`.slice(0, 4000),
           page_id: built.mainPageId, changes: built.changes, content_draft_id: savedDraft?.id ?? null,
         }).select("id").single();
         if (error) { counts.skipped++; if (error.code !== "23505") errors.push({ step: page.path, message: error.message }); continue; }
         await advance(ctx, cr.id, mode, `Written automatically for the search "${o.query}" (band ${band})`);
         exclude.add(page.id); exclude.add(page.alternate_page_id);
-        await setOpportunity(o, `Automation: title change ${cr.id}`);
+        await setOpportunity(o, `Automation: ${what} (change ${cr.id})`);
         counts.title_changes++; counts.opportunity_titles++;
-        await log(ctx, "automation.opportunity_title", cr.id, { page: built.enPath, query: o.query, band, mode, cost_usd: Math.round(cost * 10000) / 10000 });
+        if (sectionNote) counts.opportunity_sections++;
+        await log(ctx, "automation.opportunity_title", cr.id, { page: built.enPath, query: o.query, band, mode, title: useTitle, section: sectionNote, cost_usd: Math.round(cost * 10000) / 10000 });
       } catch (e) {
         if (e instanceof BudgetExceededError) { errors.push({ step: "budget", message: e.message }); break; }
         if (ctx.signal.aborted) break;
@@ -379,7 +439,7 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   // ---------------------------------------------------------------- 3. cannibalization
   if (last && !ctx.signal.aborted) {
     try {
-      if (canPublish(await runnerSite(ctx.db, ctx.siteId), "cannibalization")) {
+      if (canPublish(site, "cannibalization")) {
         await fixCannibalizationTonight(ctx, { mode, last, client, clientProblem, exclude, clusterPages, counts, errors });
       }
     } catch (e) { errors.push({ step: "cannibalization", message: (e as Error).message }); }
@@ -388,7 +448,7 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   counts.cost_usd = Math.round(counts.cost_usd * 10000) / 10000;
   const what = mode === "auto" ? "approved automatically; pull requests open and merge once the website's checks pass"
     : consolidating && setting === "auto" ? "waiting for approval (draft mode while a URL consolidation is open)" : "waiting for approval";
-  const summary = `${counts.title_changes} title/description change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities)` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""}, ${counts.links} link(s)` +
+  const summary = `${counts.title_changes} page change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities${counts.opportunity_sections ? `, ${counts.opportunity_sections} with a new section` : ""})` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""}, ${counts.links} link(s)` +
     ` and ${counts.cannibalization_changes} cannibalization change(s) for ${counts.cannibalization_searches} search(es) ${what}` +
     `${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last ? "; no Search Console data yet" : ""}`;
   const did = counts.title_changes + counts.links + counts.cannibalization_changes > 0;
@@ -471,4 +531,38 @@ async function fixCannibalizationTonight(ctx: TaskContext, st: CannibalState) {
       change_requests: res.crIds, mode: st.mode, notes: res.notes, cost_usd: Math.round(res.costUsd * 10000) / 10000 });
     if (res.budgetExceeded) { st.errors.push({ step: "budget", message: "The monthly AI budget is used up." }); break; }
   }
+}
+
+type SectionResult = { changes: MetaChange[]; heading: string; cost: number } | { skipped: string; cost: number };
+
+/**
+ * One new section (English + Arabic) that answers a page-2 search the page text never mentions: Claude's brief from the
+ * draft is written as finished copy from the page's own text, then added after the sections earlier changes put on the
+ * page. Skipped (with the reason) when the copy leaves out the search, the page already has the most sections the
+ * website takes, or a sentence repeats another page's.
+ */
+async function newSection(ctx: TaskContext, client: ReturnType<typeof claudeClient>, getOverrides: () => Promise<OverrideTable | null>,
+  changes: MetaChange[], draft: Draft, query: string, locale: string, ownText: string, altText: string): Promise<SectionResult> {
+  const [bEn, bAr] = [draft.en.sections[0], draft.ar.sections[0]];
+  if (!bEn || !bAr) return { skipped: "the draft has no section", cost: 0 };
+  const table = await getOverrides();
+  if (!table) return { skipped: "the website's overrides file could not be read", cost: 0 };
+  const en = changes.find((c) => c.locale === "en"), ar = changes.find((c) => c.locale === "ar");
+  if (!en || !ar) return { skipped: "English and Arabic pages are needed", cost: 0 };
+  const have = { en: table[overrideKey(en.path)]?.sections ?? [], ar: table[overrideKey(ar.path)]?.sections ?? [] };
+  if (have.en.length !== have.ar.length) return { skipped: "the English and Arabic pages have a different number of added sections", cost: 0 };
+  if (have.en.length >= SECTIONS_MAX) return { skipped: `the page already has ${SECTIONS_MAX} added sections`, cost: 0 };
+  const { copy, cost } = await writeFinalCopy(client, ctx.db, ctx.db, { path: en.path, en: { sections: [bEn] }, ar: { sections: [bAr] },
+    enText: locale === "en" ? ownText : altText, arText: locale === "ar" ? ownText : altText });
+  const [sEn, sAr] = [copy.en[0], copy.ar[0]];
+  const own = locale === "ar" ? sAr : sEn;
+  if (!hasQueryWords(`${own.heading} ${own.paragraphs.join(" ")}`, query)) return { skipped: "the section does not use the search's words", cost };
+  const out = changes.map((c) => {
+    const added = c.locale === "en" ? sEn : sAr, earlier = c.locale === "en" ? have.en : have.ar;
+    return { ...c, current: { ...c.current, sections: earlier }, proposed: { ...c.proposed, sections: [...earlier, { heading: added.heading, paragraphs: added.paragraphs }] } };
+  });
+  const after = parseOverrides(applyOverrides(serializeOverrides(table), out, "check"));
+  const repeated = repeatedSentences(after, out.map((c) => c.path));
+  if (repeated.length) return { skipped: `a sentence repeats another page (${repeated[0]})`, cost };
+  return { changes: out, heading: own.heading, cost };
 }
