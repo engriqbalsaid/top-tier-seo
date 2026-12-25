@@ -131124,6 +131124,8 @@ var OPEN = ["draft", "pending_approval", "approved", "pr_opened", "merged"];
 var LINKS_PER_NIGHT = 10;
 var OPP_MIN_IMPRESSIONS = 50;
 var OPP_MIN_IMPRESSIONS_B = 10;
+var OPP_PARALLEL = 5;
+var OPP_STEP_MINUTES = 16;
 var OPP_LINK_TARGETS = 6;
 var OPP_LINKS_EACH = 3;
 var LINK_SOURCE_TYPES = ["service", "sub_service", "service_area", "area", "blog", "home"];
@@ -131286,15 +131288,17 @@ var autoOptimize = async (ctx) => {
   };
   if (client && last2 && remaining > 0 && opportunities.length) {
     const r = periodRange("3m", last2);
-    let budget = remaining;
-    for (const o of pickOpportunities(opportunities, exclude, budget * 2, profile)) {
-      if (budget <= 0 || ctx.signal.aborted) break;
+    let budget = remaining, stop = false;
+    const queue = pickOpportunities(opportunities, exclude, budget * 2, profile);
+    const stopAt = Date.now() + OPP_STEP_MINUTES * 6e4;
+    const one = async (o) => {
       counts.pages_checked++;
       const { data: page } = await ctx.db.from("seo_pages").select("id, url, path, locale, page_type, title, meta_description, h1, word_count, alternate_page_id").eq("id", o.page_id).maybeSingle();
       if (!page?.alternate_page_id || exclude.has(page.alternate_page_id)) {
         counts.skipped++;
-        continue;
+        return false;
       }
+      exclude.add(page.alternate_page_id);
       const [{ data: content }, { data: queries }, { data: alt }, { data: altContent }] = await Promise.all([
         ctx.db.from("page_content").select("text, headings").eq("page_id", page.id).maybeSingle(),
         ctx.db.rpc("content_page_queries", { p_page_id: page.id, p_from: r.from, p_to: r.to }),
@@ -131303,7 +131307,8 @@ var autoOptimize = async (ctx) => {
       ]);
       if (!content?.text) {
         counts.skipped++;
-        continue;
+        exclude.delete(page.alternate_page_id);
+        return false;
       }
       const band = o.band;
       const fixTitle = band === "A" || o.in_title === false || o.in_h1 === false;
@@ -131317,8 +131322,6 @@ var autoOptimize = async (ctx) => {
         failedChecks: [],
         opportunity: { query: o.query, band, position: Number(o.avg_position), impressions: o.impressions, clicks: o.clicks, ...wantSection ? { addSection: true } : {} }
       };
-      budget--;
-      remaining--;
       try {
         const { draft, cost, model } = await writeDraft(client, ctx.db, ctx.db, input2);
         counts.cost_usd += cost;
@@ -131327,7 +131330,7 @@ var autoOptimize = async (ctx) => {
         if (fixTitle && !titleOk && !wantSection) {
           counts.skipped++;
           await log(ctx, "automation.skipped", null, { page: page.path, query: o.query, problems: ["the new title does not use the search's words"] });
-          continue;
+          return true;
         }
         const useTitle = fixTitle && titleOk;
         const { data: savedDraft } = await ctx.db.from("content_drafts").insert({
@@ -131349,7 +131352,7 @@ var autoOptimize = async (ctx) => {
         if ("error" in built) {
           counts.skipped++;
           errors2.push({ step: page.path, message: built.error });
-          continue;
+          return true;
         }
         let sectionNote = null;
         if (wantSection) {
@@ -131362,13 +131365,13 @@ var autoOptimize = async (ctx) => {
         }
         if (!useTitle && !sectionNote) {
           counts.skipped++;
-          continue;
+          return true;
         }
         const problems = metaProblems(built.changes, profile ?? void 0);
         if (problems.length) {
           counts.skipped++;
           await log(ctx, "automation.skipped", null, { page: page.path, query: o.query, problems });
-          continue;
+          return true;
         }
         const evidence = `Search Console (last 3 months): "${o.query}" \u2014 ${o.impressions} impressions, ${o.clicks} clicks, average position ${o.avg_position} (band ${band}: ${band === "A" ? "page 1 without clicks" : "page 2"}). Estimate, not a measurement: about ${Math.round(o.estClicks28d)} more clicks per 28 days at position ${o.targetPosition}.`;
         const what2 = [useTitle && (withH1 ? "title, description and H1" : "title and description"), sectionNote && "a new section"].filter(Boolean).join(" and ");
@@ -131388,7 +131391,7 @@ The page text did not mention the search, so a section answering it was added: "
         if (error62) {
           counts.skipped++;
           if (error62.code !== "23505") errors2.push({ step: page.path, message: error62.message });
-          continue;
+          return true;
         }
         await advance(ctx, cr.id, mode, `Written automatically for the search "${o.query}" (band ${band})`);
         exclude.add(page.id);
@@ -131400,14 +131403,33 @@ The page text did not mention the search, so a section answering it was added: "
         await log(ctx, "automation.opportunity_title", cr.id, { page: built.enPath, query: o.query, band, mode, title: useTitle, section: sectionNote, cost_usd: Math.round(cost * 1e4) / 1e4 });
       } catch (e) {
         if (e instanceof BudgetExceededError) {
-          errors2.push({ step: "budget", message: e.message });
-          break;
+          if (!stop) errors2.push({ step: "budget", message: e.message });
+          stop = true;
+          return true;
         }
-        if (ctx.signal.aborted) break;
+        if (ctx.signal.aborted) return true;
         counts.skipped++;
         errors2.push({ step: page.path, message: e.message });
       }
-    }
+      return true;
+    };
+    const worker = async () => {
+      while (!stop && queue.length && budget > 0 && !ctx.signal.aborted && Date.now() < stopAt) {
+        const o = queue.shift();
+        if (exclude.has(o.page_id)) continue;
+        exclude.add(o.page_id);
+        budget--;
+        remaining--;
+        const used = await one(o);
+        if (!used) {
+          budget++;
+          remaining++;
+          exclude.delete(o.page_id);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: OPP_PARALLEL }, worker));
+    if (queue.length && budget > 0 && Date.now() >= stopAt) errors2.push({ step: "opportunities", message: `Stopped after ${OPP_STEP_MINUTES} minutes to leave time for links and cannibalization; the rest are picked up next night` });
   }
   if (client && last2 && remaining > 0) {
     const r = periodRange("3m", last2);

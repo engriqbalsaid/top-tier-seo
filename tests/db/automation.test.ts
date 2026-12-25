@@ -27,6 +27,14 @@ describe("automation", () => {
     expect(await q("select enabled, module from public.scheduled_tasks where company_id = public.default_company_id() and task_key = 'auto_optimize'")).toEqual([{ enabled: false, module: "automation" }]);
   });
 
+  it("allows 1 to 50 pages a night", async () => {
+    await q("update public.seo_settings set automation_daily_pages = 50");
+    expect((await q<{ automation_daily_pages: number }>("select automation_daily_pages from public.seo_settings"))[0].automation_daily_pages).toBe(50);
+    await expect(q("update public.seo_settings set automation_daily_pages = 51")).rejects.toThrow(/automation_daily_pages_check/);
+    await expect(q("update public.seo_settings set automation_daily_pages = 0")).rejects.toThrow(/automation_daily_pages_check/);
+    await q("update public.seo_settings set automation_daily_pages = 5");
+  });
+
   it("works through SEO opportunities by default", async () => {
     expect(await q("select automation_opportunities from public.seo_settings where company_id = public.default_company_id()")).toEqual([{ automation_opportunities: true }]);
   });

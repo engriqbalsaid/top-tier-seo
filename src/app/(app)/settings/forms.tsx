@@ -175,8 +175,8 @@ export function AutomationForm({ values, canEdit }: { values: AutomationValues; 
         ))}
       </fieldset>
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field name="automation_daily_pages" label="Pages per night" type="number" min={1} max={20} step="1" defaultValue={values.automation_daily_pages}
-          hint="About $0.10–0.30 of AI each, within the monthly AI budget" error={e.automation_daily_pages} disabled={!canEdit} />
+        <Field name="automation_daily_pages" label="Pages per night" type="number" min={1} max={50} step="1" defaultValue={values.automation_daily_pages}
+          hint="1–50. About $0.10–0.40 of AI each, within the monthly AI budget" error={e.automation_daily_pages} disabled={!canEdit} />
         <Field name="automation_score_threshold" label="Fix pages scoring below" type="number" min={50} max={100} step="1" defaultValue={values.automation_score_threshold}
           hint="Content optimisation score" error={e.automation_score_threshold} disabled={!canEdit} />
       </div>

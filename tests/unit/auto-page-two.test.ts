@@ -43,7 +43,9 @@ const EARLIER = {
   ar: { heading: "صيانة مكيفات الفلل", paragraphs: ["غالباً ما تحتوي الفلل على عدة وحدات سبليت ونظام مخفي، لذلك تشمل زيارة الصيانة كل الوحدات الداخلية والخارجية وخطوط التصريف."] },
 };
 
-function setup(o: { mode?: string; overrides?: Record<string, unknown> | null; section?: typeof SECTION; opps?: OpportunityRow[]; noGitHub?: boolean } = {}) {
+function setup(o: { mode?: string; overrides?: Record<string, unknown> | null; section?: typeof SECTION; opps?: OpportunityRow[]; noGitHub?: boolean;
+  daily?: number; pages?: Record<string, ReturnType<typeof pg>> } = {}) {
+  const pages = { ...PAGES, ...o.pages };
   const ops: { table: string; op: string; payload: unknown }[] = [];
   let crN = 0;
   const chain = (table: string) => {
@@ -61,10 +63,10 @@ function setup(o: { mode?: string; overrides?: Record<string, unknown> | null; s
         ops.push({ table, op, payload });
         return { data: table === "change_requests" && op === "insert" ? { id: `cr${++crN}` } : op === "insert" ? { id: `${table}-1` } : null, error: null };
       }
-      if (table === "seo_settings") return { data: { automation_mode: o.mode ?? "auto", automation_daily_pages: 5, automation_score_threshold: 85, automation_opportunities: true }, error: null };
+      if (table === "seo_settings") return { data: { automation_mode: o.mode ?? "auto", automation_daily_pages: o.daily ?? 5, automation_score_threshold: 85, automation_opportunities: true }, error: null };
       if (table === "companies") return { data: { id: "s", slug: "top-tier", name: "Top Tier", publishing_enabled: true, github_repo: "engriqbalsaid/top-tier" }, error: null };
-      if (table === "seo_pages" && typeof f.id === "string") return { data: PAGES[f.id] ?? null, error: null };
-      if (table === "page_content" && typeof f.page_id === "string") return { data: { text: f.page_id === "en1" ? "We service and repair split and ducted AC units in Dubai villas." : "نصلح المكيفات في دبي.", headings: [] }, error: null };
+      if (table === "seo_pages" && typeof f.id === "string") return { data: pages[f.id] ?? null, error: null };
+      if (table === "page_content" && typeof f.page_id === "string") return { data: { text: f.page_id.startsWith("en") ? "We service and repair split and ducted AC units in Dubai villas." : "نصلح المكيفات في دبي.", headings: [] }, error: null };
       return { data: single ? null : [], error: null };
     };
     c.maybeSingle = async () => data(true);
@@ -156,5 +158,23 @@ describe("auto_optimize: page-2 searches the page never mentions", () => {
     const { ctx, ops } = setup({ mode: "draft" });
     await autoOptimize(ctx);
     expect(ops.filter((x) => x.table === "change_requests" && x.op === "update").map((x) => (x.payload as { status: string }).status)).toEqual(["pending_approval"]);
+  });
+
+  it("works on several pages at once, but never more than tonight's pages, and never both languages of one page", async () => {
+    const more: Record<string, ReturnType<typeof pg>> = {};
+    for (let n = 2; n <= 9; n++) {
+      more[`en${n}`] = { ...PAGES.en1, id: `en${n}`, alternate_page_id: `ar${n}`, path: `${EN}-${n}`, url: `${SITE}${EN}-${n}` };
+      more[`ar${n}`] = { ...PAGES.ar1, id: `ar${n}`, alternate_page_id: `en${n}`, path: `${AR}-${n}`, url: `${SITE}${encodeURI(`${AR}-${n}`)}` };
+    }
+    const opps = [opp({ query_id: "q-ar1", page_id: "ar1", locale: "ar", impressions: 900 }), opp({ impressions: 800 }),   // the same page in both languages
+      ...Array.from({ length: 8 }, (_, i) => opp({ query_id: `q${i + 2}`, page_id: `en${i + 2}`, path: `${EN}-${i + 2}`, impressions: 100 - i }))];
+    const { ctx, ops } = setup({ daily: 4, pages: more, opps, overrides: {} });
+    const r = await autoOptimize(ctx);
+    const crs = metaCrs(ops);
+    expect(crs).toHaveLength(4);
+    const pairs = crs.map((c) => c.changes.find((x) => x.locale === "en")!.path);
+    expect(new Set(pairs).size).toBe(4);
+    expect(pairs.filter((x) => x === EN).length).toBeLessThanOrEqual(1);   // ar1 and en1 are one page: at most one change
+    expect(r.counts).toMatchObject({ opportunity_titles: 4 });
   });
 });

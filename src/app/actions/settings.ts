@@ -94,7 +94,7 @@ export async function runTaskNow(_: ActionState, formData: FormData): Promise<Ac
 
 const automationSchema = z.object({
   automation_mode: z.enum(["off", "draft", "auto"]),
-  automation_daily_pages: z.coerce.number().int().min(1, "At least 1").max(20, "At most 20"),
+  automation_daily_pages: z.coerce.number().int().min(1, "At least 1").max(50, "At most 50"),
   automation_score_threshold: z.coerce.number().int().min(50, "At least 50").max(100, "At most 100"),
   automation_opportunities: z.preprocess((v) => v === "on" || v === "true", z.boolean()),
 });
