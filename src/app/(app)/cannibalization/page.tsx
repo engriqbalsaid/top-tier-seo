@@ -12,19 +12,12 @@ import { requireUser, roleAtLeast } from "@/lib/auth";
 import { fmtInt, fmtLongDate, fmtPct, fmtPos } from "@/lib/format";
 import { MAX_REFOCUS } from "@/lib/seo/cannibalization";
 import { DUP_REASONS, duplicatePairs, loadDupPages, mergeAdvice, mergePlans, type DupPage, type MergePlan } from "@/lib/seo/duplicates";
-import { FIX_IN_PROGRESS } from "@/lib/seo/fixes";
+import { GSC_SETTLE_DAYS, fixOnItsWay, type Candidate as BaseCandidate } from "@/lib/seo/cannibalization-fix";
 import { PERIODS, parseFilters, periodRange } from "@/lib/periods";
 
 export const metadata: Metadata = { title: "Cannibalization" };
 
-/** A query's fix that went live counts as settled once Search Console has this many days of data after it. */
-const GSC_SETTLE_DAYS = 28;
-
-interface Candidate {
-  query_id: string; query: string; locale: string; impressions: number; clicks: number; page_count: number; top_share: number;
-  severity: number; dismissed: boolean; dismissal_note: string | null;
-  pages: { page_id: string; path: string; url: string; impressions: number; clicks: number; position: number; share: number }[];
-}
+type Candidate = Omit<BaseCandidate, "pages"> & { pages: (BaseCandidate["pages"][number] & { url: string })[] };
 
 interface Fix { query_id: string; primary_page_id: string | null; change_request_ids: string[]; notes: string[]; created_at: string }
 
@@ -35,7 +28,7 @@ export default async function CannibalizationPage({ searchParams }: { searchPara
   const f = parseFilters(sp);
   const { data: range } = await supabase.rpc("google_data_range");
   const last = (range as { gsc_last: string | null } | null)?.gsc_last;
-  const header = <PageHeader title="Cannibalization" description="Search queries where two or more of your pages in the same language share Google's impressions, so they compete with each other instead of one page ranking strongly. An old URL that redirects counts as the page it reaches (old URLs with no live destination are on Technical audit → Duplicate URL clusters, where “Check old URLs now” updates where each one goes)."
+  const header = <PageHeader title="Cannibalization" description="Search queries where two or more of your pages in the same language share Google's impressions, so they compete with each other instead of one page ranking strongly. An old URL that redirects counts as the page it reaches (old URLs with no live destination are on Technical audit → Duplicate URL clusters, where “Check old URLs now” updates where each one goes). With Settings → Automation on, the nightly automation fixes the most severe searches itself (links to the main page and refocused titles on the others, English and Arabic together)."
     action={canEdit ? <RefreshControl module="cannibalization" /> : undefined} />;
   if (!last) return <>{header}<NoDataYet source="Search Console" task="gsc_sync" /></>;
 
@@ -53,13 +46,7 @@ export default async function CannibalizationPage({ searchParams }: { searchPara
     for (const x of (c ?? []) as { id: string; status: string; verified_at: string | null }[]) fixCrs.set(x.id, x);
   }
   const settleFrom = Date.parse(`${last}T00:00:00Z`) - GSC_SETTLE_DAYS * 86_400_000;
-  const onItsWay = (qid: string) => {
-    const ids = latestFix.get(qid);
-    return !!ids?.length && ids.every((id) => {
-      const c = fixCrs.get(id);
-      return !!c && ((FIX_IN_PROGRESS as readonly string[]).includes(c.status) || (c.status === "verified" && !!c.verified_at && Date.parse(c.verified_at) > settleFrom));
-    });
-  };
+  const onItsWay = (qid: string) => fixOnItsWay(latestFix.get(qid), fixCrs, settleFrom);
   const all = (data ?? []) as Candidate[];
   const fixed = all.filter((r) => !r.dismissed && onItsWay(r.query_id))
     .map((r) => ({ key: r.query_id, path: r.query,

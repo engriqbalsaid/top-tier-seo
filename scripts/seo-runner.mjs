@@ -19790,10 +19790,10 @@ var require_base64 = __commonJS({
       return stdCoder.encode(data2);
     }
     exports2.encode = encode5;
-    function decode4(s) {
+    function decode5(s) {
       return stdCoder.decode(s);
     }
-    exports2.decode = decode4;
+    exports2.decode = decode5;
     var URLSafeCoder = (
       /** @class */
       (function(_super) {
@@ -50650,7 +50650,7 @@ var require_lib = __commonJS({
       var trail = encoder.end();
       return trail && trail.length > 0 ? Buffer2.concat([res, trail]) : res;
     };
-    iconv2.decode = function decode4(buf, encoding, options) {
+    iconv2.decode = function decode5(buf, encoding, options) {
       if (typeof buf === "string") {
         if (!iconv2.skipDecodeWarning) {
           console.error("Iconv-lite warning: decode()-ing strings is deprecated. Refer to https://github.com/ashtuchkin/iconv-lite/wiki/Use-Buffers-when-decoding");
@@ -128436,6 +128436,7 @@ function periodRange(period, lastDate) {
 }
 
 // src/lib/seo/cannibalization.ts
+var MAX_REFOCUS = 2;
 var SMALL = /* @__PURE__ */ new Set([
   "the",
   "and",
@@ -128487,6 +128488,375 @@ function hasQueryWords(text3, query) {
   return ws.length > 0 && ws.every((w) => hay.includes(w));
 }
 
+// src/lib/seo/fixes.ts
+var FIX_IN_PROGRESS = ["pending_approval", "approved", "pr_opened", "merged"];
+
+// src/lib/seo/cannibalization-fix.ts
+var GSC_SETTLE_DAYS = 28;
+var FIX_PAGE_COLS = "id, url, path, locale, page_type, title, meta_description, h1, word_count, alternate_page_id";
+function fixOnItsWay(crIds, crs, settleFrom) {
+  return !!crIds?.length && crIds.every((id) => {
+    const c = crs.get(id);
+    return !!c && (FIX_IN_PROGRESS.includes(c.status) || c.status === "verified" && !!c.verified_at && Date.parse(c.verified_at) > settleFrom);
+  });
+}
+function choosePrimary(pages, targetPageId) {
+  const target = targetPageId ? pages.find((p) => p.page_id === targetPageId) : void 0;
+  if (target) return { page: target, why: "it is this search's target page in Keywords" };
+  const best = [...pages].sort((a, b) => Number(b.clicks) - Number(a.clicks) || Number(b.share) - Number(a.share) || Number(a.position) - Number(b.position))[0];
+  if (!best) return null;
+  return { page: best, why: Number(best.clicks) > 0 ? "it gets the most clicks for this search" : "Google shows it most for this search" };
+}
+function pickCannibalization(list, skip, blockedPages, duplicateQueries, n) {
+  return list.filter((c) => !c.dismissed && !skip.has(c.query_id) && !duplicateQueries.has(c.query_id) && c.pages.length >= 2 && !c.pages.some((p) => blockedPages.has(p.page_id))).sort((a, b) => Number(b.severity) - Number(a.severity) || Number(b.impressions) - Number(a.impressions)).slice(0, n);
+}
+async function draftCannibalizationFix(db, admin, o) {
+  const { query: q, primary, competing, author } = o;
+  const notes = o.firstNote ? [o.firstNote] : [];
+  const res = { crIds: [], linkCrId: null, metaCrIds: [], refocused: [], notes, costUsd: 0, budgetExceeded: false };
+  const normalized = q.query.toLowerCase();
+  const { data: kw } = await db.from("seo_keywords").select("id").eq("normalized", normalized).eq("locale", q.locale).maybeSingle();
+  const kwRes = kw ? await db.from("seo_keywords").update({ target_page_id: primary.id }).eq("id", kw.id) : await db.from("seo_keywords").insert({ keyword: q.query, normalized, locale: q.locale, tracked: true, source: "gsc", target_page_id: primary.id, created_by: author.profileId });
+  notes.push(kwRes.error ? `Target page not saved: ${kwRes.error.message}` : `Target page for "${q.query}" set to ${primary.path}.`);
+  if (o.links) {
+    const ids = competing.map((p) => p.id);
+    const [{ data: existing }, { data: texts }, { data: pending }] = await Promise.all([
+      db.from("page_links").select("source_page_id").in("source_page_id", ids).eq("target_page_id", primary.id),
+      db.from("page_content").select("page_id, text").in("page_id", ids),
+      db.from("internal_link_suggestions").select("source_page_id").in("source_page_id", ids).eq("target_page_id", primary.id).in("status", ["planned", "done"])
+    ]);
+    const linked = new Set((existing ?? []).map((l) => l.source_page_id));
+    const inProgress = new Set((pending ?? []).map((l) => l.source_page_id));
+    const text3 = new Map((texts ?? []).map((t) => [t.page_id, t.text]));
+    const suggestionIds = [];
+    for (const p of competing) {
+      if (linked.has(p.id)) {
+        notes.push(`${p.path} already links to ${primary.path}.`);
+        continue;
+      }
+      if (inProgress.has(p.id)) {
+        notes.push(`A link from ${p.path} to ${primary.path} is already drafted or added.`);
+        continue;
+      }
+      const found = findAnchor(text3.get(p.id) ?? "", q.query);
+      if (!found) {
+        notes.push(`${p.path} never uses the words "${q.query}", so no link was guessed.`);
+        continue;
+      }
+      const { data: s, error: error62 } = await db.from("internal_link_suggestions").upsert({
+        source_page_id: p.id,
+        target_page_id: primary.id,
+        anchor_text: found.anchor,
+        context: found.context,
+        reason: `Cannibalization fix for "${q.query}": point the competing page at the main page.`,
+        score: 100,
+        status: "new",
+        updated_by: author.profileId
+      }, { onConflict: "source_page_id,target_page_id,anchor_text" }).select("id").single();
+      if (error62 || !s) {
+        notes.push(`${p.path}: link suggestion not saved (${error62?.message ?? "no row"}).`);
+        continue;
+      }
+      suggestionIds.push(s.id);
+    }
+    if (suggestionIds.length) {
+      const built = await buildLinkChanges(db, suggestionIds);
+      const problems = "error" in built ? [built.error] : linkProblems(built.changes);
+      if ("error" in built || problems.length) notes.push(`Links not drafted: ${problems.join(" ")}`);
+      else {
+        const { data: cr, error: error62 } = await db.from("change_requests").insert({
+          kind: "internal_link",
+          title: `${author.titleStart}: link ${built.changes.length} page(s) to ${primary.path}`,
+          reason: `Several pages compete for "${q.query}". Linking them to ${primary.path} with the query's words as the anchor tells Google which page to rank.`,
+          page_id: null,
+          changes: built.changes,
+          source: author.linkSource,
+          created_by: author.changeRequestsBy
+        }).select("id").single();
+        if (error62 || !cr) notes.push(`Links not drafted: ${error62?.message ?? "no row"}`);
+        else {
+          res.crIds.push(cr.id);
+          res.linkCrId = cr.id;
+          await db.from("internal_link_suggestions").update({ status: "planned" }).in("id", suggestionIds);
+          notes.push(`Drafted ${built.changes.length} link(s) to ${primary.path}.`);
+        }
+      }
+    }
+  }
+  if (o.refocus) {
+    const targets = competing.filter((p) => hasQueryWords(`${p.title ?? ""} ${p.h1 ?? ""}`, q.query));
+    for (const p of competing) if (!targets.includes(p)) notes.push(`${p.path} does not target "${q.query}" in its title or H1: no rewrite needed.`);
+    const blocked = targets.filter((p) => o.noRefocus?.has(p.id) || p.alternate_page_id && o.noRefocus?.has(p.alternate_page_id));
+    for (const p of blocked) notes.push(`${p.path}: its title changed recently or has a change in progress, so it was not rewritten now.`);
+    const todo = targets.filter((p) => !blocked.includes(p));
+    const max = Math.max(0, o.maxRefocus ?? MAX_REFOCUS);
+    if (todo.length && !o.client) notes.push(`Titles not rewritten: ${o.clientProblem ?? "AI unavailable."}`);
+    if (todo.length && o.client) {
+      const { data: range } = await db.rpc("google_data_range");
+      const last2 = range?.gsc_last;
+      const r = last2 ? periodRange("3m", last2) : { from: "2000-01-01", to: "2000-01-01" };
+      for (const p of todo.slice(0, max)) {
+        if (!p.alternate_page_id) {
+          notes.push(`${p.path} has no linked ${p.locale === "en" ? "Arabic" : "English"} version: English and Arabic must change together.`);
+          continue;
+        }
+        const [{ data: content }, { data: queries }, { data: alt }] = await Promise.all([
+          db.from("page_content").select("text, headings").eq("page_id", p.id).maybeSingle(),
+          db.rpc("content_page_queries", { p_page_id: p.id, p_from: r.from, p_to: r.to }),
+          db.from("seo_pages").select("path").eq("id", p.alternate_page_id).maybeSingle()
+        ]);
+        if (!content?.text) {
+          notes.push(`${p.path}: run the technical audit first so its text is available.`);
+          continue;
+        }
+        const input2 = {
+          page: p,
+          alternatePath: alt?.path ?? null,
+          headings: content.headings ?? [],
+          text: content.text,
+          queries: queries ?? [],
+          failedChecks: [],
+          refocus: { query: q.query, primaryPath: primary.path }
+        };
+        try {
+          const { draft, cost, model } = await writeDraft(o.client, db, admin, input2);
+          res.costUsd += cost;
+          const { data: saved } = await admin.from("content_drafts").insert({
+            page_id: p.id,
+            focus_query: draft.focus_query,
+            rationale: draft.rationale,
+            en: draft.en,
+            ar: draft.ar,
+            model,
+            cost_usd: cost,
+            created_by: author.profileId
+          }).select("id").maybeSingle();
+          const own2 = p.locale === "ar" ? draft.ar : draft.en;
+          const withH1 = hasQueryWords(p.h1, q.query);
+          if (hasQueryWords(`${own2.title} ${withH1 ? own2.h1 : ""}`, q.query)) {
+            notes.push(`${p.path}: the AI's new title still targets "${q.query}", so no change was drafted. The draft is saved under Content optimisation.`);
+            continue;
+          }
+          const built = await buildMetaChanges(db, p.id, {
+            en: { title: draft.en.title, description: draft.en.meta_description, ...withH1 ? { h1: draft.en.h1 } : {} },
+            ar: { title: draft.ar.title, description: draft.ar.meta_description, ...withH1 ? { h1: draft.ar.h1 } : {} }
+          });
+          if ("error" in built) {
+            notes.push(`${p.path}: ${built.error}`);
+            continue;
+          }
+          const problems = metaProblems(built.changes);
+          if (problems.length) {
+            notes.push(`${p.path}: the AI draft needs editing (${problems.join(" ")}). It is saved under Content optimisation.`);
+            continue;
+          }
+          const { data: cr, error: error62 } = await db.from("change_requests").insert({
+            kind: "meta",
+            title: `${author.titleStart}: refocus ${built.enPath} away from "${q.query}"`,
+            source: "ai",
+            created_by: author.changeRequestsBy,
+            reason: `${draft.rationale}
+
+${built.enPath} competed with ${primary.path} for "${q.query}". New focus: ${draft.focus_query}.`.slice(0, 4e3),
+            page_id: built.mainPageId,
+            changes: built.changes,
+            content_draft_id: saved?.id ?? null
+          }).select("id").single();
+          if (error62 || !cr) {
+            notes.push(error62?.code === "23505" ? `${p.path} already has a title change in progress.` : `${p.path}: ${error62?.message ?? "not saved"}`);
+            continue;
+          }
+          res.crIds.push(cr.id);
+          res.metaCrIds.push(cr.id);
+          res.refocused.push(p.id, p.alternate_page_id);
+          notes.push(`Drafted a new title and description${withH1 ? " and H1" : ""} for ${built.enPath} (new focus: ${draft.focus_query}).`);
+        } catch (e) {
+          if (e instanceof BudgetExceededError) {
+            notes.push(e.message);
+            res.budgetExceeded = true;
+            break;
+          }
+          notes.push(`${p.path}: the AI draft failed (${e.message}).`);
+        }
+      }
+      if (todo.length > max) notes.push(`Only ${max} page(s) are rewritten per fix; the rest can be fixed again later.`);
+    }
+  }
+  const { error: fixErr } = await db.from("cannibalization_fixes").insert({ query_id: q.id, primary_page_id: primary.id, change_request_ids: res.crIds, notes, created_by: author.profileId });
+  if (fixErr) notes.push(`The fix record was not saved: ${fixErr.message}`);
+  return res;
+}
+
+// src/lib/audit/findings.ts
+var NEAR_DUPLICATE_CODES = ["near_duplicate"];
+var SHINGLE = 5;
+var TEMPLATE_PAGES = 50;
+function words2(text3) {
+  return text3.toLowerCase().replace(/[ً-ٟـ]/g, "").match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)?/gu) ?? [];
+}
+function shingles(tokens2) {
+  const set2 = /* @__PURE__ */ new Set();
+  for (let i = 0; i + SHINGLE <= tokens2.length; i++) set2.add(tokens2.slice(i, i + SHINGLE).join(" "));
+  return set2;
+}
+function nearDuplicates(pages, threshold = 0.8) {
+  const docs = pages.map((p) => {
+    const t = words2(p.text);
+    return { ...p, tokens: t, sh: shingles(t) };
+  });
+  const df = /* @__PURE__ */ new Map();
+  for (const d of docs) for (const s of d.sh) {
+    const k = `${d.locale}|${s}`;
+    df.set(k, (df.get(k) ?? 0) + 1);
+  }
+  const index2 = /* @__PURE__ */ new Map();
+  docs.forEach((d, i) => {
+    for (const s of d.sh) {
+      const k = `${d.locale}|${s}`;
+      const n = df.get(k) ?? 0;
+      if (n < 2 || n > TEMPLATE_PAGES) continue;
+      (index2.get(k) ?? index2.set(k, []).get(k)).push(i);
+    }
+  });
+  const candidates = /* @__PURE__ */ new Map();
+  for (const list of index2.values()) {
+    for (const i of list) for (const j of list) if (i !== j) (candidates.get(i) ?? candidates.set(i, /* @__PURE__ */ new Set()).get(i)).add(j);
+  }
+  const out = [];
+  docs.forEach((d, i) => {
+    let best = -1, bestJ = 0;
+    for (const j of candidates.get(i) ?? []) {
+      const o = docs[j];
+      let inter = 0;
+      for (const s of d.sh) if (o.sh.has(s)) inter++;
+      const union2 = d.sh.size + o.sh.size - inter;
+      const jac = union2 ? inter / union2 : 0;
+      if (jac > bestJ || jac === bestJ && best >= 0 && docs[j].path < docs[best].path) {
+        bestJ = jac;
+        best = j;
+      }
+    }
+    if (best < 0 || bestJ <= threshold) return;
+    const covered = new Uint8Array(d.tokens.length);
+    for (let k = 0; k + SHINGLE <= d.tokens.length; k++) {
+      if (df.get(`${d.locale}|${d.tokens.slice(k, k + SHINGLE).join(" ")}`) === 1) covered.fill(1, k, k + SHINGLE);
+    }
+    out.push({
+      page_id: d.id,
+      similar_to_id: docs[best].id,
+      similar_to: docs[best].path,
+      similarity: Math.round(bestJ * 100) / 100,
+      unique_words: covered.reduce((a, v) => a + v, 0)
+    });
+  });
+  return out;
+}
+var urlKey = (u) => {
+  let x = u;
+  try {
+    x = decodeURI(u);
+  } catch {
+  }
+  return x.replace(/\/+$/, "").toLowerCase();
+};
+function classifyOldUrl(u, info, live, error62) {
+  const base = { impressions: u.impressions, clicks: u.clicks };
+  if (!info) return [{ code: "old_url_error", severity: "warning", details: { ...base, error: error62 ?? "could not be fetched" } }];
+  if (info.offsiteRedirect) return [{ code: "old_url_error", severity: "warning", details: { ...base, error: "redirects to another site", to: info.offsiteRedirect } }];
+  const hops = info.redirectChain.length;
+  if (info.status >= 400 || info.status === 0) {
+    return [{ code: "old_url_error", severity: "warning", details: { ...base, status: info.status, ...hops ? { to: info.finalUrl } : {} } }];
+  }
+  if (hops === 0) return [{ code: "old_url_not_redirected", severity: "warning", details: { ...base, status: info.status } }];
+  const issues = [];
+  const temporary = (info.redirectStatuses ?? []).filter((s) => s === 302 || s === 303 || s === 307);
+  if (hops > 1) issues.push({ code: "old_url_redirect_chain", severity: "warning", details: { ...base, hops, chain: [...info.redirectChain, info.finalUrl] } });
+  if (temporary.length) issues.push({ code: "old_url_temporary_redirect", severity: "warning", details: { ...base, statuses: info.redirectStatuses } });
+  const inSitemap = live.has(urlKey(info.finalUrl));
+  if (!issues.length) {
+    issues.push({
+      code: "old_url_impressions",
+      severity: inSitemap ? "info" : "warning",
+      details: { ...base, to: info.finalUrl, ...inSitemap ? {} : { target_in_sitemap: false } }
+    });
+  }
+  return issues;
+}
+
+// src/lib/seo/duplicates.ts
+var FILLER = /* @__PURE__ */ new Set([
+  "services",
+  "service",
+  "areas",
+  "area",
+  "dubai",
+  "uae",
+  "in",
+  "and",
+  "the",
+  "near",
+  "me",
+  "ar",
+  "\u062E\u062F\u0645\u0627\u062A",
+  "\u062E\u062F\u0645\u0629",
+  "\u0627\u0644\u0645\u0646\u0627\u0637\u0642",
+  "\u0641\u064A",
+  "\u062F\u0628\u064A"
+]);
+var decode4 = (s) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+function urlWords(path5) {
+  return [...new Set(decode4(path5).toLowerCase().split(/[/\-_\s]+/).filter((w) => w && !FILLER.has(w)))].sort();
+}
+var isHome = (path5) => /^\/(ar\/?)?$/.test(decode4(path5));
+function duplicatePairs(pages) {
+  const out = [];
+  const dest = (p) => p.redirect_target_id ?? p.id;
+  for (let i = 0; i < pages.length; i++) {
+    for (let j = i + 1; j < pages.length; j++) {
+      const a = pages[i], b = pages[j];
+      if (a.locale !== b.locale || a.id === b.id) continue;
+      const reasons = [];
+      if (dest(a) === dest(b)) reasons.push("same_destination");
+      if (a.near_duplicate_of.includes(b.path) || b.near_duplicate_of.includes(a.path)) reasons.push("near_duplicate");
+      if (a.google_canonical && urlKey(a.google_canonical) === urlKey(b.url) || b.google_canonical && urlKey(b.google_canonical) === urlKey(a.url)) reasons.push("google_canonical");
+      const wa = urlWords(a.path), wb = urlWords(b.path);
+      if (!isHome(a.path) && !isHome(b.path) && wa.length > 0 && wa.join(" ") === wb.join(" ")) reasons.push("same_url_words");
+      if (reasons.length) out.push({ a: a.id, b: b.id, reasons });
+    }
+  }
+  return out;
+}
+async function loadDupPages(db, pageIds) {
+  const ids = [...new Set(pageIds)];
+  if (!ids.length) return [];
+  const out = [];
+  for (let i = 0; i < ids.length; i += 200) {
+    const part = ids.slice(i, i + 200);
+    const [{ data: pages, error: error62 }, { data: issues, error: e2 }] = await Promise.all([
+      db.from("seo_pages").select("id, path, url, locale, in_sitemap, redirect_target_id").in("id", part),
+      db.from("audit_issues").select("page_id, issue_code, details").in("page_id", part).is("resolved_at", null).in("issue_code", ["near_duplicate", "google_canonical_other"])
+    ]);
+    if (error62 || e2) throw new Error((error62 ?? e2).message);
+    const byPage = /* @__PURE__ */ new Map();
+    for (const r of issues ?? []) byPage.set(r.page_id, [...byPage.get(r.page_id) ?? [], r]);
+    for (const p of pages ?? []) {
+      const own2 = byPage.get(p.id) ?? [];
+      out.push({
+        ...p,
+        near_duplicate_of: own2.filter((r) => r.issue_code === "near_duplicate" && r.details?.similar_to).map((r) => r.details.similar_to),
+        google_canonical: own2.find((r) => r.issue_code === "google_canonical_other" && r.details?.google_canonical)?.details?.google_canonical ?? null
+      });
+    }
+  }
+  return out;
+}
+
 // src/lib/seo/opportunities.ts
 function bandFor(position, clicks) {
   if (position == null || !Number.isFinite(position)) return null;
@@ -128495,7 +128865,7 @@ function bandFor(position, clicks) {
   if (position <= 50.5) return "C";
   return "D";
 }
-var words2 = (q) => q.toLowerCase().split(/[\s\p{P}]+/u).filter(Boolean);
+var words3 = (q) => q.toLowerCase().split(/[\s\p{P}]+/u).filter(Boolean);
 var hasAny = (ws, q, list) => list.some((t) => t.includes(" ") ? q.toLowerCase().includes(t) : ws.includes(t));
 var DEFAULT_BRAND_TERMS = ["top tier", "toptier", "toptiertechservices", "\u062A\u0648\u0628 \u062A\u064A\u0631"];
 var PRICE = [
@@ -128590,7 +128960,7 @@ var TRANSACTIONAL = [
   "\u0642\u0631\u064A\u0628"
 ];
 function classifyIntent(query, brandTerms = DEFAULT_BRAND_TERMS) {
-  const ws = words2(query);
+  const ws = words3(query);
   if (!ws.length) return "unclear";
   if (hasAny(ws, query, brandTerms.map((t) => t.toLowerCase()))) return "navigational";
   if (hasAny(ws, query, PRICE)) return "transactional";
@@ -128632,7 +129002,7 @@ var NOT_A_LEAD = [
 ];
 var SERVICE_PAGES = /* @__PURE__ */ new Set(["home", "service", "sub_service", "service_area", "area"]);
 function classifyRelevance(query, pageType, intent) {
-  if (hasAny(words2(query), query, NOT_A_LEAD)) return { relevance: "low", reason: "Looks like a job, training or shopping search, not a service lead." };
+  if (hasAny(words3(query), query, NOT_A_LEAD)) return { relevance: "low", reason: "Looks like a job, training or shopping search, not a service lead." };
   if (pageType && SERVICE_PAGES.has(pageType)) {
     if (intent === "informational") return { relevance: "medium", reason: "Shows a service page, but the searcher wants information." };
     return { relevance: "high", reason: "Shows a service page for a service you offer." };
@@ -128969,6 +129339,9 @@ var OPP_MIN_IMPRESSIONS = 50;
 var OPP_LINK_TARGETS = 2;
 var OPP_LINKS_EACH = 2;
 var LINK_SOURCE_TYPES = ["service", "sub_service", "service_area", "area", "blog", "home"];
+var CANNIBAL_PER_NIGHT = 3;
+var CANNIBAL_REFOCUS_PER_NIGHT = 3;
+var CANNIBAL_TITLE = "Auto cannibalization fix";
 function pickOpportunities(list, exclude, n) {
   const seen = /* @__PURE__ */ new Set();
   const out = [];
@@ -129021,7 +129394,20 @@ var autoOptimize = async (ctx) => {
   let mode = setting;
   const daily = Number(s?.automation_daily_pages ?? 5), threshold = Number(s?.automation_score_threshold ?? 85);
   const errors2 = [];
-  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, opportunity_titles: 0, opportunity_link_suggestions: 0, skipped: 0, links: 0, cost_usd: 0, cluster_pages_skipped: 0, duplicate_pages_skipped: 0 };
+  const counts = {
+    pages_checked: 0,
+    title_changes: 0,
+    ai_pages: 0,
+    opportunity_titles: 0,
+    opportunity_link_suggestions: 0,
+    skipped: 0,
+    links: 0,
+    cost_usd: 0,
+    cluster_pages_skipped: 0,
+    duplicate_pages_skipped: 0,
+    cannibalization_searches: 0,
+    cannibalization_changes: 0
+  };
   const opportunitiesOn = s?.automation_opportunities !== false;
   let aiPriority = /* @__PURE__ */ new Map();
   try {
@@ -129040,8 +129426,10 @@ var autoOptimize = async (ctx) => {
     for (const c of r.changes ?? []) if (c.page_id) exclude.add(c.page_id);
   }
   let consolidating = false;
+  let clusterPages = /* @__PURE__ */ new Set();
   try {
     const guard = await clusterGuard(ctx);
+    clusterPages = guard.pages;
     for (const id of guard.pages) exclude.add(id);
     counts.cluster_pages_skipped = guard.pages.size;
     consolidating = guard.open;
@@ -129050,10 +129438,12 @@ var autoOptimize = async (ctx) => {
     errors2.push({ step: "clusters", message: e.message });
   }
   let client = null;
+  let clientProblem;
   try {
     client = claudeClient(ctx.env, ctx.fetch);
   } catch (e) {
     if (!(e instanceof AiConfigError)) throw e;
+    clientProblem = e.message;
     errors2.push({ step: "claude", message: e.message });
   }
   const { data: range } = await ctx.db.rpc("google_data_range");
@@ -129330,7 +129720,7 @@ AI answers do not cite this page yet for: ${input2.aiQuestions.join(" \xB7 ")}` 
       errors2.push({ step: "opportunity_links", message: e.message });
     }
   }
-  const { data: openLinks } = await ctx.db.from("change_requests").select("id").eq("kind", "internal_link").eq("created_by", AUTOMATION_USER).in("status", OPEN);
+  const { data: openLinks } = await ctx.db.from("change_requests").select("id").eq("kind", "internal_link").eq("created_by", AUTOMATION_USER).in("status", OPEN).not("title", "like", `${CANNIBAL_TITLE}%`);
   if (!(openLinks ?? []).length && !ctx.signal.aborted) {
     const { data: sugg } = await ctx.db.from("internal_link_suggestions").select("id, context").eq("status", "new").order("score", { ascending: false }).limit(25);
     const ids = (sugg ?? []).filter((x) => x.context?.trim()).slice(0, LINKS_PER_NIGHT).map((x) => x.id);
@@ -129358,12 +129748,93 @@ AI answers do not cite this page yet for: ${input2.aiQuestions.join(" \xB7 ")}` 
       }
     }
   }
+  if (last2 && !ctx.signal.aborted) {
+    try {
+      if (canPublish(await runnerSite(ctx.db, ctx.siteId), "cannibalization")) {
+        await fixCannibalizationTonight(ctx, { mode, last: last2, client, clientProblem, exclude, clusterPages, counts, errors: errors2 });
+      }
+    } catch (e) {
+      errors2.push({ step: "cannibalization", message: e.message });
+    }
+  }
   counts.cost_usd = Math.round(counts.cost_usd * 1e4) / 1e4;
   const what = mode === "auto" ? "approved automatically; pull requests open and merge once the website's checks pass" : consolidating && setting === "auto" ? "waiting for approval (draft mode while a URL consolidation is open)" : "waiting for approval";
-  const summary = `${counts.title_changes} title/description change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities)` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""} and ${counts.links} link(s) ${what}${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last2 ? "; no Search Console data yet" : ""}`;
-  const did = counts.title_changes + counts.links > 0;
+  const summary = `${counts.title_changes} title/description change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities)` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""}, ${counts.links} link(s) and ${counts.cannibalization_changes} cannibalization change(s) for ${counts.cannibalization_searches} search(es) ${what}${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last2 ? "; no Search Console data yet" : ""}`;
+  const did = counts.title_changes + counts.links + counts.cannibalization_changes > 0;
   return { status: errors2.length ? did ? "partial" : "failed" : "succeeded", counts, errors: errors2.slice(0, 10), summary, costUsd: counts.cost_usd };
 };
+async function fixCannibalizationTonight(ctx, st) {
+  const r = periodRange("28d", st.last);
+  const { data: data2, error: error62 } = await ctx.db.rpc("cannibalization_candidates", { p_from: r.from, p_to: r.to, p_min_impressions: 50, p_min_share: 0.1 });
+  if (error62) throw new Error(error62.message);
+  const all = Array.isArray(data2) ? data2 : [];
+  const open2 = all.filter((c) => !c.dismissed);
+  if (!open2.length) return;
+  const { data: fixRows } = await ctx.db.from("cannibalization_fixes").select("query_id, change_request_ids, created_at").in("query_id", open2.map((c) => c.query_id)).order("created_at", { ascending: false });
+  const latest = /* @__PURE__ */ new Map();
+  for (const x of Array.isArray(fixRows) ? fixRows : []) if (!latest.has(x.query_id)) latest.set(x.query_id, x);
+  const crIds = [...latest.values()].flatMap((x) => x.change_request_ids ?? []);
+  const crs = /* @__PURE__ */ new Map();
+  for (let i = 0; i < crIds.length; i += 200) {
+    const { data: c } = await ctx.db.from("change_requests").select("id, status, verified_at").in("id", crIds.slice(i, i + 200));
+    for (const x of Array.isArray(c) ? c : []) crs.set(x.id, x);
+  }
+  const settleFrom = Date.parse(`${st.last}T00:00:00Z`) - GSC_SETTLE_DAYS * 864e5;
+  const monthAgo = ctx.now().getTime() - RECENT_DAYS * 864e5;
+  const skip = /* @__PURE__ */ new Set();
+  for (const [qid, f] of latest) if (Date.parse(f.created_at) > monthAgo || fixOnItsWay(f.change_request_ids, crs, settleFrom)) skip.add(qid);
+  const top = pickCannibalization(open2, skip, st.clusterPages, /* @__PURE__ */ new Set(), CANNIBAL_PER_NIGHT * 4);
+  const dupPages = await loadDupPages(ctx.db, top.flatMap((c) => c.pages.map((p) => p.page_id)));
+  const dupById = new Map(dupPages.map((p) => [p.id, p]));
+  const duplicateQueries = new Set(top.filter((c) => duplicatePairs(c.pages.map((p) => dupById.get(p.page_id)).filter((p) => !!p)).length > 0).map((c) => c.query_id));
+  const picked = pickCannibalization(top, skip, st.clusterPages, duplicateQueries, CANNIBAL_PER_NIGHT);
+  if (!picked.length) return;
+  const { data: kwRows } = await ctx.db.from("seo_keywords").select("normalized, locale, target_page_id").in("normalized", picked.map((c) => c.query.toLowerCase())).not("target_page_id", "is", null);
+  const targets = new Map((Array.isArray(kwRows) ? kwRows : []).map((k) => [`${k.normalized}|${k.locale}`, k.target_page_id]));
+  let refocusLeft = CANNIBAL_REFOCUS_PER_NIGHT;
+  for (const c of picked) {
+    if (ctx.signal.aborted) break;
+    const { data: rows } = await ctx.db.from("seo_pages").select(FIX_PAGE_COLS).in("id", c.pages.map((p) => p.page_id)).is("removed_at", null);
+    const pages = new Map((Array.isArray(rows) ? rows : []).map((p) => [p.id, p]));
+    const choice = choosePrimary(c.pages.filter((p) => pages.has(p.page_id)), targets.get(`${c.query.toLowerCase()}|${c.locale}`));
+    const primary = choice ? pages.get(choice.page.page_id) : void 0;
+    if (!choice || !primary) continue;
+    const competing = c.pages.map((p) => pages.get(p.page_id)).filter((p) => !!p && p.id !== primary.id && p.locale === primary.locale);
+    if (!competing.length) continue;
+    const res = await draftCannibalizationFix(ctx.db, ctx.db, {
+      query: { id: c.query_id, query: c.query, locale: c.locale },
+      primary,
+      competing,
+      links: true,
+      refocus: refocusLeft > 0,
+      client: st.client,
+      clientProblem: st.clientProblem,
+      noRefocus: st.exclude,
+      maxRefocus: Math.min(MAX_REFOCUS, refocusLeft),
+      firstNote: `Fixed automatically by the nightly automation: ${primary.path} was chosen as the main page because ${choice.why}.`,
+      author: { changeRequestsBy: AUTOMATION_USER, profileId: null, titleStart: CANNIBAL_TITLE, linkSource: "ai" }
+    });
+    st.counts.cost_usd += res.costUsd;
+    refocusLeft -= res.metaCrIds.length;
+    for (const id of res.refocused) st.exclude.add(id);
+    for (const id of res.crIds) await advance(ctx, id, st.mode, `Written automatically to fix cannibalization for "${c.query}"`);
+    st.counts.cannibalization_searches++;
+    st.counts.cannibalization_changes += res.crIds.length;
+    await log(ctx, "automation.cannibalization_fix", res.crIds[0] ?? null, {
+      query: c.query,
+      main_page: primary.path,
+      why: choice.why,
+      change_requests: res.crIds,
+      mode: st.mode,
+      notes: res.notes,
+      cost_usd: Math.round(res.costUsd * 1e4) / 1e4
+    });
+    if (res.budgetExceeded) {
+      st.errors.push({ step: "budget", message: "The monthly AI budget is used up." });
+      break;
+    }
+  }
+}
 
 // src/lib/github/app.ts
 import { createSign as createSign2 } from "node:crypto";
@@ -129925,102 +130396,6 @@ async function verifyLinks(ctx, cr, siteHost, update2, fail, counts) {
   const mergedAt = cr.merged_at ? new Date(cr.merged_at).getTime() : ctx.now().getTime();
   if (ctx.now().getTime() - mergedAt > VERIFY_WINDOW_MS) return fail(cr, "Some links are still not on the live pages 48 hours after the merge. Check the deploy on Hostinger.");
   counts.waiting++;
-}
-
-// src/lib/audit/findings.ts
-var NEAR_DUPLICATE_CODES = ["near_duplicate"];
-var SHINGLE = 5;
-var TEMPLATE_PAGES = 50;
-function words3(text3) {
-  return text3.toLowerCase().replace(/[ً-ٟـ]/g, "").match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)?/gu) ?? [];
-}
-function shingles(tokens2) {
-  const set2 = /* @__PURE__ */ new Set();
-  for (let i = 0; i + SHINGLE <= tokens2.length; i++) set2.add(tokens2.slice(i, i + SHINGLE).join(" "));
-  return set2;
-}
-function nearDuplicates(pages, threshold = 0.8) {
-  const docs = pages.map((p) => {
-    const t = words3(p.text);
-    return { ...p, tokens: t, sh: shingles(t) };
-  });
-  const df = /* @__PURE__ */ new Map();
-  for (const d of docs) for (const s of d.sh) {
-    const k = `${d.locale}|${s}`;
-    df.set(k, (df.get(k) ?? 0) + 1);
-  }
-  const index2 = /* @__PURE__ */ new Map();
-  docs.forEach((d, i) => {
-    for (const s of d.sh) {
-      const k = `${d.locale}|${s}`;
-      const n = df.get(k) ?? 0;
-      if (n < 2 || n > TEMPLATE_PAGES) continue;
-      (index2.get(k) ?? index2.set(k, []).get(k)).push(i);
-    }
-  });
-  const candidates = /* @__PURE__ */ new Map();
-  for (const list of index2.values()) {
-    for (const i of list) for (const j of list) if (i !== j) (candidates.get(i) ?? candidates.set(i, /* @__PURE__ */ new Set()).get(i)).add(j);
-  }
-  const out = [];
-  docs.forEach((d, i) => {
-    let best = -1, bestJ = 0;
-    for (const j of candidates.get(i) ?? []) {
-      const o = docs[j];
-      let inter = 0;
-      for (const s of d.sh) if (o.sh.has(s)) inter++;
-      const union2 = d.sh.size + o.sh.size - inter;
-      const jac = union2 ? inter / union2 : 0;
-      if (jac > bestJ || jac === bestJ && best >= 0 && docs[j].path < docs[best].path) {
-        bestJ = jac;
-        best = j;
-      }
-    }
-    if (best < 0 || bestJ <= threshold) return;
-    const covered = new Uint8Array(d.tokens.length);
-    for (let k = 0; k + SHINGLE <= d.tokens.length; k++) {
-      if (df.get(`${d.locale}|${d.tokens.slice(k, k + SHINGLE).join(" ")}`) === 1) covered.fill(1, k, k + SHINGLE);
-    }
-    out.push({
-      page_id: d.id,
-      similar_to_id: docs[best].id,
-      similar_to: docs[best].path,
-      similarity: Math.round(bestJ * 100) / 100,
-      unique_words: covered.reduce((a, v) => a + v, 0)
-    });
-  });
-  return out;
-}
-var urlKey = (u) => {
-  let x = u;
-  try {
-    x = decodeURI(u);
-  } catch {
-  }
-  return x.replace(/\/+$/, "").toLowerCase();
-};
-function classifyOldUrl(u, info, live, error62) {
-  const base = { impressions: u.impressions, clicks: u.clicks };
-  if (!info) return [{ code: "old_url_error", severity: "warning", details: { ...base, error: error62 ?? "could not be fetched" } }];
-  if (info.offsiteRedirect) return [{ code: "old_url_error", severity: "warning", details: { ...base, error: "redirects to another site", to: info.offsiteRedirect } }];
-  const hops = info.redirectChain.length;
-  if (info.status >= 400 || info.status === 0) {
-    return [{ code: "old_url_error", severity: "warning", details: { ...base, status: info.status, ...hops ? { to: info.finalUrl } : {} } }];
-  }
-  if (hops === 0) return [{ code: "old_url_not_redirected", severity: "warning", details: { ...base, status: info.status } }];
-  const issues = [];
-  const temporary = (info.redirectStatuses ?? []).filter((s) => s === 302 || s === 303 || s === 307);
-  if (hops > 1) issues.push({ code: "old_url_redirect_chain", severity: "warning", details: { ...base, hops, chain: [...info.redirectChain, info.finalUrl] } });
-  if (temporary.length) issues.push({ code: "old_url_temporary_redirect", severity: "warning", details: { ...base, statuses: info.redirectStatuses } });
-  const inSitemap = live.has(urlKey(info.finalUrl));
-  if (!issues.length) {
-    issues.push({
-      code: "old_url_impressions",
-      severity: inSitemap ? "info" : "warning",
-      details: { ...base, to: info.finalUrl, ...inSitemap ? {} : { target_in_sitemap: false } }
-    });
-  }
-  return issues;
 }
 
 // src/lib/runner/jobs/consolidate-changes.ts
