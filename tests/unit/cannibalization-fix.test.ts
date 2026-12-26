@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findAnchor, hasQueryWords } from "@/lib/seo/cannibalization";
+import { anchorFits, findAnchor, hasQueryWords } from "@/lib/seo/cannibalization";
 
 describe("findAnchor", () => {
   const text = "We offer regular AC maintenance for villas across Jumeirah. Our team also handles duct cleaning and gas top-ups.";
@@ -21,6 +21,34 @@ describe("findAnchor", () => {
   });
   it("works for Arabic", () => {
     expect(findAnchor("نقدم صيانة مكيفات للفلل في جميرا.", "صيانة مكيفات دبي")?.anchor).toBe("صيانة مكيفات");
+  });
+});
+
+describe("anchorFits", () => {
+  const barari = { path: "/areas/ac-duct-cleaning-services-al-barari", title: "AC Duct Cleaning in Al Barari | Top Tier", h1: "AC Duct Cleaning in Al Barari" };
+  const tank = { path: "/services/underground-water-tank-cleaning-dubai", title: "Underground Water Tank Cleaning in Dubai", h1: null };
+  it("rejects words the target page is not about", () => {
+    expect(anchorFits("AC repair", barari)).toBe(false);
+    expect(anchorFits("in Al Barari", { path: "/areas/swimming-pool-maintenance-services-al-barsha", title: "Pool Maintenance in Al Barsha" })).toBe(false);
+  });
+  it("with a search, keeps the words that make the target page different", () => {
+    expect(anchorFits("water tank", tank, "water tank cleaning")).toBe(false);
+    expect(anchorFits("water tank cleaning", tank, "water tank cleaning dubai")).toBe(true);
+    expect(anchorFits("AC duct cleaning", barari, "ac duct cleaning al barari")).toBe(false);
+    expect(anchorFits("AC duct cleaning in Al Barari", barari, "ac duct cleaning al barari")).toBe(true);
+  });
+  it("lets generic words and plurals go", () => {
+    expect(anchorFits("AC maintenance", { path: "/services/ac-maintenance-repair-dubai", title: "AC Repair & Maintenance in Dubai" }, "best ac maintenance services dubai")).toBe(true);
+    expect(anchorFits("AC repairs", { path: "/services/ac-maintenance-repair-dubai" })).toBe(true);
+  });
+  it("works for Arabic addresses and the article", () => {
+    const ar = { path: "/ar/%D8%AE%D8%AF%D9%85%D8%A7%D8%AA/%D8%B5%D9%8A%D8%A7%D9%86%D8%A9-%D8%A7%D9%84%D9%85%D9%83%D9%8A%D9%81%D8%A7%D8%AA", title: null };
+    expect(anchorFits("صيانة مكيفات", ar, "صيانة مكيفات دبي")).toBe(true);
+    expect(anchorFits("تنظيف خزانات", ar)).toBe(false);
+  });
+  it("makes findAnchor pick a phrase that fits, or none", () => {
+    expect(findAnchor("We offer AC repair, AC duct cleaning and more.", "ac repair al barari", barari)).toBeNull();
+    expect(findAnchor("A tank above may leak. Book water tank cleaning yearly.", "water tank cleaning", tank)?.anchor).toBe("water tank cleaning");
   });
 });
 

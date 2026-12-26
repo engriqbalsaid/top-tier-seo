@@ -120,8 +120,8 @@ export async function draftCannibalizationFix(db: SupabaseClient, admin: Supabas
     for (const p of competing) {
       if (linked.has(p.id)) { notes.push(`${p.path} already links to ${primary.path}.`); continue; }
       if (inProgress.has(p.id)) { notes.push(`A link from ${p.path} to ${primary.path} is already drafted or added.`); continue; }
-      const found = findAnchor(text.get(p.id) ?? "", q.query);
-      if (!found) { notes.push(`${p.path} never uses the words "${q.query}", so no link was guessed.`); continue; }
+      const found = findAnchor(text.get(p.id) ?? "", q.query, primary);
+      if (!found) { notes.push(`${p.path} never uses words of "${q.query}" that fit ${primary.path}, so no link was guessed.`); continue; }
       const { data: s, error } = await db.from("internal_link_suggestions").upsert({
         source_page_id: p.id, target_page_id: primary.id, anchor_text: found.anchor, context: found.context,
         reason: `Cannibalization fix for "${q.query}": point the competing page at the main page.`, score: 100, status: "new", updated_by: author.profileId,

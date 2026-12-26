@@ -130242,6 +130242,8 @@ var SMALL = /* @__PURE__ */ new Set([
   "by",
   "near",
   "me",
+  "al",
+  "el",
   "dubai",
   "uae",
   "\u0641\u064A",
@@ -130252,13 +130254,56 @@ var SMALL = /* @__PURE__ */ new Set([
   "\u062F\u0628\u064A"
 ]);
 var words = (s) => s.split(/[\s\p{P}]+/u).filter(Boolean);
-function findAnchor(text3, query) {
+var GENERIC = /* @__PURE__ */ new Set([
+  "service",
+  "company",
+  "best",
+  "cheap",
+  "price",
+  "cost",
+  "top",
+  "professional",
+  "expert",
+  "local",
+  "\u062E\u062F\u0645\u0627\u062A",
+  "\u062E\u062F\u0645\u0629",
+  "\u0634\u0631\u0643\u0629",
+  "\u0627\u0641\u0636\u0644",
+  "\u0623\u0641\u0636\u0644",
+  "\u0633\u0639\u0631",
+  "\u0627\u0633\u0639\u0627\u0631",
+  "\u0623\u0633\u0639\u0627\u0631"
+]);
+var stem = (w) => {
+  const l = w.toLowerCase();
+  if (/[\u0600-\u06FF]/.test(l)) return l.replace(/^[وبلف]?ال(?=..)/, "");
+  return l.length > 3 && l.endsWith("s") && !l.endsWith("ss") ? l.slice(0, -1) : l;
+};
+var meaningful = (s) => words(s).filter((w) => w.length >= 2 && !SMALL.has(w.toLowerCase())).map(stem);
+function targetWords(t) {
+  let path5 = t.path;
+  try {
+    path5 = decodeURI(t.path);
+  } catch {
+  }
+  return new Set(meaningful(`${path5.replace(/[/-]+/g, " ")} ${t.title ?? ""} ${t.h1 ?? ""}`));
+}
+function anchorFits(anchor2, target, query) {
+  const about = targetWords(target);
+  const own2 = meaningful(anchor2);
+  if (!own2.length || !own2.every((w) => about.has(w))) return false;
+  if (!query) return true;
+  const kept = new Set(own2);
+  return meaningful(query).filter((w) => about.has(w) && !GENERIC.has(w)).every((w) => kept.has(w));
+}
+function findAnchor(text3, query, target) {
   const ws = words(query.trim());
   for (let len = ws.length; len >= 2; len--) {
     for (let i = 0; i + len <= ws.length; i++) {
       const part = ws.slice(i, i + len);
       if (part.filter((w) => !SMALL.has(w.toLowerCase())).length < Math.min(2, len)) continue;
       const phrase = part.join(" ");
+      if (target && !anchorFits(phrase, target, query)) continue;
       const ctx = contextsAround(text3, phrase, 90, 1)[0];
       if (ctx) {
         const plain = ctx.replace(/^…|…$/g, "");
@@ -130325,9 +130370,9 @@ async function draftCannibalizationFix(db, admin, o) {
         notes.push(`A link from ${p.path} to ${primary.path} is already drafted or added.`);
         continue;
       }
-      const found = findAnchor(text3.get(p.id) ?? "", q.query);
+      const found = findAnchor(text3.get(p.id) ?? "", q.query, primary);
       if (!found) {
-        notes.push(`${p.path} never uses the words "${q.query}", so no link was guessed.`);
+        notes.push(`${p.path} never uses words of "${q.query}" that fit ${primary.path}, so no link was guessed.`);
         continue;
       }
       const { data: s, error: error62 } = await db.from("internal_link_suggestions").upsert({
@@ -131196,6 +131241,7 @@ var autoOptimize = async (ctx) => {
     opportunity_link_suggestions: 0,
     skipped: 0,
     links: 0,
+    links_not_fitting: 0,
     cost_usd: 0,
     cluster_pages_skipped: 0,
     duplicate_pages_skipped: 0,
@@ -131535,7 +131581,7 @@ AI answers do not cite this page yet for: ${input2.aiQuestions.join(" \xB7 ")}` 
   const linkTargets = pickLinkOpportunities(opportunities, OPP_LINK_TARGETS);
   if (linkTargets.length && !ctx.signal.aborted) {
     try {
-      const { data: livePages } = await ctx.db.from("seo_pages").select("id, path, locale, page_type, alternate_page_id").eq("in_sitemap", true).is("removed_at", null).in("page_type", LINK_SOURCE_TYPES);
+      const { data: livePages } = await ctx.db.from("seo_pages").select("id, path, locale, page_type, alternate_page_id, title, h1").eq("in_sitemap", true).is("removed_at", null).in("page_type", LINK_SOURCE_TYPES);
       const live = Array.isArray(livePages) ? livePages : [];
       const texts = /* @__PURE__ */ new Map();
       for (let from = 0; live.length; from += 500) {
@@ -131545,6 +131591,12 @@ AI answers do not cite this page yet for: ${input2.aiQuestions.join(" \xB7 ")}` 
         if (rows.length < 500) break;
       }
       const targetIds = linkTargets.map((o) => o.page_id);
+      const about = new Map(live.map((p) => [p.id, p]));
+      const missing = targetIds.filter((id) => !about.has(id));
+      if (missing.length) {
+        const { data: data2 } = await ctx.db.from("seo_pages").select("id, path, title, h1").in("id", missing);
+        for (const t of Array.isArray(data2) ? data2 : []) about.set(t.id, t);
+      }
       const [{ data: links }, { data: sugg }] = await Promise.all([
         ctx.db.from("page_links").select("source_page_id, target_page_id").in("target_page_id", targetIds),
         ctx.db.from("internal_link_suggestions").select("source_page_id, target_page_id").in("target_page_id", targetIds)
@@ -131554,10 +131606,12 @@ AI answers do not cite this page yet for: ${input2.aiQuestions.join(" \xB7 ")}` 
       for (const o of linkTargets) {
         const target = live.find((p) => p.id === o.page_id);
         const sources = live.filter((p) => p.locale === o.locale && p.id !== o.page_id && p.id !== target?.alternate_page_id && !taken.has(`${p.id}>${o.page_id}`)).sort((a, b) => typeRank(a.page_type) - typeRank(b.page_type) || a.path.localeCompare(b.path));
+        const aboutTarget = about.get(o.page_id) ?? (o.path ? { path: o.path } : null);
+        if (!aboutTarget) continue;
         let added = 0;
         for (const p of sources) {
           if (added >= OPP_LINKS_EACH) break;
-          const found = findAnchor(texts.get(p.id) ?? "", o.query);
+          const found = findAnchor(texts.get(p.id) ?? "", o.query, aboutTarget);
           if (!found) continue;
           const { error: error62 } = await ctx.db.from("internal_link_suggestions").insert({
             source_page_id: p.id,
@@ -131583,8 +131637,11 @@ AI answers do not cite this page yet for: ${input2.aiQuestions.join(" \xB7 ")}` 
   }
   const { data: openLinks } = await ctx.db.from("change_requests").select("id").eq("kind", "internal_link").eq("created_by", AUTOMATION_USER).in("status", OPEN).not("title", "like", `${CANNIBAL_TITLE}%`);
   if (!(openLinks ?? []).length && !ctx.signal.aborted) {
-    const { data: sugg } = await ctx.db.from("internal_link_suggestions").select("id, context").eq("status", "new").order("score", { ascending: false }).limit(25);
-    const ids = (sugg ?? []).filter((x) => x.context?.trim()).slice(0, LINKS_PER_NIGHT).map((x) => x.id);
+    const { data: sugg } = await ctx.db.from("internal_link_suggestions").select("id, context, anchor_text, target:seo_pages!internal_link_suggestions_target_page_id_fkey(path, title, h1)").eq("status", "new").order("score", { ascending: false }).limit(60);
+    const usable = (Array.isArray(sugg) ? sugg : []).filter((x) => x.context?.trim());
+    const fits = usable.filter((x) => !x.target || anchorFits(x.anchor_text ?? "", x.target));
+    counts.links_not_fitting = usable.length - fits.length;
+    const ids = fits.slice(0, LINKS_PER_NIGHT).map((x) => x.id);
     if (ids.length) {
       const built = await buildLinkChanges(ctx.db, ids);
       if ("error" in built) errors2.push({ step: "links", message: built.error });
@@ -131620,7 +131677,7 @@ AI answers do not cite this page yet for: ${input2.aiQuestions.join(" \xB7 ")}` 
   }
   counts.cost_usd = Math.round(counts.cost_usd * 1e4) / 1e4;
   const what = mode === "auto" ? "approved automatically; pull requests open and merge once the website's checks pass" : consolidating && setting === "auto" ? "waiting for approval (draft mode while a URL consolidation is open)" : "waiting for approval";
-  const summary = `${counts.title_changes} page change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities${counts.opportunity_sections ? `, ${counts.opportunity_sections} with a new section` : ""})` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""}, ${counts.links} link(s) and ${counts.cannibalization_changes} cannibalization change(s) for ${counts.cannibalization_searches} search(es) ${what}${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last2 ? "; no Search Console data yet" : ""}`;
+  const summary = `${counts.title_changes} page change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities${counts.opportunity_sections ? `, ${counts.opportunity_sections} with a new section` : ""})` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""}, ${counts.links} link(s)` + (counts.links_not_fitting ? ` (${counts.links_not_fitting} link suggestion(s) left for a person: their words don't fit the page they point to)` : "") + ` and ${counts.cannibalization_changes} cannibalization change(s) for ${counts.cannibalization_searches} search(es) ${what}${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last2 ? "; no Search Console data yet" : ""}`;
   const did = counts.title_changes + counts.links + counts.cannibalization_changes > 0;
   return { status: errors2.length ? did ? "partial" : "failed" : "succeeded", counts, errors: errors2.slice(0, 10), summary, costUsd: counts.cost_usd };
 };
