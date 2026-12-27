@@ -5,6 +5,7 @@ import { setGrowthStatus } from "@/app/actions/seo";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { FilterGroup, FilterRow } from "@/components/filters";
 import { NoDataYet } from "@/components/no-data";
+import { RefreshControl } from "@/components/refresh-control";
 import { Pager, pageSlice, parsePage } from "@/components/pager";
 import { Badge, Card, CardBody, CardHeader, EmptyState, PageHeader } from "@/components/ui";
 import { requireUser, roleAtLeast } from "@/lib/auth";
@@ -12,6 +13,8 @@ import { fmtInt, fmtPct, fmtPos } from "@/lib/format";
 import { PERIODS } from "@/lib/periods";
 import { BANDS, OPEN_STATUSES, STATUSES, filterOpportunities, parseOppFilters, type Opportunity } from "@/lib/seo/opportunities";
 import { MIN_IMPRESSIONS, loadOpportunities, parsePeriod } from "@/lib/seo/opportunities-data";
+import { pageFixes, recentLiveChanges } from "@/lib/seo/fixes";
+import { formatDubai } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "SEO opportunities" };
 
@@ -40,6 +43,24 @@ function StatusForm({ o }: { o: Opportunity }) {
   );
 }
 
+/**
+ * What is happening to the row's page: a change on its way (approval, pull request, deploy), or a change that went live
+ * recently, whose effect Google's figures show only after it re-crawls the page.
+ */
+function PageChange({ fix, liveSince }: { fix?: { crId: string; status: string; label: string }; liveSince?: { crId: string; verifiedAt: string } }) {
+  if (fix && fix.status !== "verified") {
+    return <Link href={`/approvals?cr=${fix.crId}`} className="mt-1 block text-[11px] font-medium text-ink-700 hover:text-red-700">Change {fix.label} →</Link>;
+  }
+  const since = liveSince ?? (fix ? { crId: fix.crId, verifiedAt: "" } : undefined);
+  if (!since) return null;
+  return (
+    <Link href={`/approvals?cr=${since.crId}`} className="mt-1 block text-[11px] text-green-700 hover:text-red-700"
+      title="Google needs to re-crawl the page before impressions and position change; this usually takes 1 to 4 weeks.">
+      Changed live{since.verifiedAt ? ` ${formatDubai(since.verifiedAt)}` : ""}: Google&rsquo;s figures follow in 1–4 weeks
+    </Link>
+  );
+}
+
 export default async function OpportunitiesPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const { supabase, profile } = await requireUser();
   const canEdit = roleAtLeast(profile?.role, "editor");
@@ -48,11 +69,14 @@ export default async function OpportunitiesPage({ searchParams }: { searchParams
   const f = parseOppFilters(sp);
   const header = (
     <PageHeader title="SEO growth opportunities"
-      description="Search Console queries you already appear for, grouped by how far they are from winning clicks, with the next step for each. Figures are real Search Console data; intent, relevance, priority and click estimates are worked out by the dashboard and labelled." />
+      description="Search Console queries you already appear for, grouped by how far they are from winning clicks, with the next step for each. Figures are real Search Console data; intent, relevance, priority and click estimates are worked out by the dashboard and labelled."
+      action={canEdit ? <RefreshControl module="opportunities" /> : undefined} />
   );
-  const [{ last, from, to, list, curveSiteShare }, { data: auto }] = await Promise.all([
+  const [{ last, from, to, list, curveSiteShare }, { data: auto }, fixes, live] = await Promise.all([
     loadOpportunities(supabase, period, (await currentSite())?.brand_names),
     supabase.from("seo_settings").select("automation_mode, automation_opportunities").maybeSingle(),
+    pageFixes(supabase, ["meta", "internal_link"]),
+    recentLiveChanges(supabase),
   ]);
   const automationOn = !!auto && auto.automation_mode !== "off" && auto.automation_opportunities !== false;
   if (!last) return <>{header}<NoDataYet source="Search Console" task="gsc_sync" /></>;
@@ -66,7 +90,7 @@ export default async function OpportunitiesPage({ searchParams }: { searchParams
   return (
     <>
       {header}
-      <FilterRow note={`Search Console ${from} – ${to} · queries with ${MIN_IMPRESSIONS}+ impressions`}>
+      <FilterRow note={`Search Console ${from} – ${to} (Google's final figures, 2–4 days behind) · queries with ${MIN_IMPRESSIONS}+ impressions`}>
         <FilterGroup basePath="/opportunities" param="period" options={PERIOD_OPTIONS} current={period} params={params} label="Period" />
         <FilterGroup basePath="/opportunities" param="band" options={BAND_OPTIONS} current={f.band} params={params} label="Band" />
       </FilterRow>
@@ -155,6 +179,7 @@ export default async function OpportunitiesPage({ searchParams }: { searchParams
                           <bdi>{o.path}</bdi>{o.page_count >= 2 ? ` (+${o.page_count - 1} more)` : ""}
                         </a>
                       ) : <p className="mt-1 text-xs text-warning">no page found</p>}
+                      <PageChange fix={o.page_id ? fixes.hidden.get(o.page_id) : undefined} liveSince={o.page_id ? live.get(o.page_id) : undefined} />
                     </td>
                     <td className="px-3 py-2 text-end tabular-nums text-ink-700">{fmtInt(o.impressions)}</td>
                     <td className="px-3 py-2 text-end tabular-nums text-ink-700">{fmtInt(o.clicks)}</td>

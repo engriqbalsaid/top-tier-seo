@@ -134,14 +134,16 @@ describe("GitHub App client", () => {
 // ------------------------------------------------------------------ the publishing job
 
 interface Op { table: string; op: string; payload: unknown; filters: [string, unknown][] }
-function fakeDb(crs: Record<string, unknown>[]) {
+function fakeDb(crs: Record<string, unknown>[], pages: Record<string, unknown>[] = []) {
   const ops: Op[] = [];
+  const rpcs: { fn: string; args: Record<string, unknown> }[] = [];
   const chain = (table: string) => {
     const filters: [string, unknown][] = [];
     let op = "select", payload: unknown = null;
-    const data = table === "change_requests" ? crs : table === "seo_settings" ? { site_url: `${SITE}/`, gsc_site_url: null, ga4_property_id: null } : null;
+    const data = table === "change_requests" ? crs : table === "seo_settings" ? { site_url: `${SITE}/`, gsc_site_url: null, ga4_property_id: null }
+      : table === "seo_pages" ? pages : null;
     const c: Record<string, unknown> = {};
-    for (const m of ["select", "in", "order", "limit"]) c[m] = () => c;
+    for (const m of ["select", "in", "order", "limit", "is"]) c[m] = () => c;
     c.eq = (k: string, v: unknown) => { filters.push([k, v]); return c; };
     c.update = (p: unknown) => { op = "update"; payload = p; return c; };
     c.insert = (p: unknown) => { op = "insert"; payload = p; return c; };
@@ -149,7 +151,8 @@ function fakeDb(crs: Record<string, unknown>[]) {
     c.then = (res: (v: unknown) => unknown) => { if (op !== "select") ops.push({ table, op, payload, filters }); return Promise.resolve({ data: op === "select" ? data : null, error: null }).then(res); };
     return c;
   };
-  return { db: { from: chain, rpc: async () => ({ data: null, error: null }) } as unknown as SupabaseClient, ops };
+  const rpc = async (fn: string, args: Record<string, unknown>) => { rpcs.push({ fn, args }); return { data: fn === "record_page_audit" ? { opened: 0, resolved: 0 } : null, error: null }; };
+  return { db: { from: chain, rpc } as unknown as SupabaseClient, ops, rpcs };
 }
 const ctx = (db: SupabaseClient, f: typeof fetch, extra: Partial<TaskContext> = {}): TaskContext => ({
   db, siteId: "00000000-0000-0000-0000-000000000001", runId: "run", dryRun: false, signal: new AbortController().signal, cursor: {}, log: () => {}, params: {}, env: ENV, fetch: f,
@@ -263,6 +266,21 @@ describe("change_requests job", () => {
     t = fakeDb([cr({ status: "merged", merged_at: "2026-11-28T09:00:00Z" })]);
     await changeRequests(ctx(t.db, live(false).f));
     expect(t.ops.map((o) => (o.payload as { status?: string }).status)).toContain("failed");
+  });
+
+  it("re-checks both pages as soon as the change is verified live, so the dashboard's lists show the new title", async () => {
+    const c = changes();
+    const page = (i: number) => new Response(`<html><head><title>${c[i].proposed.title} | Top Tier</title><meta name="description" content="${c[i].proposed.description}"></head><body><h1>AC</h1></body></html>`,
+      { headers: { "content-type": "text/html" } });
+    const { f, calls } = fakeFetch((url) => url.startsWith(`${SITE}/services/`) ? page(0) : url.startsWith(`${SITE}/ar/`) ? page(1) : null);
+    const t = fakeDb([cr({ status: "merged", merged_at: "2026-12-01T09:00:00Z" })], [
+      { id: "p-en", url: c[0].url, locale: "en", page_type: "service" }, { id: "p-ar", url: c[1].url, locale: "ar", page_type: "service" }]);
+    const r = await changeRequests(ctx(t.db, f));
+    expect(r.counts).toMatchObject({ verified: 1, rechecked: 2 });
+    expect(r.summary).toContain("2 live page(s) re-checked");
+    expect(t.rpcs.filter((x) => x.fn === "record_page_audit").map((x) => x.args.p_page_id).sort()).toEqual(["p-ar", "p-en"]);
+    // each page fetched twice: once to verify the change, once to re-check it
+    expect(calls.filter((x) => x.url.startsWith(`${SITE}/services/`)).length).toBe(2);
   });
 
   it("stops without changing anything when GitHub is not configured", async () => {

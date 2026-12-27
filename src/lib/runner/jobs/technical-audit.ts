@@ -161,6 +161,31 @@ async function checkOldUrls(ctx: TaskContext, site: URL, max: number, concurrenc
   return { old_urls_checked: rows.length, old_url_issues_opened: r.opened, old_url_issues_resolved: r.resolved + r.resolved_stale };
 }
 
+/**
+ * Re-checks just these pages now (their title, H1, text, links and issues), without the site-wide steps of a full
+ * audit. Used once a change is verified live, so the dashboard's lists show the new page instead of waiting for the
+ * weekend audit. At most `max` pages, three at a time.
+ */
+export async function recheckPages(ctx: TaskContext, pageIds: string[], max = 40): Promise<{ audited: number; failed: number; errors: string[] }> {
+  const ids = [...new Set(pageIds)].slice(0, max);
+  const out = { audited: 0, failed: 0, errors: [] as string[] };
+  if (!ids.length) return out;
+  const settings = await loadSettings(ctx.db, ctx.siteId);
+  const site = new URL(settings.site_url);
+  const bilingual = !settings.locales || settings.locales.length > 1;
+  const { data, error } = await ctx.db.from("seo_pages").select("id, url, locale, page_type").in("id", ids).eq("in_sitemap", true).is("removed_at", null);
+  if (error) throw new Error(`Could not list pages: ${error.message}`);
+  const queue = [...((data ?? []) as PageRow[])];
+  const worker = async () => {
+    for (let p = queue.shift(); p && !ctx.signal.aborted; p = queue.shift()) {
+      try { const r = await auditOne(ctx, p, site, bilingual); out.audited++; if (r.failed) out.failed++; }
+      catch (e) { if (!ctx.signal.aborted) out.errors.push(`${p.url}: ${(e as Error).message}`); }
+    }
+  };
+  await Promise.all(Array.from({ length: 3 }, worker));
+  return out;
+}
+
 async function auditOne(ctx: TaskContext, p: PageRow, site: URL, bilingual: boolean) {
   let issues: Issue[], audit: Record<string, unknown>, links: unknown[] | null = null, content: unknown = null, failed = false;
   try {
