@@ -56,7 +56,10 @@ function fakeDb(o: { mode: string; todayCount?: number; pages: Record<string, Re
       if (table === "seo_pages") return { data: f.id === undefined ? o.livePages ?? [] : o.pages[f.id as string] ?? null, error: null };
       if (table === "page_content" && f.page_id === undefined) return { data: o.contents ?? [], error: null };
       if (table === "page_content") return { data: { text: "We repair AC units in Dubai villas and apartments with same-day visits.", headings: [] }, error: null };
-      if (table === "internal_link_suggestions") return { data: o.suggestions ?? [], error: null };
+      if (table === "internal_link_suggestions") {
+        const all = (o.suggestions ?? []) as { id: string }[];
+        return { data: Array.isArray(f.id) ? all.filter((x) => (f.id as string[]).includes(x.id)) : all, error: null };
+      }
       return { data: null, error: null };
     };
     c.maybeSingle = async () => { single = true; return data(); };
@@ -326,6 +329,47 @@ describe("auto_optimize with SEO opportunities", () => {
     const added = ops.filter((o) => o.table === "internal_link_suggestions" && o.op === "insert").map((o) => o.payload as { source_page_id: string; anchor_text: string; target_page_id: string });
     expect(added.map((a) => [a.source_page_id, a.anchor_text, a.target_page_id])).toEqual([["s1", "AC repair", "en1"], ["s2", "AC repair", "en1"]]);
     expect(ops.find((o) => o.table === "seo_opportunity_status")).toMatchObject({ payload: { status: "in_progress" } });
+  });
+
+  it("never suggests a link whose words don't fit the page it points to (the #492 cases)", async () => {
+    const target = { id: "barari", path: "/areas/ac-duct-cleaning-services-al-barari", locale: "en", page_type: "service_area", alternate_page_id: null,
+      title: "AC Duct Cleaning in Al Barari | Top Tier", h1: "AC Duct Cleaning in Al Barari" };
+    const live = [target,
+      { id: "s1", path: "/services/ac-maintenance-repair-dubai", locale: "en", page_type: "service", alternate_page_id: null },
+      { id: "s2", path: "/areas/al-barari", locale: "en", page_type: "area", alternate_page_id: null }];
+    const contents = [
+      { page_id: "s1", text: "It focuses only on AC repair, AC duct cleaning, gas refills and installation across Dubai." },
+      { page_id: "s2", text: "Book our AC duct cleaning Al Barari team before the summer." },
+    ];
+    const barariOpp = (query: string) => opp({ query, page_id: "barari", path: target.path, page_type: "service_area", avg_position: 14, clicks: 1, in_title: true, in_h1: true });
+    const added = async (query: string) => {
+      const { db, ops } = fakeDb({ mode: "draft", pages: PAGES, scores: [], livePages: live, contents, opps: [barariOpp(query)] });
+      await autoOptimize(ctx(db, claude()));
+      return ops.filter((o) => o.table === "internal_link_suggestions" && o.op === "insert")
+        .map((o) => [(o.payload as { source_page_id: string }).source_page_id, (o.payload as { anchor_text: string }).anchor_text]);
+    };
+    // "AC duct cleaning" without the area is not this area page's link; the area page's own wording is
+    expect(await added("ac duct cleaning al barari")).toEqual([["s2", "AC duct cleaning Al Barari"]]);
+    // "AC repair" is not what a duct cleaning page is about, so the search gets no link at all
+    expect(await added("ac repair al barari")).toEqual([]);
+  });
+
+  it("adds only the link suggestions that fit their target page and leaves the rest for a person", async () => {
+    const src = { id: "src", path: "/services/ceiling-leak-tracing-dubai", url: `${SITE}/services/ceiling-leak-tracing-dubai`, locale: "en" };
+    const sugg = (id: string, anchor: string, target: Record<string, unknown>) => ({ id, anchor_text: anchor, status: "new", context: `… ${anchor} …`,
+      source: src, target: { id: `t-${id}`, url: `${SITE}${target.path}`, locale: "en", alternate_page_id: null, ...target } });
+    const suggestions = [
+      sugg("bad1", "AC repair", { path: "/areas/ac-duct-cleaning-services-al-barari", title: "AC Duct Cleaning in Al Barari", h1: null }),
+      sugg("bad2", "in Al Barari", { path: "/areas/swimming-pool-maintenance-services-al-barsha", title: "Pool Maintenance in Al Barsha", h1: null }),
+      sugg("ok", "gypsum ceiling repair", { path: "/services/gypsum-false-ceiling", title: "Gypsum Ceiling Repair & False Ceilings in Dubai", h1: null }),
+    ];
+    const { db, ops } = fakeDb({ mode: "draft", pages: PAGES, scores: [], suggestions });
+    const r = await autoOptimize(ctx(db, claude()));
+    expect(r.counts).toMatchObject({ links: 1, links_not_fitting: 2 });
+    const cr = ops.find((o) => o.table === "change_requests" && o.op === "insert")!.payload as { changes: { anchor: string }[] };
+    expect(cr.changes.map((c) => c.anchor)).toEqual(["gypsum ceiling repair"]);
+    expect(ops.find((o) => o.table === "internal_link_suggestions" && o.op === "update")).toMatchObject({ payload: { status: "planned" }, filters: { id: ["ok"] } });
+    expect(r.summary).toContain("2 link suggestion(s) left for a person");
   });
 
   it("leaves opportunities alone when that part is switched off", async () => {

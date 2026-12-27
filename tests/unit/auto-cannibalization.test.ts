@@ -48,7 +48,7 @@ const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200, head
 const pg = (id: string, locale: string, alt: string, path: string, title: string, h1: string) =>
   ({ id, url: `${SITE}${encodeURI(path)}`, path, locale, page_type: path.startsWith("/blog") ? "blog" : "service", title, meta_description: "d", h1, word_count: 800, alternate_page_id: alt });
 const PAGES: Record<string, ReturnType<typeof pg>> = {
-  main: pg("main", "en", "main_ar", "/services/painting-dubai", "Painting Services Dubai", "Painting Services in Dubai"),
+  main: pg("main", "en", "main_ar", "/services/painting-dubai", "Villa & Apartment Painting Dubai", "Villa and Apartment Painting in Dubai"),
   main_ar: pg("main_ar", "ar", "main", "/ar/خدمات/دهانات-دبي", "خدمات الدهانات في دبي", "خدمات الدهانات"),
   blog: pg("blog", "en", "blog_ar", "/blog/villa-painting-tips", "Villa Painting Tips for Dubai", "Villa Painting Tips"),
   blog_ar: pg("blog_ar", "ar", "blog", "/ar/blog/نصائح-دهان-الفلل", "نصائح دهان الفلل في دبي", "نصائح دهان الفلل"),
@@ -162,6 +162,17 @@ describe("auto_optimize: cannibalization", () => {
     const recent = fakeDb({ mode: "auto", recentMeta: [{ page_id: "blog", changes: [], status: "verified", created_at: "2026-11-20T00:00:00Z" }] });
     await autoOptimize(ctx(recent.db));
     expect(crInserts(recent.ops).map((c) => c.kind)).toEqual(["internal_link"]);
+  });
+
+  it("adds no link when the main page is not about the anchor's words (a general painting page for \"villa painting\")", async () => {
+    const main = PAGES.main;
+    PAGES.main = pg("main", "en", "main_ar", "/services/painting-dubai", "Painting Services Dubai", "Painting Services in Dubai");
+    try {
+      const { db, ops } = fakeDb({ mode: "auto" });
+      await autoOptimize(ctx(db));
+      expect(crInserts(ops).map((c) => c.kind)).toEqual(["meta"]);
+      expect(ops.some((x) => x.table === "internal_link_suggestions" && x.op === "upsert")).toBe(false);
+    } finally { PAGES.main = main; }
   });
 
   it("leaves a search alone after a fix in the last month, when its pages are duplicates, or on sites that cannot publish it", async () => {

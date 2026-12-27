@@ -28,7 +28,7 @@ import { BODY_PAGE_TYPES, SECTIONS_MAX, applyOverrides, metaProblems, overrideKe
 import { supports, TOP_TIER_PROFILE, type PublishProfile } from "@/lib/changes/profiles";
 import { BASE_BRANCH, websiteRepo } from "@/lib/github/app";
 import { periodRange } from "@/lib/periods";
-import { MAX_REFOCUS, findAnchor, hasQueryWords } from "@/lib/seo/cannibalization";
+import { MAX_REFOCUS, anchorFits, findAnchor, hasQueryWords, type LinkTarget } from "@/lib/seo/cannibalization";
 import { FIX_PAGE_COLS, GSC_SETTLE_DAYS, choosePrimary, draftCannibalizationFix, fixOnItsWay, pickCannibalization, type Candidate, type FixPage } from "@/lib/seo/cannibalization-fix";
 import { duplicatePairs, loadDupPages } from "@/lib/seo/duplicates";
 import { buildCtrCurve, buildOpportunities, type Opportunity, type OpportunityRow } from "@/lib/seo/opportunities";
@@ -150,7 +150,7 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   let mode = setting;
   const daily = Number(s?.automation_daily_pages ?? 5), threshold = Number(s?.automation_score_threshold ?? 85);
   const errors: { step: string; message: string }[] = [];
-  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, opportunity_titles: 0, opportunity_link_suggestions: 0, skipped: 0, links: 0, cost_usd: 0, cluster_pages_skipped: 0, duplicate_pages_skipped: 0,
+  const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, opportunity_titles: 0, opportunity_link_suggestions: 0, skipped: 0, links: 0, links_not_fitting: 0, cost_usd: 0, cluster_pages_skipped: 0, duplicate_pages_skipped: 0,
     opportunity_sections: 0, cannibalization_searches: 0, cannibalization_changes: 0 };
   const opportunitiesOn = s?.automation_opportunities !== false;
   let aiPriority = new Map<string, string[]>();
@@ -389,9 +389,9 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   const linkTargets = pickLinkOpportunities(opportunities, OPP_LINK_TARGETS);
   if (linkTargets.length && !ctx.signal.aborted) {
     try {
-      const { data: livePages } = await ctx.db.from("seo_pages").select("id, path, locale, page_type, alternate_page_id")
+      const { data: livePages } = await ctx.db.from("seo_pages").select("id, path, locale, page_type, alternate_page_id, title, h1")
         .eq("in_sitemap", true).is("removed_at", null).in("page_type", LINK_SOURCE_TYPES);
-      const live = (Array.isArray(livePages) ? livePages : []) as { id: string; path: string; locale: string; page_type: string; alternate_page_id: string | null }[];
+      const live = (Array.isArray(livePages) ? livePages : []) as { id: string; path: string; locale: string; page_type: string; alternate_page_id: string | null; title?: string | null; h1?: string | null }[];
       const texts = new Map<string, string>();
       for (let from = 0; live.length; from += 500) {
         const { data } = await ctx.db.from("page_content").select("page_id, text").order("page_id").range(from, from + 499);
@@ -400,6 +400,13 @@ export const autoOptimize: TaskHandler = async (ctx) => {
         if (rows.length < 500) break;
       }
       const targetIds = linkTargets.map((o) => o.page_id!);
+      // what each target page is about (its address, title and H1), so a link's words fit the page it points to
+      const about = new Map<string, LinkTarget>(live.map((p) => [p.id, p]));
+      const missing = targetIds.filter((id) => !about.has(id));
+      if (missing.length) {
+        const { data } = await ctx.db.from("seo_pages").select("id, path, title, h1").in("id", missing);
+        for (const t of (Array.isArray(data) ? data : []) as (LinkTarget & { id: string })[]) about.set(t.id, t);
+      }
       const [{ data: links }, { data: sugg }] = await Promise.all([
         ctx.db.from("page_links").select("source_page_id, target_page_id").in("target_page_id", targetIds),
         ctx.db.from("internal_link_suggestions").select("source_page_id, target_page_id").in("target_page_id", targetIds),
@@ -411,10 +418,12 @@ export const autoOptimize: TaskHandler = async (ctx) => {
         const target = live.find((p) => p.id === o.page_id);
         const sources = live.filter((p) => p.locale === o.locale && p.id !== o.page_id && p.id !== target?.alternate_page_id && !taken.has(`${p.id}>${o.page_id}`))
           .sort((a, b) => typeRank(a.page_type) - typeRank(b.page_type) || a.path.localeCompare(b.path));
+        const aboutTarget = about.get(o.page_id!) ?? (o.path ? { path: o.path } : null);
+        if (!aboutTarget) continue;   // without its address, a link's fit can't be checked
         let added = 0;
         for (const p of sources) {
           if (added >= OPP_LINKS_EACH) break;
-          const found = findAnchor(texts.get(p.id) ?? "", o.query);
+          const found = findAnchor(texts.get(p.id) ?? "", o.query, aboutTarget);
           if (!found) continue;
           const { error } = await ctx.db.from("internal_link_suggestions").insert({ source_page_id: p.id, target_page_id: o.page_id, anchor_text: found.anchor,
             context: found.context, score: 100, status: "new",
@@ -432,8 +441,15 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   const { data: openLinks } = await ctx.db.from("change_requests").select("id").eq("kind", "internal_link").eq("created_by", AUTOMATION_USER).in("status", OPEN)
     .not("title", "like", `${CANNIBAL_TITLE}%`);
   if (!(openLinks ?? []).length && !ctx.signal.aborted) {
-    const { data: sugg } = await ctx.db.from("internal_link_suggestions").select("id, context").eq("status", "new").order("score", { ascending: false }).limit(25);
-    const ids = ((sugg ?? []) as { id: string; context: string | null }[]).filter((x) => x.context?.trim()).slice(0, LINKS_PER_NIGHT).map((x) => x.id);
+    const { data: sugg } = await ctx.db.from("internal_link_suggestions")
+      .select("id, context, anchor_text, target:seo_pages!internal_link_suggestions_target_page_id_fkey(path, title, h1)")
+      .eq("status", "new").order("score", { ascending: false }).limit(60);
+    type Sugg = { id: string; context: string | null; anchor_text?: string; target?: LinkTarget | null };
+    const usable = ((Array.isArray(sugg) ? sugg : []) as unknown as Sugg[]).filter((x) => x.context?.trim());
+    // a suggestion whose words don't fit the page it points to waits for a person (add or dismiss it on Internal links)
+    const fits = usable.filter((x) => !x.target || anchorFits(x.anchor_text ?? "", x.target));
+    counts.links_not_fitting = usable.length - fits.length;
+    const ids = fits.slice(0, LINKS_PER_NIGHT).map((x) => x.id);
     if (ids.length) {
       const built = await buildLinkChanges(ctx.db, ids);
       if ("error" in built) errors.push({ step: "links", message: built.error });
@@ -467,6 +483,7 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   const what = mode === "auto" ? "approved automatically; pull requests open and merge once the website's checks pass"
     : consolidating && setting === "auto" ? "waiting for approval (draft mode while a URL consolidation is open)" : "waiting for approval";
   const summary = `${counts.title_changes} page change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities${counts.opportunity_sections ? `, ${counts.opportunity_sections} with a new section` : ""})` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""}, ${counts.links} link(s)` +
+    (counts.links_not_fitting ? ` (${counts.links_not_fitting} link suggestion(s) left for a person: their words don't fit the page they point to)` : "") +
     ` and ${counts.cannibalization_changes} cannibalization change(s) for ${counts.cannibalization_searches} search(es) ${what}` +
     `${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last ? "; no Search Console data yet" : ""}`;
   const did = counts.title_changes + counts.links + counts.cannibalization_changes > 0;
