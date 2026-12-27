@@ -21,6 +21,7 @@ export const MODULES: ModuleDef[] = [
   { slug: "analytics", label: "Analytics", group: "Performance", phase: 2, description: "Organic landing pages, engagement and leads (quote form, WhatsApp, calls) from GA4." },
   { slug: "keywords", label: "Keywords & rankings", group: "Performance", phase: 3, description: "Keyword research, volume, difficulty and daily Dubai rankings for tracked keywords." },
   { slug: "content", label: "Content optimisation", group: "Optimisation", phase: 4, description: "Page scores and English + Arabic improvement drafts for titles, meta, headings and FAQs." },
+  { slug: "page-check", label: "Page check", group: "Optimisation", phase: 4, description: "Paste a link: the live page is scored now, with what to change." },
   { slug: "internal-links", label: "Internal linking", group: "Optimisation", phase: 4, description: "Orphan and weakly linked pages, with suggested links and anchors." },
   { slug: "cannibalization", label: "Cannibalization", group: "Optimisation", phase: 3, description: "Queries where several of your pages compete with each other." },
   { slug: "technical", label: "Technical audit", group: "Optimisation", phase: 4, description: "Status codes, redirects, canonicals, hreflang, schema, Core Web Vitals and more." },
