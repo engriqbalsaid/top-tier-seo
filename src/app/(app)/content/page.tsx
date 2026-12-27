@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Pager, pageSlice, parsePage } from "@/components/pager";
 import Link from "next/link";
 import { FilterGroup, FilterRow } from "@/components/filters";
-import { NoDataYet } from "@/components/no-data";
+import { LoadFailed, NoDataYet } from "@/components/no-data";
 import { FixedPagesNote, RefreshControl } from "@/components/refresh-control";
 import { parseSort, SortHeader } from "@/components/sort-header";
 import { Badge, Card, CardBody, EmptyState, PageHeader, Stat } from "@/components/ui";
@@ -35,7 +35,8 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
   if (!last) return <>{header}<NoDataYet source="Search Console" task="gsc_sync" /></>;
 
   const { from, to } = periodRange("3m", last);
-  const [{ data }, fixes] = await Promise.all([supabase.rpc("content_scores", { p_from: from, p_to: to }), pageFixes(supabase, ["meta"])]);
+  const [{ data, error }, fixes] = await Promise.all([supabase.rpc("content_scores", { p_from: from, p_to: to }), pageFixes(supabase, ["meta"])]);
+  if (error) return <>{header}<LoadFailed what="content scores" message={error.message} /></>;
   let rows = (data ?? []) as Row[];
   if (!rows.length) return <>{header}<NoDataYet source="audit" task="technical_audit" /></>;
   // pages whose title/description change is on its way (or live but not re-checked) are left out until Refresh re-checks them
