@@ -2,7 +2,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { AUTOMATION_USER } from "@/lib/automation/constants";
-import { autoOptimize, pickLinkOpportunities, pickOpportunities, pickPages } from "@/lib/runner/jobs/auto-optimize";
+import { autoOptimize, noChangeReason, opportunityWait, pickLinkOpportunities, pickOpportunities, pickPages } from "@/lib/runner/jobs/auto-optimize";
 import { buildCtrCurve, buildOpportunities, type OpportunityRow } from "@/lib/seo/opportunities";
 import { changeRequests } from "@/lib/runner/jobs/change-requests";
 import type { TaskContext } from "@/lib/runner/tasks";
@@ -267,6 +267,24 @@ describe("choosing opportunities", () => {
       b({ query_id: "thin", page_id: "p5", in_h1: false, impressions: 5 }),       // below the Opportunities page's 10 impressions
     ]), new Set(), 10);
     expect(picked.map((o) => o.query_id).sort()).toEqual(["h1", "txt"]);
+  });
+
+  it("says why a night changed no pages", () => {
+    const list = scored([
+      opp({ query_id: "x", page_id: "p9" }),                                                            // page changed recently
+      opp({ query_id: "ok", page_id: "p4", avg_position: 14, clicks: 1, in_title: true, in_h1: true }),  // words already there
+      opp({ query_id: "t", page_id: "p7", impressions: 20 }),                                           // too few impressions
+      opp({ query_id: "c", page_id: "p2", avg_position: 30 }),                                          // page 3+
+      opp({ query_id: "d", page_id: "p8", status: "dismissed" }),                                       // not open: not counted
+    ]);
+    const wait = opportunityWait(list, new Set(["p9"]));
+    expect(wait).toEqual({ open: 4, changed_recently: 1, words_already_in_title_h1: 1, too_few_impressions: 1, not_a_lead: 0, needs_links_or_content: 1 });
+    const c = { title_changes: 0, pages_left: 50, page_limit: 50, opportunity_queue: 0, content_candidates: 0 };
+    expect(noChangeReason(c, wait)).toBe("; no page needed a new title tonight (open SEO opportunities: 1 on pages changed in the last 30 days or with a change in progress, "
+      + "1 already have their words in the title and H1 (they get internal links), 1 with too few impressions, 1 beyond page 2 (internal links and content, not a new title))");
+    expect(noChangeReason({ ...c, pages_left: 0 }, wait)).toBe("; no page changes: tonight's limit of 50 page(s) was already used today");
+    expect(noChangeReason({ ...c, title_changes: 2 }, wait)).toBe("");
+    expect(noChangeReason({ ...c, opportunity_queue: 3 }, wait)).toBe("");
   });
 
   it("gives links to every page-2 lead and strong page 3-5 searches, once each", () => {

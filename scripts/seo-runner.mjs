@@ -131198,6 +131198,31 @@ function pickOpportunities(list, exclude, n, profile = null) {
   }
   return out;
 }
+function opportunityWait(list, exclude, profile = null) {
+  const out = { open: 0, changed_recently: 0, words_already_in_title_h1: 0, too_few_impressions: 0, not_a_lead: 0, needs_links_or_content: 0 };
+  for (const o of list) {
+    if (o.status !== "new" || !o.page_id) continue;
+    out.open++;
+    if (o.band !== "A" && o.band !== "B") out.needs_links_or_content++;
+    else if (exclude.has(o.page_id)) out.changed_recently++;
+    else if (o.relevance === "low" || o.intent === "navigational") out.not_a_lead++;
+    else if (o.impressions < (o.band === "B" ? OPP_MIN_IMPRESSIONS_B : OPP_MIN_IMPRESSIONS)) out.too_few_impressions++;
+    else if (o.band === "B" && o.in_title !== false && o.in_h1 !== false && !(o.in_text === false && canAddSection(profile, o.page_type))) out.words_already_in_title_h1++;
+  }
+  return out;
+}
+function noChangeReason(c, wait2) {
+  if (c.title_changes > 0) return "";
+  if (c.pages_left <= 0) return `; no page changes: tonight's limit of ${c.page_limit} page(s) was already used today`;
+  if (c.opportunity_queue > 0 || c.content_candidates > 0) return "";
+  const parts = [];
+  if (wait2?.changed_recently) parts.push(`${wait2.changed_recently} on pages changed in the last ${RECENT_DAYS} days or with a change in progress`);
+  if (wait2?.words_already_in_title_h1) parts.push(`${wait2.words_already_in_title_h1} already have their words in the title and H1 (they get internal links)`);
+  if (wait2?.too_few_impressions) parts.push(`${wait2.too_few_impressions} with too few impressions`);
+  if (wait2?.not_a_lead) parts.push(`${wait2.not_a_lead} low relevance or brand searches`);
+  if (wait2?.needs_links_or_content) parts.push(`${wait2.needs_links_or_content} beyond page 2 (internal links and content, not a new title)`);
+  return `; no page needed a new title tonight${parts.length ? ` (open SEO opportunities: ${parts.join(", ")})` : ""}`;
+}
 function pickLinkOpportunities(list, n) {
   const seen = /* @__PURE__ */ new Set();
   return [...list].sort((a, b) => b.priority - a.priority).filter((o) => (o.status === "new" || o.status === "in_progress" && !/internal link/.test(o.status_note ?? "")) && o.page_id && (o.band === "B" && o.relevance !== "low" && o.impressions >= OPP_MIN_IMPRESSIONS_B || o.band === "C" && o.relevance === "high" && o.impressions >= OPP_MIN_IMPRESSIONS) && o.intent !== "navigational" && o.query.trim().split(/\s+/).length >= 2 && !seen.has(o.page_id) && !!seen.add(o.page_id)).slice(0, n);
@@ -131251,8 +131276,13 @@ var autoOptimize = async (ctx) => {
     duplicate_pages_skipped: 0,
     opportunity_sections: 0,
     cannibalization_searches: 0,
-    cannibalization_changes: 0
+    cannibalization_changes: 0,
+    page_limit: daily,
+    pages_left: 0,
+    opportunity_queue: 0,
+    content_candidates: 0
   };
+  let wait2 = null;
   const opportunitiesOn = s?.automation_opportunities !== false;
   let aiPriority = /* @__PURE__ */ new Map();
   try {
@@ -131262,6 +131292,7 @@ var autoOptimize = async (ctx) => {
   }
   const { data: today } = await ctx.db.from("change_requests").select("id").eq("created_by", AUTOMATION_USER).eq("kind", "meta").gte("created_at", dubaiDayStart(ctx.now()));
   let remaining = Math.max(0, daily - (today ?? []).length);
+  counts.pages_left = remaining;
   const since = new Date(ctx.now().getTime() - RECENT_DAYS * 864e5).toISOString();
   const { data: recent } = await ctx.db.from("change_requests").select("page_id, changes, status, created_at").eq("kind", "meta").gte("created_at", since);
   const { data: open2 } = await ctx.db.from("change_requests").select("page_id, changes").eq("kind", "meta").in("status", OPEN);
@@ -131315,10 +131346,12 @@ var autoOptimize = async (ctx) => {
   if (opportunitiesOn && last2) {
     try {
       const r = periodRange("3m", last2);
-      const [{ data: rows }, { data: ctr }] = await Promise.all([
+      const [{ data: rows, error: oppErr }, { data: ctr, error: ctrErr }] = await Promise.all([
         ctx.db.rpc("growth_opportunities", { p_from: r.from, p_to: r.to, p_min_impressions: OPP_MIN_IMPRESSIONS }),
         ctx.db.rpc("gsc_ctr_by_position", { p_from: r.from, p_to: r.to })
       ]);
+      if (oppErr) throw new Error(`Could not load SEO opportunities: ${oppErr.message}`);
+      if (ctrErr) errors2.push({ step: "opportunities", message: `Click curve unavailable, the generic one is used: ${ctrErr.message}` });
       const days = Math.round((Date.parse(r.to) - Date.parse(r.from)) / 864e5) + 1;
       opportunities = buildOpportunities(
         Array.isArray(rows) ? rows : [],
@@ -131340,6 +131373,8 @@ var autoOptimize = async (ctx) => {
     const r = periodRange("3m", last2);
     let budget = remaining, stop = false;
     const queue = pickOpportunities(opportunities, exclude, budget * 2, profile);
+    counts.opportunity_queue = queue.length;
+    if (!queue.length) wait2 = opportunityWait(opportunities, exclude, profile);
     const stopAt = Date.now() + OPP_STEP_MINUTES * 6e4;
     const one = async (o) => {
       counts.pages_checked++;
@@ -131483,10 +131518,12 @@ The page text did not mention the search, so a section answering it was added: "
   }
   if (client && last2 && remaining > 0) {
     const r = periodRange("3m", last2);
-    const { data: scores } = await ctx.db.rpc("content_scores", { p_from: r.from, p_to: r.to });
+    const { data: scores, error: scoreErr } = await ctx.db.rpc("content_scores", { p_from: r.from, p_to: r.to });
+    if (scoreErr) errors2.push({ step: "content_scores", message: `Pages below the score threshold were not checked: ${scoreErr.message}` });
     const scored = scores ?? [];
     counts.duplicate_pages_skipped = scored.filter((s2) => s2.score < threshold && s2.failed.some((f) => NOT_AUTO_FIXABLE.has(f))).length;
     const candidates = pickPages(scored, threshold, exclude, aiPriority);
+    counts.content_candidates = candidates.length;
     for (const cand of candidates) {
       if (remaining <= 0 || ctx.signal.aborted) break;
       counts.pages_checked++;
@@ -131681,7 +131718,8 @@ AI answers do not cite this page yet for: ${input2.aiQuestions.join(" \xB7 ")}` 
   }
   counts.cost_usd = Math.round(counts.cost_usd * 1e4) / 1e4;
   const what = mode === "auto" ? "approved automatically; pull requests open and merge once the website's checks pass" : consolidating && setting === "auto" ? "waiting for approval (draft mode while a URL consolidation is open)" : "waiting for approval";
-  const summary = `${counts.title_changes} page change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities${counts.opportunity_sections ? `, ${counts.opportunity_sections} with a new section` : ""})` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""}, ${counts.links} link(s)` + (counts.links_not_fitting ? ` (${counts.links_not_fitting} link suggestion(s) left for a person: their words don't fit the page they point to)` : "") + ` and ${counts.cannibalization_changes} cannibalization change(s) for ${counts.cannibalization_searches} search(es) ${what}${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last2 ? "; no Search Console data yet" : ""}`;
+  const summary = `${counts.title_changes} page change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities${counts.opportunity_sections ? `, ${counts.opportunity_sections} with a new section` : ""})` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""}, ${counts.links} link(s)` + (counts.links_not_fitting ? ` (${counts.links_not_fitting} link suggestion(s) left for a person: their words don't fit the page they point to)` : "") + ` and ${counts.cannibalization_changes} cannibalization change(s) for ${counts.cannibalization_searches} search(es) ${what}${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last2 ? "; no Search Console data yet" : ""}` + (client && last2 && opportunitiesOn ? noChangeReason(counts, wait2 ?? (opportunities.length && !counts.opportunity_queue ? opportunityWait(opportunities, exclude, profile) : null)) : "");
+  if (wait2) Object.assign(counts, { opportunities_waiting: wait2 });
   const did = counts.title_changes + counts.links + counts.cannibalization_changes > 0;
   return { status: errors2.length ? did ? "partial" : "failed" : "succeeded", counts, errors: errors2.slice(0, 10), summary, costUsd: counts.cost_usd };
 };

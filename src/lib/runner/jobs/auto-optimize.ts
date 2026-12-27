@@ -80,6 +80,36 @@ export function pickOpportunities(list: Opportunity[], exclude: ReadonlySet<stri
   return out;
 }
 
+/** Why open SEO opportunities got no page change tonight: counted per reason, for the run's summary. */
+export function opportunityWait(list: Opportunity[], exclude: ReadonlySet<string>, profile: PublishProfile | null = null) {
+  const out = { open: 0, changed_recently: 0, words_already_in_title_h1: 0, too_few_impressions: 0, not_a_lead: 0, needs_links_or_content: 0 };
+  for (const o of list) {
+    if (o.status !== "new" || !o.page_id) continue;
+    out.open++;
+    if (o.band !== "A" && o.band !== "B") out.needs_links_or_content++;
+    else if (exclude.has(o.page_id)) out.changed_recently++;
+    else if (o.relevance === "low" || o.intent === "navigational") out.not_a_lead++;
+    else if (o.impressions < (o.band === "B" ? OPP_MIN_IMPRESSIONS_B : OPP_MIN_IMPRESSIONS)) out.too_few_impressions++;
+    else if (o.band === "B" && o.in_title !== false && o.in_h1 !== false && !(o.in_text === false && canAddSection(profile, o.page_type))) out.words_already_in_title_h1++;
+  }
+  return out;
+}
+
+/** The night's "no page changes" reason, in plain words (empty when pages were changed or nothing explains it). */
+export function noChangeReason(c: { title_changes: number; pages_left: number; page_limit: number; opportunity_queue: number; content_candidates: number },
+  wait: ReturnType<typeof opportunityWait> | null): string {
+  if (c.title_changes > 0) return "";
+  if (c.pages_left <= 0) return `; no page changes: tonight's limit of ${c.page_limit} page(s) was already used today`;
+  if (c.opportunity_queue > 0 || c.content_candidates > 0) return "";
+  const parts: string[] = [];
+  if (wait?.changed_recently) parts.push(`${wait.changed_recently} on pages changed in the last ${RECENT_DAYS} days or with a change in progress`);
+  if (wait?.words_already_in_title_h1) parts.push(`${wait.words_already_in_title_h1} already have their words in the title and H1 (they get internal links)`);
+  if (wait?.too_few_impressions) parts.push(`${wait.too_few_impressions} with too few impressions`);
+  if (wait?.not_a_lead) parts.push(`${wait.not_a_lead} low relevance or brand searches`);
+  if (wait?.needs_links_or_content) parts.push(`${wait.needs_links_or_content} beyond page 2 (internal links and content, not a new title)`);
+  return `; no page needed a new title tonight${parts.length ? ` (open SEO opportunities: ${parts.join(", ")})` : ""}`;
+}
+
 /**
  * Searches that need authority (internal links): every page-2 search that is a real lead (band B, high or medium
  * relevance) and strong page 3-5 searches (band C, high relevance), 2+ words, one per page, best first.
@@ -151,7 +181,8 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   const daily = Number(s?.automation_daily_pages ?? 5), threshold = Number(s?.automation_score_threshold ?? 85);
   const errors: { step: string; message: string }[] = [];
   const counts = { pages_checked: 0, title_changes: 0, ai_pages: 0, opportunity_titles: 0, opportunity_link_suggestions: 0, skipped: 0, links: 0, links_not_fitting: 0, cost_usd: 0, cluster_pages_skipped: 0, duplicate_pages_skipped: 0,
-    opportunity_sections: 0, cannibalization_searches: 0, cannibalization_changes: 0 };
+    opportunity_sections: 0, cannibalization_searches: 0, cannibalization_changes: 0, page_limit: daily, pages_left: 0, opportunity_queue: 0, content_candidates: 0 };
+  let wait: ReturnType<typeof opportunityWait> | null = null;
   const opportunitiesOn = s?.automation_opportunities !== false;
   let aiPriority = new Map<string, string[]>();
   try { aiPriority = priorityPages(await promptStatuses(ctx.db)); } catch (e) { errors.push({ step: "ai_questions", message: (e as Error).message }); }
@@ -159,6 +190,7 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   // pages already handled today, and pages changed recently or with a change in progress
   const { data: today } = await ctx.db.from("change_requests").select("id").eq("created_by", AUTOMATION_USER).eq("kind", "meta").gte("created_at", dubaiDayStart(ctx.now()));
   let remaining = Math.max(0, daily - (today ?? []).length);
+  counts.pages_left = remaining;
   const since = new Date(ctx.now().getTime() - RECENT_DAYS * 86_400_000).toISOString();
   const { data: recent } = await ctx.db.from("change_requests").select("page_id, changes, status, created_at").eq("kind", "meta").gte("created_at", since);
   const { data: open } = await ctx.db.from("change_requests").select("page_id, changes").eq("kind", "meta").in("status", OPEN);
@@ -213,10 +245,12 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   if (opportunitiesOn && last) {
     try {
       const r = periodRange("3m", last);
-      const [{ data: rows }, { data: ctr }] = await Promise.all([
+      const [{ data: rows, error: oppErr }, { data: ctr, error: ctrErr }] = await Promise.all([
         ctx.db.rpc("growth_opportunities", { p_from: r.from, p_to: r.to, p_min_impressions: OPP_MIN_IMPRESSIONS }),
         ctx.db.rpc("gsc_ctr_by_position", { p_from: r.from, p_to: r.to }),
       ]);
+      if (oppErr) throw new Error(`Could not load SEO opportunities: ${oppErr.message}`);
+      if (ctrErr) errors.push({ step: "opportunities", message: `Click curve unavailable, the generic one is used: ${ctrErr.message}` });
       const days = Math.round((Date.parse(r.to) - Date.parse(r.from)) / 86_400_000) + 1;
       opportunities = buildOpportunities((Array.isArray(rows) ? rows : []) as OpportunityRow[],
         buildCtrCurve((Array.isArray(ctr) ? ctr : []) as { pos: number; clicks: number; impressions: number }[]), days);
@@ -237,6 +271,8 @@ export const autoOptimize: TaskHandler = async (ctx) => {
     // SEO opportunities come first and may use the whole night: they are searches Google already shows the site for
     let budget = remaining, stop = false;
     const queue = pickOpportunities(opportunities, exclude, budget * 2, profile);
+    counts.opportunity_queue = queue.length;
+    if (!queue.length) wait = opportunityWait(opportunities, exclude, profile);
     const stopAt = Date.now() + OPP_STEP_MINUTES * 60_000;   // leave the rest of the run for links and cannibalization
     // One opportunity: true when Claude worked on it (it counts against tonight's pages), false when it was skipped first.
     const one = async (o: Opportunity): Promise<boolean> => {
@@ -331,10 +367,12 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   // ---------------------------------------------------------------- 1. titles and descriptions
   if (client && last && remaining > 0) {
     const r = periodRange("3m", last);
-    const { data: scores } = await ctx.db.rpc("content_scores", { p_from: r.from, p_to: r.to });
+    const { data: scores, error: scoreErr } = await ctx.db.rpc("content_scores", { p_from: r.from, p_to: r.to });
+    if (scoreErr) errors.push({ step: "content_scores", message: `Pages below the score threshold were not checked: ${scoreErr.message}` });
     const scored = (scores ?? []) as Score[];
     counts.duplicate_pages_skipped = scored.filter((s) => s.score < threshold && s.failed.some((f) => NOT_AUTO_FIXABLE.has(f))).length;
     const candidates = pickPages(scored, threshold, exclude, aiPriority);
+    counts.content_candidates = candidates.length;
     for (const cand of candidates) {
       if (remaining <= 0 || ctx.signal.aborted) break;
       counts.pages_checked++;
@@ -485,7 +523,9 @@ export const autoOptimize: TaskHandler = async (ctx) => {
   const summary = `${counts.title_changes} page change(s)${counts.opportunity_titles ? ` (${counts.opportunity_titles} for SEO opportunities${counts.opportunity_sections ? `, ${counts.opportunity_sections} with a new section` : ""})` : ""}${counts.ai_pages ? ` (${counts.ai_pages} for pages not cited by AI)` : ""}, ${counts.links} link(s)` +
     (counts.links_not_fitting ? ` (${counts.links_not_fitting} link suggestion(s) left for a person: their words don't fit the page they point to)` : "") +
     ` and ${counts.cannibalization_changes} cannibalization change(s) for ${counts.cannibalization_searches} search(es) ${what}` +
-    `${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last ? "; no Search Console data yet" : ""}`;
+    `${counts.skipped ? `; ${counts.skipped} page(s) skipped` : ""}${!last ? "; no Search Console data yet" : ""}` +
+    (client && last && opportunitiesOn ? noChangeReason(counts, wait ?? (opportunities.length && !counts.opportunity_queue ? opportunityWait(opportunities, exclude, profile) : null)) : "");
+  if (wait) Object.assign(counts, { opportunities_waiting: wait });
   const did = counts.title_changes + counts.links + counts.cannibalization_changes > 0;
   return { status: errors.length ? (did ? "partial" : "failed") : "succeeded", counts, errors: errors.slice(0, 10), summary, costUsd: counts.cost_usd };
 };
