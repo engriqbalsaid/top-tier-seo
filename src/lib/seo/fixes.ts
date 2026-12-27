@@ -59,6 +59,18 @@ export function classifyFixes(crs: CrRow[], lastAudited: Map<string, string | nu
   return { hidden, linkTargets, recheck: [...recheck] };
 }
 
+/** Live since: page id → the newest change verified live on it in the last `days` days (Google's figures lag behind it). */
+export async function recentLiveChanges(db: SupabaseClient, days = 28, now = new Date()): Promise<Map<string, { crId: string; verifiedAt: string }>> {
+  const since = new Date(now.getTime() - days * 86_400_000).toISOString();
+  const { data } = await db.from("change_requests").select("id, kind, page_id, verified_at, changes").in("kind", ["meta", "internal_link"])
+    .eq("status", "verified").gte("verified_at", since).order("verified_at", { ascending: false }).limit(1000);
+  const out = new Map<string, { crId: string; verifiedAt: string }>();
+  for (const cr of (data ?? []) as (Pick<CrRow, "kind" | "page_id" | "changes"> & { id: string; verified_at: string })[]) {
+    for (const id of crPageIds(cr)) if (!out.has(id)) out.set(id, { crId: cr.id, verifiedAt: cr.verified_at });
+  }
+  return out;
+}
+
 export async function pageFixes(db: SupabaseClient, kinds: ("meta" | "internal_link")[], now = new Date()): Promise<PageFixes> {
   const since = new Date(now.getTime() - VERIFIED_WINDOW_DAYS * 86_400_000).toISOString();
   const cols = "id, title, kind, status, page_id, verified_at, changes";

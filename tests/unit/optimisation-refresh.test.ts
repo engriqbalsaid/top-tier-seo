@@ -66,7 +66,7 @@ describe("job params for a refresh", () => {
   });
 
   it("knows every Optimisation page", () => {
-    expect(Object.keys(REFRESH_MODULES).sort()).toEqual(["ai", "cannibalization", "content", "indexing", "links", "technical"]);
+    expect(Object.keys(REFRESH_MODULES).sort()).toEqual(["ai", "cannibalization", "content", "indexing", "links", "opportunities", "technical"]);
     expect(isRefreshModule("content")).toBe(true);
     expect(isRefreshModule("toString")).toBe(false);
     expect(isRefreshModule(null)).toBe(false);

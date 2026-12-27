@@ -1,6 +1,7 @@
 // What each Optimisation page's Refresh button re-checks (shared by the button, its status line and the server action).
 export const REFRESH_MODULES = {
   content: { tasks: ["technical_audit"], what: "pages with a live change, then the biggest content opportunities" },
+  opportunities: { tasks: ["technical_audit", "gsc_sync"], what: "pages with a live change, then the pages of open SEO opportunities, and Search Console data" },
   links: { tasks: ["technical_audit"], what: "pages that got new links, then refreshes link suggestions" },
   cannibalization: { tasks: ["technical_audit", "gsc_sync"], what: "the pages of fixed queries, and Search Console data" },
   technical: { tasks: ["technical_audit"], what: "pages with open issues and pages with a live change" },

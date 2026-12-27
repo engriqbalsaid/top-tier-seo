@@ -4,12 +4,14 @@ import { revalidatePath } from "next/cache";
 import { requireRole } from "@/lib/auth";
 import { periodRange } from "@/lib/periods";
 import { pageFixes } from "@/lib/seo/fixes";
+import { OPEN_STATUSES } from "@/lib/seo/opportunities";
+import { loadOpportunities } from "@/lib/seo/opportunities-data";
 import { REFRESH_EXTRA_PAGES, REFRESH_MAX_PAGES, REFRESH_MODULES, isRefreshModule, type RefreshModule } from "@/lib/seo/refresh";
 import type { ActionState } from "./types";
 import { currentSiteId } from "@/lib/site";
 
 const PATHS: Record<RefreshModule, string> = {
-  content: "/content", links: "/internal-links", cannibalization: "/cannibalization", technical: "/technical", indexing: "/indexing", ai: "/ai-search",
+  content: "/content", opportunities: "/opportunities", links: "/internal-links", cannibalization: "/cannibalization", technical: "/technical", indexing: "/indexing", ai: "/ai-search",
 };
 
 /**
@@ -30,7 +32,7 @@ export async function refreshOptimisation(_: ActionState, formData: FormData): P
 
   const ids: string[] = [];
   const add = (list: (string | null | undefined)[]) => { for (const id of list) if (id && !ids.includes(id)) ids.push(id); };
-  if (mod === "content" || mod === "technical" || mod === "cannibalization") add((await pageFixes(db, ["meta", "internal_link"])).recheck);
+  if (mod === "content" || mod === "opportunities" || mod === "technical" || mod === "cannibalization") add((await pageFixes(db, ["meta", "internal_link"])).recheck);
   if (mod === "links") add((await pageFixes(db, ["internal_link"])).recheck);
 
   if (mod === "content") {
@@ -43,6 +45,11 @@ export async function refreshOptimisation(_: ActionState, formData: FormData): P
         .sort((a, b) => Number(b.impressions) * (100 - b.score) - Number(a.impressions) * (100 - a.score));
       add(rows.slice(0, 60).map((r) => r.page_id));
     }
+  } else if (mod === "opportunities") {
+    // the pages of open searches, those automation is working on first, then by priority
+    const { list } = await loadOpportunities(db, "3m");
+    const rank = (s: string) => (s === "in_progress" ? 0 : 1);
+    add(list.filter((o) => OPEN_STATUSES.includes(o.status)).sort((a, b) => rank(a.status) - rank(b.status) || b.priority - a.priority).map((o) => o.page_id));
   } else if (mod === "links") {
     const { data } = await db.from("internal_link_suggestions").select("source_page_id").in("status", ["planned", "done"]).limit(500);
     add(((data ?? []) as { source_page_id: string }[]).map((s) => s.source_page_id));

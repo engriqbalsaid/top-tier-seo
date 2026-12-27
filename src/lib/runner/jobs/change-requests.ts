@@ -8,6 +8,8 @@ import { openLinkPullRequest, verifyLinks, type LinkCr } from "./link-changes";
 import { openConsolidatePullRequest, verifyConsolidation, type ConsolidateCr } from "./consolidate-changes";
 import { loadSettings } from "./common";
 import { rebuildConflicted } from "./rebuild-conflicts";
+import { recheckPages } from "./technical-audit";
+import { crPageIds } from "@/lib/seo/fixes";
 import { AUTOMATION_USER } from "@/lib/automation/constants";
 import type { PullRequest } from "@/lib/github/app";
 
@@ -29,7 +31,7 @@ interface Cr {
  */
 export const changeRequests: TaskHandler = async (ctx) => {
   const errors: { step: string; message: string }[] = [];
-  const counts = { opened: 0, merged: 0, closed: 0, verified: 0, failed: 0, waiting: 0, rebuilt: 0 };
+  const counts = { opened: 0, merged: 0, closed: 0, verified: 0, failed: 0, waiting: 0, rebuilt: 0, rechecked: 0 };
   const { data, error } = await ctx.db.from("change_requests")
     .select("id, kind, status, title, reason, changes, pr_number, branch, merged_at, approved_by, last_check, created_by")
     .in("status", ["approved", "pr_opened", "merged"]).order("updated_at", { ascending: true }).limit(50);
@@ -48,10 +50,16 @@ export const changeRequests: TaskHandler = async (ctx) => {
   let repo: WebsiteRepo | null = null;
   const getRepo = async () => (repo ??= await websiteRepo(ctx.env, ctx.fetch, ctx.signal, profile));
 
+  // pages whose change went live in this run: re-checked at the end, so the dashboard's lists show the new pages
+  const liveNow: string[] = [];
   const update = async (cr: { id: string; title: string }, patch: Record<string, unknown>, action?: string) => {
     if (ctx.dryRun) return;
     const { error: e } = await ctx.db.from("change_requests").update(patch).eq("id", cr.id);
     if (e) throw new Error(`Could not update change request: ${e.message}`);
+    if (patch.status === "verified") {
+      const row = rows.find((r) => r.id === cr.id);
+      if (row && row.kind !== "consolidate") liveNow.push(...crPageIds({ kind: row.kind, page_id: null, changes: row.changes as Parameters<typeof crPageIds>[0]["changes"] }));
+    }
     if (action) {
       await ctx.db.from("activity_logs").insert({ actor_type: "system", module: "approvals", action, entity_type: "change_request", entity_id: cr.id,
         details: { title: cr.title, ...(patch.pr_url ? { pr_url: patch.pr_url } : {}), ...(patch.error ? { error: patch.error } : {}) } });
@@ -98,8 +106,16 @@ export const changeRequests: TaskHandler = async (ctx) => {
     }
   }
 
+  if (liveNow.length && !ctx.signal.aborted && !ctx.dryRun) {
+    try {
+      const r = await recheckPages(ctx, liveNow);
+      counts.rechecked = r.audited;
+      for (const m of r.errors) errors.push({ step: "recheck", message: m });
+    } catch (e) { errors.push({ step: "recheck", message: (e as Error).message }); }
+  }
+
   const summary = [
-    counts.opened && `${counts.opened} pull request(s) opened`, counts.merged && `${counts.merged} merged`, counts.verified && `${counts.verified} verified live`,
+    counts.opened && `${counts.opened} pull request(s) opened`, counts.merged && `${counts.merged} merged`, counts.verified && `${counts.verified} verified live`, counts.rechecked && `${counts.rechecked} live page(s) re-checked`,
     counts.closed && `${counts.closed} closed`, counts.rebuilt && `${counts.rebuilt} rebuilt on the latest main (conflicts)`, counts.failed && `${counts.failed} failed`, counts.waiting && `${counts.waiting} waiting for merge or deploy`,
   ].filter(Boolean).join("; ") || "Nothing changed";
   const progressed = counts.opened + counts.merged + counts.verified + counts.closed + counts.waiting + counts.rebuilt > 0;
