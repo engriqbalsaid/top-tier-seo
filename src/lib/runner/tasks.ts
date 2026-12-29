@@ -6,6 +6,7 @@ import { indexInspection } from "./jobs/index-inspection";
 import { mozWeekly } from "./jobs/moz-weekly";
 import { aiVisibility } from "./jobs/ai-visibility";
 import { autoOptimize } from "./jobs/auto-optimize";
+import { brandMentions } from "./jobs/brand-mentions";
 import { changeRequests } from "./jobs/change-requests";
 import { competitorPages } from "./jobs/competitor-pages";
 import { indexSubmit } from "./jobs/index-submit";
@@ -50,6 +51,7 @@ export const TASK_HANDLERS: Record<string, TaskHandler> = {
   ga4_sync: ga4Sync,
   index_inspection: indexInspection,
   index_submit: indexSubmit,
+  brand_mentions: brandMentions,
   moz_weekly: mozWeekly,
   rank_tracking: rankTracking,
   technical_audit: technicalAudit,

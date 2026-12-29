@@ -12,7 +12,7 @@ export function serviceRoleConfigured(): boolean {
   return supabaseConfigured() && !!process.env.SUPABASE_SERVICE_ROLE_KEY;
 }
 
-export type IntegrationKey = "supabase" | "service_role" | "anthropic" | "google" | "pagespeed" | "moz" | "serper" | "indexnow" | "github" | "email" | "cron" | "gbp";
+export type IntegrationKey = "supabase" | "service_role" | "anthropic" | "google" | "pagespeed" | "moz" | "serper" | "indexnow" | "github" | "email" | "cron" | "gbp" | "firehose";
 
 export interface IntegrationStatus {
   key: IntegrationKey;
@@ -30,7 +30,7 @@ const has = (...names: string[]) => names.every((n) => !!process.env[n] && proce
  * the web app's environment. For those, a successful job run also counts as "configured". Pass the task keys that succeeded.
  */
 const RUNNER_TASKS: Partial<Record<IntegrationKey, string[]>> = {
-  google: ["gsc_sync", "ga4_sync", "index_inspection"], moz: ["moz_weekly"], serper: ["rank_tracking"], gbp: ["gbp_sync"],
+  google: ["gsc_sync", "ga4_sync", "index_inspection"], moz: ["moz_weekly"], serper: ["rank_tracking"], gbp: ["gbp_sync"], firehose: ["brand_mentions"],
 };
 
 export function integrationStatus(succeededTasks: string[] = []): IntegrationStatus[] {
@@ -49,6 +49,7 @@ function integrationList(): IntegrationStatus[] {
     { key: "moz", label: "Moz API (backlinks, Domain Authority, keyword volumes and ideas)", configured: has("MOZ_API_TOKEN"), required: true, phase: 3, hint: "MOZ_API_TOKEN" },
     { key: "gbp", label: "Google Business Profile (calls, directions, reviews, posts)", configured: has("GBP_OAUTH_CLIENT_ID", "GBP_OAUTH_CLIENT_SECRET", "GBP_OAUTH_REFRESH_TOKEN"), required: false, phase: 7, hint: "GBP_OAUTH_CLIENT_ID, GBP_OAUTH_CLIENT_SECRET, GBP_OAUTH_REFRESH_TOKEN" },
     { key: "indexnow", label: "IndexNow (Bing and others; key file on each website)", configured: has("INDEXNOW_KEY"), required: false, phase: 2, hint: "INDEXNOW_KEY (Top Tier), INDEXNOW_KEY_RAPID_PLUMBERS_DUBAI, INDEXNOW_KEY_AC_EXPERTS_DUBAI" },
+    { key: "firehose", label: "Firehose by Ahrefs (brand mentions on other websites)", configured: has("FIREHOSE_API_KEY"), required: false, phase: 3, hint: "FIREHOSE_API_KEY (tap token fh_… or management key fhm_…)" },
     { key: "serper", label: "Serper (daily rank tracking)", configured: has("SERPER_API_KEY"), required: false, phase: 3, hint: "SERPER_API_KEY" },
     { key: "anthropic", label: "Claude API", configured: has("ANTHROPIC_API_KEY"), required: true, phase: 5, hint: "ANTHROPIC_API_KEY" },
     { key: "github", label: "GitHub App (pull requests on the website repositories)", configured: has("GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY_B64", "GITHUB_APP_INSTALLATION_ID"), required: true, phase: 6, hint: "GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_B64, GITHUB_APP_INSTALLATION_ID" },

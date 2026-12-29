@@ -16334,13 +16334,13 @@ function startApiCallSpan(client, name, options, settings) {
     return { ...kept, span, name, startTime };
   });
 }
-function setCreatedIDAttribute(call, data2) {
-  if (call.createdIDAttribute === void 0 || typeof data2 !== "object" || data2 === null) {
+function setCreatedIDAttribute(call2, data2) {
+  if (call2.createdIDAttribute === void 0 || typeof data2 !== "object" || data2 === null) {
     return;
   }
-  const id = data2[call.createdIDField ?? "id"];
+  const id = data2[call2.createdIDField ?? "id"];
   if (typeof id === "string") {
-    call.span.setAttribute(call.createdIDAttribute, id);
+    call2.span.setAttribute(call2.createdIDAttribute, id);
   }
 }
 function requestAttributes(client, name, request) {
@@ -16428,24 +16428,24 @@ function serverAttributes(url2) {
     return {};
   }
 }
-function recordAttempt(call, method, url2, recordsContent = false) {
-  call.attempts = (call.attempts ?? 0) + 1;
-  if (call.attempts > 1) {
-    call.span.setAttribute(ATTR_HTTP_REQUEST_RESEND_COUNT, call.attempts - 1);
+function recordAttempt(call2, method, url2, recordsContent = false) {
+  call2.attempts = (call2.attempts ?? 0) + 1;
+  if (call2.attempts > 1) {
+    call2.span.setAttribute(ATTR_HTTP_REQUEST_RESEND_COUNT, call2.attempts - 1);
     return;
   }
-  call.span.setAttribute(ATTR_HTTP_REQUEST_METHOD, method);
+  call2.span.setAttribute(ATTR_HTTP_REQUEST_METHOD, method);
   try {
     const { protocol, host: host2, pathname, search } = new URL(url2);
-    const query = definedQuery(search.slice(1), call.queryParams, call.contentQueryParams);
-    call.span.setAttributes({
+    const query = definedQuery(search.slice(1), call2.queryParams, call2.contentQueryParams);
+    call2.span.setAttributes({
       [ATTR_URL_SCHEME]: protocol.slice(0, -1),
       [ATTR_URL_PATH]: pathname
     });
     if (query?.content && !recordsContent) {
       return;
     }
-    call.span.setAttributes({
+    call2.span.setAttributes({
       ...query !== void 0 ? { [ATTR_URL_QUERY]: query.value } : void 0,
       // With the recorded query, not the one sent.
       [ATTR_URL_FULL]: `${protocol}//${host2}${pathname}${query !== void 0 ? `?${query.value}` : ""}`
@@ -17311,9 +17311,9 @@ var init_attributes = __esm({
 });
 
 // node_modules/@anthropic-ai/sdk/lib/internal/tracing/content.mjs
-function setMessageContentAttributes(call, body, output2, limit2) {
-  const span = call.span;
-  const requestSize = call.requestContentSize;
+function setMessageContentAttributes(call2, body, output2, limit2) {
+  const span = call2.span;
+  const requestSize = call2.requestContentSize;
   if (output2 !== void 0 && requestSize !== void 0) {
     const outputMessages = JSON.stringify([{ role: "assistant", parts: contentParts(output2) }]);
     if (requestSize + 3 * outputMessages.length <= limit2 || requestSize + utf8Length(outputMessages) <= limit2) {
@@ -17329,7 +17329,7 @@ function setMessageContentAttributes(call, body, output2, limit2) {
     [ATTR_GEN_AI_OUTPUT_MESSAGES]: output2 === void 0 ? void 0 : [{ role: "assistant", parts: contentParts(output2) }]
   }, limit2);
   if (output2 === void 0) {
-    call.requestContentSize = size;
+    call2.requestContentSize = size;
   }
 }
 function contentParts(content) {
@@ -17640,29 +17640,29 @@ function sessionsCreateSpanAttributes(body) {
     return typeof id === "string" ? { [ATTR_GEN_AI_AGENT_ID]: id } : {};
   });
 }
-function recordMessagesCreateRequest(client, call, body) {
-  if (!call?.span.isRecording()) {
-    return call;
+function recordMessagesCreateRequest(client, call2, body) {
+  if (!call2?.span.isRecording()) {
+    return call2;
   }
   try {
     const { contentMode, maxContentBytes } = client.openTelemetry.traces;
     if (contentMode === "content") {
-      setMessageContentAttributes(call, body, void 0, maxContentBytes);
+      setMessageContentAttributes(call2, body, void 0, maxContentBytes);
     }
   } catch (problem) {
     loggerFor(client).debug("could not record the request on its span", problem);
   }
-  return call;
+  return call2;
 }
-function recordMessagesCreateResponse(client, call, body, data2) {
-  if (!call?.span.isRecording() || data2 instanceof Stream) {
+function recordMessagesCreateResponse(client, call2, body, data2) {
+  if (!call2?.span.isRecording() || data2 instanceof Stream) {
     return;
   }
   try {
-    setUsageSumAttributes(call.span, data2.usage, true);
+    setUsageSumAttributes(call2.span, data2.usage, true);
     const { contentMode, maxContentBytes } = client.openTelemetry.traces;
     if (contentMode === "content") {
-      setMessageContentAttributes(call, body, data2.content, maxContentBytes);
+      setMessageContentAttributes(call2, body, data2.content, maxContentBytes);
     }
   } catch (problem) {
     loggerFor(client).debug("could not record the response on its span", problem);
@@ -17727,12 +17727,12 @@ var init_headers2 = __esm({
 });
 
 // node_modules/@anthropic-ai/sdk/lib/internal/tracing/streaming.mjs
-function recordStreamedMessageContent(client, call, body, message) {
-  if (!call.span.isRecording() || client.openTelemetry.traces.contentMode !== "content") {
+function recordStreamedMessageContent(client, call2, body, message) {
+  if (!call2.span.isRecording() || client.openTelemetry.traces.contentMode !== "content") {
     return;
   }
   try {
-    setMessageContentAttributes(call, body, message.content, client.openTelemetry.traces.maxContentBytes);
+    setMessageContentAttributes(call2, body, message.content, client.openTelemetry.traces.maxContentBytes);
   } catch (problem) {
     loggerFor(client).debug("could not record the streamed message on its span", problem);
   }
@@ -17750,8 +17750,8 @@ function endMessagesCreateSpanWhenStreamEnds(client, span, stream2, props) {
   }
   span.setAttribute(ATTR_HTTP_RESPONSE_STATUS_CODE, props.response.status);
   setResponseHeaderAttributes(span, props.response);
-  const call = props.options.__span;
-  const startTime = call?.startTime;
+  const call2 = props.options.__span;
+  const startTime = call2?.startTime;
   let message;
   let usage;
   let sawDelta = false;
@@ -17765,7 +17765,7 @@ function endMessagesCreateSpanWhenStreamEnds(client, span, stream2, props) {
             const atStart = { ...event.message };
             usage = { ...event.message.usage };
             message = {};
-            for (const [, [name]] of SPAN_ATTRIBUTES[call?.name ?? ""]?.response ?? []) {
+            for (const [, [name]] of SPAN_ATTRIBUTES[call2?.name ?? ""]?.response ?? []) {
               if (name !== void 0 && name !== "usage") {
                 message[name] = atStart[name];
               }
@@ -17814,7 +17814,7 @@ function endMessagesCreateSpanWhenStreamEnds(client, span, stream2, props) {
     },
     onEnd(end2) {
       try {
-        if (message && usage && call) {
+        if (message && usage && call2) {
           const complete = sawMessageDelta || sawStop;
           let response = { ...message, usage };
           if (!complete) {
@@ -17822,15 +17822,15 @@ function endMessagesCreateSpanWhenStreamEnds(client, span, stream2, props) {
               response = without(response, path5);
             }
           }
-          setResponseAttributes(span, call.name, response);
+          setResponseAttributes(span, call2.name, response);
           setUsageSumAttributes(span, usage, complete);
         }
       } catch (problem) {
         loggerFor(client).debug("could not record the stream on its span", problem);
       }
-      const failure3 = call?.failure;
-      if (!sawStop && call?.streamed && failure3 === void 0) {
-        recordStreamedMessageContent(client, call, call.streamed.body, call.streamed.message);
+      const failure3 = call2?.failure;
+      if (!sawStop && call2?.streamed && failure3 === void 0) {
+        recordStreamedMessageContent(client, call2, call2.streamed.body, call2.streamed.message);
       }
       if (end2.reason === "failed") {
         setErrorStatus(span, end2.error);
@@ -18164,11 +18164,11 @@ var init_api_promise = __esm({
          * when the parse returns a streamed body, when the application has read that stream.
          */
         async parseResponseTraced(props) {
-          const call = props.options.__span;
-          if (!call) {
+          const call2 = props.options.__span;
+          if (!call2) {
             return this.parseResponse(__classPrivateFieldGet2(this, _APIPromise_client, "f"), props);
           }
-          const { span } = call;
+          const { span } = call2;
           let data2;
           try {
             data2 = await this.parseResponse(__classPrivateFieldGet2(this, _APIPromise_client, "f"), props);
@@ -18178,7 +18178,7 @@ var init_api_promise = __esm({
             throw error62;
           }
           const result = { status: "success", ...props, data: data2 };
-          guardTracing(__classPrivateFieldGet2(this, _APIPromise_client, "f"), () => setCreatedIDAttribute(call, data2));
+          guardTracing(__classPrivateFieldGet2(this, _APIPromise_client, "f"), () => setCreatedIDAttribute(call2, data2));
           if (props.options.stream && isAsyncIterable(data2)) {
             guardTracing(__classPrivateFieldGet2(this, _APIPromise_client, "f"), () => endAnthropicApiCallSpanWhenStreamEnds(__classPrivateFieldGet2(this, _APIPromise_client, "f"), span, data2, props));
           } else {
@@ -21951,8 +21951,8 @@ var init_SessionToolRunner = __esm({
           posted: false,
           confirmation: "deny"
         });
-      }, _SessionToolRunner_surfaceCall = function _SessionToolRunner_surfaceCall2(call) {
-        __classPrivateFieldGet2(this, _SessionToolRunner_results, "f").push(call);
+      }, _SessionToolRunner_surfaceCall = function _SessionToolRunner_surfaceCall2(call2) {
+        __classPrivateFieldGet2(this, _SessionToolRunner_results, "f").push(call2);
       }, _SessionToolRunner_execute = // ===== tool execution =====
       async function _SessionToolRunner_execute2(ev, confirmation) {
         var _a5, _b;
@@ -38457,8 +38457,8 @@ async function generateToolResponse(params, runnable, available, lastMessage, re
   }
   const sequences = /* @__PURE__ */ new Map();
   const toolResults = await Promise.all(toolUseBlocks.map(async (toolUse) => {
-    const call = calls?.get(toolUse.id);
-    const started = call?.status === "started" ? call.result : void 0;
+    const call2 = calls?.get(toolUse.id);
+    const started = call2?.status === "started" ? call2.result : void 0;
     if (toolUse.toolset_name) {
       const family = toolUse.toolset_name;
       const sequence = sequences.get(family) ?? { tail: Promise.resolve(), failed: false };
@@ -39151,8 +39151,8 @@ var init_BetaToolRunner = __esm({
         return stream2;
       }, _BetaToolRunner_startedCallsSettled = /** Waits for the calls of the last streamed reply that have started, whether or not their results were sent. */
       async function _BetaToolRunner_startedCallsSettled2() {
-        const started = [...__classPrivateFieldGet2(this, _BetaToolRunner_calls, "f")?.values() ?? []].filter((call) => call.status === "started");
-        await Promise.allSettled(started.map((call) => call.result));
+        const started = [...__classPrivateFieldGet2(this, _BetaToolRunner_calls, "f")?.values() ?? []].filter((call2) => call2.status === "started");
+        await Promise.allSettled(started.map((call2) => call2.result));
       }, _BetaToolRunner_compact = async function* _BetaToolRunner_compact2(compaction) {
         rejectCompactionEdit(this.params);
         __classPrivateFieldSet2(this, _BetaToolRunner_compaction, { status: "in_flight" }, "f");
@@ -39478,14 +39478,14 @@ Please migrate to a newer model. Visit https://docs.anthropic.com/en/docs/resour
             stream: modifiedParams.stream ?? false,
             __qualifiers: { beta: "true" }
           };
-          const call = this._client._tracer && startApiCallSpan(this._client, "anthropic.messages.create", options, messagesCreateSpanSettings(this._client, request));
-          recordMessagesCreateRequest(this._client, call, body);
+          const call2 = this._client._tracer && startApiCallSpan(this._client, "anthropic.messages.create", options, messagesCreateSpanSettings(this._client, request));
+          recordMessagesCreateRequest(this._client, call2, body);
           const promise2 = this._client.post("/v1/messages", {
             ...request,
-            __span: call
+            __span: call2
           });
-          return call ? promise2._thenUnwrap((data2) => {
-            recordMessagesCreateResponse(this._client, call, body, data2);
+          return call2 ? promise2._thenUnwrap((data2) => {
+            recordMessagesCreateResponse(this._client, call2, body, data2);
             return data2;
           }) : promise2;
         }
@@ -40937,14 +40937,14 @@ Please migrate to a newer model. Visit https://docs.anthropic.com/en/docs/resour
             headers: messagesCreateHeaders2(params, options),
             stream: params.stream ?? false
           };
-          const call = this._client._tracer && startApiCallSpan(this._client, "anthropic.messages.create", options, messagesCreateSpanSettings(this._client, request));
-          recordMessagesCreateRequest(this._client, call, body);
+          const call2 = this._client._tracer && startApiCallSpan(this._client, "anthropic.messages.create", options, messagesCreateSpanSettings(this._client, request));
+          recordMessagesCreateRequest(this._client, call2, body);
           const promise2 = this._client.post("/v1/messages", {
             ...request,
-            __span: call
+            __span: call2
           });
-          return call ? promise2._thenUnwrap((data2) => {
-            recordMessagesCreateResponse(this._client, call, body, data2);
+          return call2 ? promise2._thenUnwrap((data2) => {
+            recordMessagesCreateResponse(this._client, call2, body, data2);
             return data2;
           }) : promise2;
         }
@@ -46804,9 +46804,9 @@ var init_client = __esm({
             if (traceHeaders.length) {
               innerInit.headers = buildHeaders([innerInit.headers, traceHeaders]).values;
             }
-            const call = requestOptions.__span;
-            if (call) {
-              guardTracing(this, () => recordAttempt(call, innerInit.method ?? "GET", innerUrlStr, this.openTelemetry.traces.contentMode === "content"));
+            const call2 = requestOptions.__span;
+            if (call2) {
+              guardTracing(this, () => recordAttempt(call2, innerInit.method ?? "GET", innerUrlStr, this.openTelemetry.traces.contentMode === "content"));
             }
             if (logCtx) {
               debugLogRequestDetails(loggerFor(this), `[${logCtx.requestLogID}] sending request`, {
@@ -86584,6 +86584,7 @@ var SITE_TABLES = [
   "approval_events",
   "backlink_domain_reviews",
   "backlink_opportunities",
+  "brand_mentions",
   "cannibalization_dismissals",
   "cannibalization_fixes",
   "change_requests",
@@ -86681,21 +86682,21 @@ function scopeToSite(client, siteId) {
         get(target, prop2, receiver) {
           const value = Reflect.get(target, prop2, receiver);
           if (typeof value !== "function") return value;
-          const call = (...a) => value.apply(target, a);
+          const call2 = (...a) => value.apply(target, a);
           switch (prop2) {
             case "select":
-              return (...a) => call(...a).eq("company_id", siteId);
+              return (...a) => call2(...a).eq("company_id", siteId);
             case "update":
               return (values, ...a) => {
                 const rest = { ...values };
                 delete rest.company_id;
-                return call(rest, ...a).eq("company_id", siteId);
+                return call2(rest, ...a).eq("company_id", siteId);
               };
             case "delete":
-              return (...a) => call(...a).eq("company_id", siteId);
+              return (...a) => call2(...a).eq("company_id", siteId);
             case "insert":
             case "upsert":
-              return (values, ...a) => call(withSite(values, siteId), ...a);
+              return (values, ...a) => call2(withSite(values, siteId), ...a);
             default:
               return value.bind(target);
           }
@@ -86708,16 +86709,16 @@ function scopeToSite(client, siteId) {
         get(target, prop2, receiver) {
           const value = Reflect.get(target, prop2, receiver);
           if (typeof value !== "function") return value;
-          const call = (...a) => value.apply(target, a);
+          const call2 = (...a) => value.apply(target, a);
           switch (prop2) {
             case "select":
               return (columns, ...a) => {
                 const cols = `${columns?.trim() || "*"},${SCOPE_ALIAS}:${child.parent}!${child.fk}!inner()`;
-                return call(cols, ...a).eq(`${SCOPE_ALIAS}.company_id`, siteId);
+                return call2(cols, ...a).eq(`${SCOPE_ALIAS}.company_id`, siteId);
               };
             case "insert":
             case "upsert":
-              return (values, ...a) => gate(call(values, ...a), async () => await parentsInSite(child.parent, rowsOf(values).map((r) => r[child.fk])) ? null : `${table}: the ${child.parent} row is not part of this site`);
+              return (values, ...a) => gate(call2(values, ...a), async () => await parentsInSite(child.parent, rowsOf(values).map((r) => r[child.fk])) ? null : `${table}: the ${child.parent} row is not part of this site`);
             case "update":
             case "delete":
               return () => {
@@ -92598,7 +92599,7 @@ var domainOf2 = (url2) => {
   }
 };
 var escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-var mentions = (text3, phrase) => phrase.trim().length >= 3 && new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(phrase.trim()).replace(/\s+/g, "\\s*")}($|[^\\p{L}\\p{N}])`, "iu").test(text3);
+var mentions = (text3, phrase2) => phrase2.trim().length >= 3 && new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(phrase2.trim()).replace(/\s+/g, "\\s*")}($|[^\\p{L}\\p{N}])`, "iu").test(text3);
 function analyzeAnswer(text3, urls, brand, competitors) {
   const cited = [...new Set(urls.map(domainOf2).filter((d) => !!d))];
   const isOwn = (d) => d === brand.domain || d.endsWith(`.${brand.domain}`);
@@ -129862,13 +129863,13 @@ function contextScore(visible, anchor2, context2) {
   while (ce + right < ctx.length && te + right < text3.length && ctx[ce + right] === text3[te + right]) right++;
   return left + right;
 }
-function contextsAround(text3, phrase, radius = 90, max = 12) {
+function contextsAround(text3, phrase2, radius = 90, max = 12) {
   const out = [];
-  const hay = fold(text3), needle = fold(phrase);
+  const hay = fold(text3), needle = fold(phrase2);
   for (let i = hay.indexOf(needle); i >= 0 && out.length < max; i = hay.indexOf(needle, i + 1)) {
-    const before2 = text3[i - 1], after2 = text3[i + phrase.length];
+    const before2 = text3[i - 1], after2 = text3[i + phrase2.length];
     if (before2 && /[\p{L}\p{N}]/u.test(before2) || after2 && /[\p{L}\p{N}]/u.test(after2)) continue;
-    const start = Math.max(0, i - radius), end2 = Math.min(text3.length, i + phrase.length + radius);
+    const start = Math.max(0, i - radius), end2 = Math.min(text3.length, i + phrase2.length + radius);
     out.push(`${start > 0 ? "\u2026" : ""}${text3.slice(start, end2).trim()}${end2 < text3.length ? "\u2026" : ""}`);
   }
   return out;
@@ -130163,11 +130164,11 @@ async function websiteRepo(env, fetchImpl = fetch, signal, profile = TOP_TIER_PR
     signal
   );
   const repo = `/repos/${REPO_OWNER}/${REPO_NAME}`;
-  const call = (method, path5, body) => gh(fetchImpl, token, method, `${repo}${path5}`, body, signal);
+  const call2 = (method, path5, body) => gh(fetchImpl, token, method, `${repo}${path5}`, body, signal);
   return {
     async branchSha(branch) {
       try {
-        return (await call("GET", `/git/ref/heads/${encodeURIComponent(branch)}`)).object.sha;
+        return (await call2("GET", `/git/ref/heads/${encodeURIComponent(branch)}`)).object.sha;
       } catch (e) {
         if (e instanceof GitHubApiError && e.status === 404) return null;
         throw e;
@@ -130175,12 +130176,12 @@ async function websiteRepo(env, fetchImpl = fetch, signal, profile = TOP_TIER_PR
     },
     async createBranch(branch, fromSha) {
       if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
-      await call("POST", "/git/refs", { ref: `refs/heads/${branch}`, sha: fromSha });
+      await call2("POST", "/git/refs", { ref: `refs/heads/${branch}`, sha: fromSha });
     },
     /** File text and blob sha on a branch, or null if the file does not exist. Files over 1 MB are read raw. */
     async readFile(path5, ref) {
       try {
-        const f = await call("GET", `/contents/${path5}?ref=${encodeURIComponent(ref)}`);
+        const f = await call2("GET", `/contents/${path5}?ref=${encodeURIComponent(ref)}`);
         if (f.encoding === "base64") return { text: Buffer.from(f.content, "base64").toString("utf8"), sha: f.sha };
         const res = await fetchImpl(`${API2}${repo}/contents/${path5}?ref=${encodeURIComponent(ref)}`, {
           headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github.raw", "x-github-api-version": "2022-11-28", "user-agent": "TopTierSEO-Dashboard" },
@@ -130195,22 +130196,22 @@ async function websiteRepo(env, fetchImpl = fetch, signal, profile = TOP_TIER_PR
     },
     /** Paths of the files directly inside the given folders on a branch (with `deep`, in their sub-folders too). */
     async listFiles(ref, folders, deep = false) {
-      const tree = await call("GET", `/git/trees/${encodeURIComponent(ref)}?recursive=1`);
+      const tree = await call2("GET", `/git/trees/${encodeURIComponent(ref)}?recursive=1`);
       return tree.tree.filter((t) => t.type === "blob" && folders.some((f) => t.path.startsWith(`${f}/`) && (deep || !t.path.slice(f.length + 1).includes("/")))).map((t) => t.path);
     },
     async writeFile(path5, branch, text3, message, sha) {
       if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
-      await call("PUT", `/contents/${path5}`, { message, branch, content: Buffer.from(text3, "utf8").toString("base64"), ...sha ? { sha } : {} });
+      await call2("PUT", `/contents/${path5}`, { message, branch, content: Buffer.from(text3, "utf8").toString("base64"), ...sha ? { sha } : {} });
     },
     async openPull(head3, title, body) {
-      const existing = await call("GET", `/pulls?state=open&head=${encodeURIComponent(`${REPO_OWNER}:${head3}`)}`);
+      const existing = await call2("GET", `/pulls?state=open&head=${encodeURIComponent(`${REPO_OWNER}:${head3}`)}`);
       if (existing.length) return existing[0];
-      return call("POST", "/pulls", { title, head: head3, base: BASE_BRANCH, body, maintainer_can_modify: true });
+      return call2("POST", "/pulls", { title, head: head3, base: BASE_BRANCH, body, maintainer_can_modify: true });
     },
-    getPull: (n) => call("GET", `/pulls/${n}`),
+    getPull: (n) => call2("GET", `/pulls/${n}`),
     /** Commits on `head` that are not on `base` (oldest first), with who made them. */
     async branchCommits(base, head3) {
-      const r = await call(
+      const r = await call2(
         "GET",
         `/compare/${encRef(base)}...${encRef(head3)}`
       );
@@ -130219,15 +130220,15 @@ async function websiteRepo(env, fetchImpl = fetch, signal, profile = TOP_TIER_PR
     /** Points a dashboard branch at another commit (force). Never main. */
     async resetBranch(branch, sha) {
       if (branch === BASE_BRANCH) throw new Error("refusing to write to the main branch");
-      await call("PATCH", `/git/refs/heads/${encRef(branch)}`, { sha, force: true });
+      await call2("PATCH", `/git/refs/heads/${encRef(branch)}`, { sha, force: true });
     },
     /** The checks (GitHub Actions jobs) on a commit. Needs the App's "Checks: Read-only" permission. */
     async checkRuns(sha) {
-      return (await call("GET", `/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`)).check_runs;
+      return (await call2("GET", `/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`)).check_runs;
     },
     /** Merges a pull request, only if its head is still `sha` (so nothing pushed after the checks gets merged unchecked). */
     async mergePull(n, sha, title) {
-      await call("PUT", `/pulls/${n}/merge`, { sha, merge_method: "merge", commit_title: title });
+      await call2("PUT", `/pulls/${n}/merge`, { sha, merge_method: "merge", commit_title: title });
     }
   };
 }
@@ -130325,13 +130326,13 @@ function findAnchor(text3, query, target) {
     for (let i = 0; i + len <= ws.length; i++) {
       const part = ws.slice(i, i + len);
       if (part.filter((w) => !SMALL.has(w.toLowerCase())).length < Math.min(2, len)) continue;
-      const phrase = part.join(" ");
-      if (target && !anchorFits(phrase, target, query)) continue;
-      const ctx = contextsAround(text3, phrase, 90, 1)[0];
+      const phrase2 = part.join(" ");
+      if (target && !anchorFits(phrase2, target, query)) continue;
+      const ctx = contextsAround(text3, phrase2, 90, 1)[0];
       if (ctx) {
         const plain = ctx.replace(/^…|…$/g, "");
-        const at = plain.toLowerCase().indexOf(phrase.toLowerCase());
-        return { anchor: at >= 0 ? plain.slice(at, at + phrase.length) : phrase, context: ctx };
+        const at = plain.toLowerCase().indexOf(phrase2.toLowerCase());
+        return { anchor: at >= 0 ? plain.slice(at, at + phrase2.length) : phrase2, context: ctx };
       }
     }
   }
@@ -131848,6 +131849,343 @@ async function newSection(ctx, client, getOverrides, changes, draft, query, loca
   return { changes: out, heading: own2.heading, cost };
 }
 
+// src/lib/seo/brand-mentions.ts
+var FIREHOSE_BASE = "https://api.firehose.com";
+var RULE_TAG_PREFIX = "top-tier-seo-portal:";
+var PORTAL_TAP_NAME = "Top Tier SEO portal";
+var ruleTag = (siteId) => `${RULE_TAG_PREFIX}${siteId}`;
+var siteIdOfTag = (tag) => typeof tag === "string" && tag.startsWith(RULE_TAG_PREFIX) ? tag.slice(RULE_TAG_PREFIX.length) : null;
+function mentionTerms(site) {
+  const terms = /* @__PURE__ */ new Map();
+  const add2 = (t) => {
+    const v = t.trim().replace(/\s+/g, " ");
+    if (v) terms.set(v.toLowerCase(), v);
+  };
+  for (const name of site.brand_names ?? []) {
+    const words4 = name.trim().split(/\s+/);
+    if (words4.length >= 3 || words4.length === 1 && words4[0].length >= 12) add2(name);
+  }
+  if (site.domain) add2(site.domain.toLowerCase());
+  return [...terms.values()];
+}
+var phrase = (t) => `"${t.replace(/[\\"]/g, "\\$&")}"`;
+var escapeDomain = (d) => d.replace(/[^a-z0-9.-]/g, "");
+function mentionRule(site) {
+  const terms = mentionTerms(site);
+  if (!terms.length) return null;
+  const any2 = terms.flatMap((t) => [phrase(t), `title:${phrase(t)}`]).join(" OR ");
+  return `(${any2}) AND NOT domain:*${escapeDomain(site.domain.toLowerCase())}`;
+}
+var SseParser = class {
+  buffer = "";
+  event = "";
+  data = [];
+  id = null;
+  /** The id of the last event received (resend it as Last-Event-ID to resume). */
+  lastId = null;
+  feed(chunk) {
+    this.buffer += chunk;
+    const out = [];
+    let nl;
+    while ((nl = this.buffer.search(/\r\n|\r|\n/)) >= 0) {
+      const line = this.buffer.slice(0, nl);
+      this.buffer = this.buffer.slice(nl + (this.buffer.startsWith("\r\n", nl) ? 2 : 1));
+      if (line === "") {
+        if (this.event || this.data.length) {
+          if (this.id !== null) this.lastId = this.id;
+          out.push({ event: this.event || "message", data: this.data.join("\n"), id: this.id });
+        }
+        this.event = "";
+        this.data = [];
+        this.id = null;
+        continue;
+      }
+      if (line.startsWith(":")) continue;
+      const colon = line.indexOf(":");
+      const field = colon < 0 ? line : line.slice(0, colon);
+      const value = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /, "");
+      if (field === "event") this.event = value;
+      else if (field === "data") this.data.push(value);
+      else if (field === "id" && !value.includes("\0")) this.id = value;
+    }
+    return out;
+  }
+};
+var clip = (s, n) => s.length <= n ? s : `${s.slice(0, n - 1).trimEnd()}\u2026`;
+var validDate = (s) => typeof s === "string" && !Number.isNaN(Date.parse(s)) ? new Date(s).toISOString() : null;
+function mentionSnippet(doc, terms) {
+  const lower = terms.map((t) => t.toLowerCase());
+  for (const c of doc.diff?.chunks ?? []) {
+    if (c.typ && c.typ !== "ins") continue;
+    const text3 = (c.text ?? "").replace(/\s+/g, " ").trim();
+    const i = lower.map((t) => text3.toLowerCase().indexOf(t)).filter((n) => n >= 0).sort((a, b) => a - b)[0];
+    if (i === void 0) continue;
+    const start = Math.max(0, i - 140);
+    return clip(`${start > 0 ? "\u2026" : ""}${text3.slice(start, i + 160).trim()}`, 320);
+  }
+  return null;
+}
+function linksToSite(doc, domain2) {
+  if (typeof doc.markdown !== "string" || !doc.markdown) return null;
+  const host2 = domain2.toLowerCase().replace(/[.]/g, "\\.");
+  return new RegExp(`\\]\\(\\s*<?https?://([a-z0-9-]+\\.)*${host2}(?=[/:?#)>\\s]|$)`, "i").test(doc.markdown) || new RegExp(`href=["']https?://([a-z0-9-]+\\.)*${host2}(?=[/:?#"'])`, "i").test(doc.markdown);
+}
+function mentionFromUpdate(u, site, now) {
+  const doc = u.document ?? {};
+  let url2;
+  try {
+    url2 = new URL(String(doc.url ?? ""));
+  } catch {
+    return null;
+  }
+  if (!/^https?:$/.test(url2.protocol)) return null;
+  const domain2 = url2.hostname.toLowerCase().replace(/^www\./, "");
+  const own2 = site.domain.toLowerCase();
+  if (domain2 === own2 || domain2.endsWith(`.${own2}`)) return null;
+  const dr = Number(doc.domain_rating);
+  return {
+    company_id: site.id,
+    url: clip(url2.href, 2e3),
+    domain: clip(domain2, 255),
+    title: doc.title ? clip(doc.title.replace(/\s+/g, " ").trim(), 300) : null,
+    snippet: mentionSnippet(doc, mentionTerms(site)),
+    language: typeof doc.language === "string" ? doc.language.slice(0, 20) : null,
+    domain_rating: Number.isFinite(dr) && dr >= 0 && dr <= 100 ? Math.round(dr) : null,
+    page_category: Array.isArray(doc.page_category) ? doc.page_category.filter((c) => typeof c === "string").slice(0, 10).map((c) => c.slice(0, 100)) : [],
+    published_at: validDate(doc.publish_time),
+    matched_at: validDate(u.matched_at) ?? now.toISOString(),
+    links_to_site: linksToSite(doc, site.domain)
+  };
+}
+function listOf(body, key) {
+  if (Array.isArray(body)) return body;
+  const o = body ?? {};
+  for (const k of ["data", key, "items", "results"]) if (Array.isArray(o[k])) return o[k];
+  return [];
+}
+
+// src/lib/runner/jobs/brand-mentions.ts
+var USER_AGENT2 = "TopTierSEO-Dashboard/1.0 (+https://seo.toptiertechservices.com)";
+var STREAM_TIMEOUT_S = 90;
+var STREAM_LIMIT = 500;
+var MAX_CONNECTIONS = 4;
+var MENTIONS_SITE_ID = "00000000-0000-0000-0000-000000000001";
+var FirehoseError = class extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+  status;
+};
+async function call(ctx, token, method, path5, body) {
+  const res = await ctx.fetch(`${FIREHOSE_BASE}${path5}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${token}`,
+      accept: "application/json",
+      "user-agent": USER_AGENT2,
+      ...body === void 0 ? {} : { "content-type": "application/json" }
+    },
+    body: body === void 0 ? void 0 : JSON.stringify(body),
+    signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(3e4)])
+  });
+  const text3 = await res.text();
+  let json2 = null;
+  try {
+    json2 = text3 ? JSON.parse(text3) : null;
+  } catch {
+  }
+  if (!res.ok) {
+    const o = json2 ?? {};
+    const detail = String(o.message ?? o.error ?? (text3.slice(0, 200) || res.statusText));
+    throw new FirehoseError(res.status, `Firehose ${method} ${path5} returned HTTP ${res.status}: ${detail}`);
+  }
+  return json2;
+}
+async function tapToken(ctx, key) {
+  if (!key.startsWith("fhm_")) return { token: key, created: false };
+  const taps = listOf(await call(ctx, key, "GET", "/v1/taps"), "taps");
+  const mine = taps.find((t) => t.name === PORTAL_TAP_NAME && t.token);
+  if (mine?.token) return { token: mine.token, created: false };
+  const made = await call(ctx, key, "POST", "/v1/taps", { name: PORTAL_TAP_NAME });
+  const token = made?.token ?? made?.tap?.token ?? made?.data?.token;
+  if (!token) throw new Error("Firehose created the tap but sent no tap token");
+  return { token, created: true };
+}
+async function syncRules(ctx, token, sites) {
+  const rules = listOf(await call(ctx, token, "GET", "/v1/rules"), "rules");
+  const byRule = /* @__PURE__ */ new Map();
+  let created = 0, updated = 0;
+  for (const site of sites) {
+    const value = mentionRule(site);
+    if (!value) continue;
+    const tag = ruleTag(site.id);
+    const existing = rules.find((r) => r.tag === tag);
+    let id = existing?.id;
+    if (!existing) {
+      const r = await call(ctx, token, "POST", "/v1/rules", { value, tag });
+      id = r?.id ?? r?.data?.id ?? r?.rule?.id;
+      created++;
+    } else if (existing.value !== value) {
+      await call(ctx, token, "PUT", `/v1/rules/${encodeURIComponent(String(existing.id))}`, { value, tag });
+      updated++;
+    }
+    if (id !== void 0 && id !== null) byRule.set(String(id), site);
+  }
+  for (const r of rules) {
+    const siteId = siteIdOfTag(r.tag);
+    const site = siteId ? sites.find((s) => s.id === siteId) : void 0;
+    if (site && r.id !== void 0 && !byRule.has(String(r.id))) byRule.set(String(r.id), site);
+  }
+  return { byRule, created, updated };
+}
+async function readStream(ctx, token, o) {
+  const timeoutS = o.timeoutS ?? STREAM_TIMEOUT_S;
+  const q = new URLSearchParams({ timeout: String(timeoutS), limit: String(o.limit ?? STREAM_LIMIT) });
+  if (!o.lastId) q.set("since", o.since);
+  const res = await ctx.fetch(`${FIREHOSE_BASE}/v1/stream?${q}`, {
+    headers: {
+      authorization: `Bearer ${token}`,
+      accept: "text/event-stream",
+      "cache-control": "no-cache",
+      "user-agent": USER_AGENT2,
+      ...o.lastId ? { "last-event-id": o.lastId } : {}
+    },
+    signal: AbortSignal.any([ctx.signal, AbortSignal.timeout((timeoutS + 30) * 1e3)])
+  });
+  if (!res.ok || !res.body) {
+    const text3 = await res.text().catch(() => "");
+    throw new FirehoseError(res.status, `Firehose stream returned HTTP ${res.status}: ${text3.slice(0, 200) || res.statusText}`);
+  }
+  const parser2 = new SseParser();
+  parser2.lastId = o.lastId;
+  const updates = [];
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let ended = "closed", error62 = null;
+  try {
+    outer: for (; ; ) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      for (const ev of parser2.feed(decoder.decode(value, { stream: true }))) {
+        if (ev.event === "update") {
+          try {
+            updates.push(JSON.parse(ev.data));
+          } catch {
+          }
+        } else if (ev.event === "error") {
+          let msg = ev.data;
+          try {
+            const j = JSON.parse(ev.data);
+            msg = String(j.message ?? j.error ?? ev.data);
+          } catch {
+          }
+          error62 = msg.slice(0, 300);
+          ended = "end";
+          break outer;
+        } else if (ev.event === "end") {
+          ended = "end";
+          break outer;
+        }
+      }
+    }
+  } catch (e) {
+    if (!ctx.signal.aborted && e.name !== "TimeoutError" && e.name !== "AbortError") throw e;
+    ended = "aborted";
+  } finally {
+    await reader.cancel().catch(() => void 0);
+  }
+  return { updates, lastId: parser2.lastId, ended, error: error62 };
+}
+async function savedCursor(ctx) {
+  const { data: data2 } = await ctx.db.from("research_runs").select("cursor").eq("mode", "brand_mentions").order("started_at", { ascending: false }).limit(20);
+  for (const r of data2 ?? []) {
+    const id = r.cursor?.last_event_id;
+    if (typeof id === "string" && id) return id;
+  }
+  return null;
+}
+var brandMentions = async (ctx) => {
+  if (ctx.siteId !== MENTIONS_SITE_ID) return { status: "skipped", summary: "Brand mentions run under Top Tier for every website" };
+  const key = ctx.env.FIREHOSE_API_KEY?.trim();
+  if (!key) return { status: "skipped", summary: "FIREHOSE_API_KEY is not set: brand mentions are off" };
+  const errors2 = [];
+  const counts = {};
+  let requests = 0;
+  const fetchCounted = (input2, init) => {
+    requests++;
+    return ctx.fetch(input2, init);
+  };
+  const fc = { fetch: fetchCounted, signal: ctx.signal };
+  const { data: siteRows, error: sitesErr } = await ctx.db.from("companies").select("id, short_name, domain, brand_names").order("sort_order");
+  if (sitesErr) throw new Error(`Could not list the websites: ${sitesErr.message}`);
+  const sites = siteRows ?? [];
+  const previous = await savedCursor(ctx);
+  let lastId = previous;
+  const rows = [];
+  try {
+    const { token, created: tapCreated } = await tapToken(fc, key);
+    if (tapCreated) counts.tap_created = true;
+    if (ctx.dryRun) {
+      return {
+        status: "succeeded",
+        counts: { websites: sites.length, rules: sites.filter((s) => mentionRule(s)).length },
+        summary: "Dry run: rules checked, stream not read"
+      };
+    }
+    const { byRule, created, updated } = await syncRules(fc, token, sites);
+    Object.assign(counts, { rules: byRule.size, rules_created: created, rules_updated: updated });
+    let matches = 0, connections = 0;
+    for (; connections < MAX_CONNECTIONS && !ctx.signal.aborted; ) {
+      connections++;
+      const part = await readStream(fc, token, { lastId, since: "24h" });
+      lastId = part.lastId ?? lastId;
+      matches += part.updates.length;
+      for (const u of part.updates) {
+        const site = byRule.get(String(u.query_id ?? ""));
+        const row = site ? mentionFromUpdate(u, site, ctx.now()) : null;
+        if (row) rows.push(row);
+      }
+      if (part.error) {
+        errors2.push({ step: "stream", message: part.error });
+        break;
+      }
+      if (part.updates.length < STREAM_LIMIT) break;
+    }
+    Object.assign(counts, { matches, connections });
+  } catch (e) {
+    const err = e;
+    const hint = err instanceof FirehoseError && err.status === 401 ? " (check FIREHOSE_API_KEY: a tap token fh_\u2026 or a management key fhm_\u2026)" : err instanceof FirehoseError && err.status === 402 ? " (no Firehose credit left on the plan)" : "";
+    errors2.push({ step: "firehose", message: `${err.message}${hint}` });
+  } finally {
+    await recordUsage(ctx.db, "firehose", "stream", requests);
+  }
+  let saved = { added: 0, updated: 0 };
+  if (rows.length) {
+    const { data: data2, error: error62 } = await ctx.db.rpc("record_brand_mentions", { p_rows: rows });
+    if (error62) {
+      errors2.push({ step: "save", message: error62.message });
+      lastId = previous;
+    } else saved = data2;
+  }
+  const perSite = Object.fromEntries(sites.map((s) => [s.short_name, rows.filter((r) => r.company_id === s.id).length]));
+  Object.assign(counts, {
+    mentions_added: saved.added,
+    mentions_seen_again: saved.updated,
+    per_website: perSite,
+    unlinked: rows.filter((r) => r.links_to_site === false).length
+  });
+  const summary = `${saved.added} new brand mention(s)${saved.updated ? `, ${saved.updated} seen again` : ""}` + (rows.length ? ` (${Object.entries(perSite).filter(([, n]) => n).map(([s, n]) => `${s} ${n}`).join(", ")})` : "");
+  const anyWork = counts.matches !== void 0;
+  return {
+    status: ctx.signal.aborted ? "partial" : !errors2.length ? "succeeded" : anyWork ? "partial" : "failed",
+    counts,
+    errors: errors2,
+    summary,
+    cursor: lastId ? { last_event_id: lastId } : void 0
+  };
+};
+
 // src/lib/audit/analyze.ts
 import { createHash } from "node:crypto";
 var sameUrl = (a, b) => a.replace(/\/$/, "") === b.replace(/\/$/, "");
@@ -132442,7 +132780,7 @@ async function rebuildConflicted(ctx, repo, cr, pr, update2, fail, strict, probl
 }
 
 // src/lib/audit/fetch-page.ts
-var USER_AGENT2 = "TopTierSEO-Audit/1.0 (+https://seo.toptiertechservices.com)";
+var USER_AGENT3 = "TopTierSEO-Audit/1.0 (+https://seo.toptiertechservices.com)";
 var MAX_BYTES = 2 * 1024 * 1024;
 var bare = (h) => h.toLowerCase().replace(/^www\./, "");
 async function fetchOwnPage(url2, siteHost, o) {
@@ -132457,7 +132795,7 @@ async function fetchOwnPage(url2, siteHost, o) {
     const started = Date.now();
     const res = await o.fetchImpl(u, {
       redirect: "manual",
-      headers: { "user-agent": USER_AGENT2, accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5", "accept-language": "en,ar;q=0.8" },
+      headers: { "user-agent": USER_AGENT3, accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5", "accept-language": "en,ar;q=0.8" },
       signal: AbortSignal.any([o.signal, AbortSignal.timeout(o.timeoutMs ?? 25e3)])
     });
     if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
@@ -132478,8 +132816,8 @@ async function fetchOwnPage(url2, siteHost, o) {
 }
 
 // src/lib/audit/suggest.ts
-function wholePhraseIndex(text3, phrase) {
-  const hay = text3.toLowerCase(), needle = phrase.toLowerCase();
+function wholePhraseIndex(text3, phrase2) {
+  const hay = text3.toLowerCase(), needle = phrase2.toLowerCase();
   const word = /[\p{L}\p{N}]/u;
   for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + 1)) {
     const before2 = text3[i - 1], after2 = text3[i + needle.length];
@@ -132487,10 +132825,10 @@ function wholePhraseIndex(text3, phrase) {
   }
   return -1;
 }
-function contextAround(text3, phrase, radius = 90) {
-  const i = wholePhraseIndex(text3, phrase);
+function contextAround(text3, phrase2, radius = 90) {
+  const i = wholePhraseIndex(text3, phrase2);
   if (i < 0) return null;
-  const start = Math.max(0, i - radius), end2 = Math.min(text3.length, i + phrase.length + radius);
+  const start = Math.max(0, i - radius), end2 = Math.min(text3.length, i + phrase2.length + radius);
   return `${start > 0 ? "\u2026" : ""}${text3.slice(start, end2).trim()}${end2 < text3.length ? "\u2026" : ""}`;
 }
 function buildSuggestions(pages, targets, existing, o = { perTarget: 3, max: 300 }) {
@@ -132499,17 +132837,17 @@ function buildSuggestions(pages, targets, existing, o = { perTarget: 3, max: 300
   const seen = /* @__PURE__ */ new Set();
   for (const t of [...targets].sort((a, b) => b.weight - a.weight)) {
     const target = byId.get(t.page_id);
-    const phrase = t.phrase.trim();
-    if (!target || phrase.split(/\s+/).length < 2 || phrase.length < 6) continue;
-    const candidates = pages.filter((s) => s.id !== target.id && s.locale === target.locale && !existing.has(`${s.id}>${target.id}`)).map((s) => ({ s, context: contextAround(s.text, phrase) })).filter((x) => !!x.context).sort((a, b) => b.s.impressions - a.s.impressions).slice(0, o.perTarget);
+    const phrase2 = t.phrase.trim();
+    if (!target || phrase2.split(/\s+/).length < 2 || phrase2.length < 6) continue;
+    const candidates = pages.filter((s) => s.id !== target.id && s.locale === target.locale && !existing.has(`${s.id}>${target.id}`)).map((s) => ({ s, context: contextAround(s.text, phrase2) })).filter((x) => !!x.context).sort((a, b) => b.s.impressions - a.s.impressions).slice(0, o.perTarget);
     for (const { s, context: context2 } of candidates) {
-      const key = `${s.id}>${target.id}>${phrase.toLowerCase()}`;
+      const key = `${s.id}>${target.id}>${phrase2.toLowerCase()}`;
       if (seen.has(key)) continue;
       seen.add(key);
       out.push({
         source_page_id: s.id,
         target_page_id: target.id,
-        anchor_text: phrase,
+        anchor_text: phrase2,
         context: context2,
         reason: t.reason,
         score: Math.round((t.weight + Math.log10(1 + s.impressions)) * 100) / 100
@@ -134443,6 +134781,7 @@ var TASK_HANDLERS = {
   ga4_sync: ga4Sync,
   index_inspection: indexInspection,
   index_submit: indexSubmit,
+  brand_mentions: brandMentions,
   moz_weekly: mozWeekly,
   rank_tracking: rankTracking,
   technical_audit: technicalAudit,
