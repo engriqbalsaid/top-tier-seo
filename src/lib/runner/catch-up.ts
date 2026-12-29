@@ -7,7 +7,7 @@
  */
 
 /** Daily jobs that keep the dashboard's data or the nightly fixes current. Reports and email are not caught up. */
-export const CATCH_UP_TASKS = ["gsc_sync", "ga4_sync", "gbp_sync", "rank_tracking", "auto_optimize"] as const;
+export const CATCH_UP_TASKS = ["gsc_sync", "ga4_sync", "gbp_sync", "rank_tracking", "auto_optimize", "brand_mentions"] as const;
 const GRACE_MINUTES = 30;   // the job's own run may still be going (up to 28 minutes)
 const WINDOW_HOURS = 18;    // later than this, the next scheduled run is closer: wait for it
 

@@ -15,7 +15,7 @@ export const SITE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 /** Tables with a company_id column (kept in step with the database by tests/db/site-scope.test.ts). */
 export const SITE_TABLES = [
   "activity_logs", "ai_conversations", "ai_readiness_checks", "ai_visibility_checks", "ai_visibility_prompts", "api_usage",
-  "approval_events", "backlink_domain_reviews", "backlink_opportunities", "cannibalization_dismissals", "cannibalization_fixes",
+  "approval_events", "backlink_domain_reviews", "backlink_opportunities", "brand_mentions", "cannibalization_dismissals", "cannibalization_fixes",
   "change_requests", "citation_sources", "competitor_ignored_domains", "competitor_pages", "competitors", "domain_metrics_history",
   "ga4_daily_events", "ga4_daily_landing", "ga4_daily_notset", "gbp_daily_metrics", "gbp_posts", "gbp_profile", "gbp_reviews",
   "gsc_daily_site", "gsc_queries", "gsc_sync_state", "index_submissions", "internal_link_suggestions", "job_alerts", "keyword_ideas",

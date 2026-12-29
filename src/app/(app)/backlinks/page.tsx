@@ -71,7 +71,8 @@ export default async function BacklinksPage({ searchParams }: { searchParams: Pr
     supabase.from("competitor_link_pages").select("source_domain").limit(10000),
   ]);
   const o = ov as Overview | null;
-  const header = <PageHeader title="Backlinks" description="Domain Authority, linking domains and link opportunities from Moz, updated weekly; toxic domains, disavow.txt and local citations." />;
+  const header = <PageHeader title="Backlinks" description="Domain Authority, linking domains and link opportunities from Moz, updated weekly; toxic domains, disavow.txt and local citations."
+    action={<Link href="/backlinks/mentions" className="text-sm font-medium text-red-700 hover:underline">Brand mentions (who mentions you without a link) →</Link>} />;
   const toxic = (toxicRows ?? []) as Toxic[];
   const toDisavow = toxic.filter((t) => t.decision !== "keep");
   const excluded = (excludedRows ?? []) as Excluded[];
