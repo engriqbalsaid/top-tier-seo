@@ -91924,6 +91924,24 @@ async function fetchOwnHost(ctx, url2, siteHost) {
   if (text3.length > MAX_SITEMAP_BYTES) throw new Error(`${url2} is larger than 20 MB`);
   return text3;
 }
+async function oldUrlRedirectsHere(ctx, chosen, pageUrl, siteOrigin) {
+  if (!chosen) return false;
+  const from = toPageRef(chosen, siteOrigin), page = toPageRef(pageUrl, siteOrigin);
+  if (!from || !page || from.url === page.url || !/^https?:$/.test(new URL(chosen).protocol)) return false;
+  try {
+    const res = await ctx.fetch(chosen, {
+      headers: { "user-agent": USER_AGENT },
+      redirect: "manual",
+      signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(15e3)])
+    });
+    await res.body?.cancel().catch(() => void 0);
+    const location2 = res.headers.get("location");
+    if (![301, 308].includes(res.status) || !location2) return false;
+    return toPageRef(new URL(location2, chosen).href, siteOrigin)?.url === page.url;
+  } catch {
+    return false;
+  }
+}
 async function readSitemaps(ctx, rootUrl, siteHost) {
   const root2 = parseSitemap(await fetchOwnHost(ctx, rootUrl, siteHost));
   if (root2.kind === "urlset") return { urls: root2.urls, sitemaps: [rootUrl] };
@@ -91968,7 +91986,7 @@ var indexInspection = async (ctx) => {
     const error62 = firstRes.error ?? restRes.error;
     if (error62) throw new Error(`Could not list pages: ${error62.message}`);
     const pages = firstThenRest(firstRes.data ?? [], restRes.data ?? [], max);
-    let requests = 0, inspected = 0, failures = 0, consecutive = 0;
+    let requests = 0, inspected = 0, failures = 0, consecutive = 0, oldUrlCanonicals = 0;
     const client = {
       siteUrl: settings.gsc_site_url,
       token: tokenProvider(serviceAccountFromEnv(ctx.env), SCOPES.searchConsole, ctx.fetch),
@@ -91983,7 +92001,11 @@ var indexInspection = async (ctx) => {
       for (const p of pages ?? []) {
         if (ctx.signal.aborted) break;
         try {
-          const result = await inspectUrl(client, p.url);
+          const result = { ...await inspectUrl(client, p.url) };
+          if (await oldUrlRedirectsHere(ctx, result.googleCanonical, p.url, site.origin)) {
+            result.googleCanonicalRedirectsHere = true;
+            oldUrlCanonicals++;
+          }
           if (!ctx.dryRun) {
             const { error: recErr } = await ctx.db.rpc("record_url_inspection", { p_page_id: p.id, p_result: result });
             if (recErr) throw new Error(recErr.message);
@@ -92005,11 +92027,12 @@ var indexInspection = async (ctx) => {
     } finally {
       await recordUsage(ctx.db, "google_gsc", "url_inspection", requests);
     }
-    Object.assign(counts, { inspected, inspection_failures: failures, inspection_queue: pages?.length ?? 0 });
+    Object.assign(counts, { inspected, inspection_failures: failures, inspection_queue: pages?.length ?? 0, google_on_old_url: oldUrlCanonicals });
   }
   const summary = [
     counts.sitemap_urls !== void 0 ? `Sitemap: ${counts.sitemap_urls} URLs (+${counts.sitemap_added ?? 0} / -${counts.sitemap_removed ?? 0})` : "Sitemap: failed",
-    counts.inspected !== void 0 ? `inspected ${counts.inspected} page(s)` : null
+    counts.inspected !== void 0 ? `inspected ${counts.inspected} page(s)` : null,
+    Number(counts.google_on_old_url ?? 0) > 0 ? `${counts.google_on_old_url} still shown by Google under their old URL (redirect OK)` : null
   ].filter(Boolean).join("; ");
   const anyWork = counts.sitemap_urls !== void 0 || Number(counts.inspected ?? 0) > 0;
   return {
