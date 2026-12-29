@@ -78,4 +78,25 @@ describe("content score penalties", () => {
     await svc(() => q("select public.record_url_inspection($1, $2::jsonb)", [ids[BLOG], json({ verdict: "NEUTRAL", coverageState: "Duplicate, Google chose different canonical than user", googleCanonical: SITE + HUB })]));
     expect((await scores()).get(ids[BLOG])!.failed).toContain("duplicate_content");
   });
+
+  it("does not penalise a page Google still shows under its own old URL that redirects to it, and switches back when it no longer does", async () => {
+    const OLD = `${SITE}/services/ac-cleaning-dubai/jumeirah`;
+    const inspect = (redirectsHere: boolean) => svc(() => q("select public.record_url_inspection($1, $2::jsonb)", [ids[AREA], json({
+      verdict: "NEUTRAL", coverageState: "Duplicate, Google chose different canonical than user", googleCanonical: OLD,
+      ...(redirectsHere ? { googleCanonicalRedirectsHere: true } : {}) })]));
+    const findings = async () => q<{ issue_code: string; severity: string; google_canonical: string }>(
+      "select issue_code, severity, details->>'google_canonical' as google_canonical from public.audit_issues where page_id = $1 and resolved_at is null and issue_code like 'google_%' order by issue_code", [ids[AREA]]);
+    await q("delete from public.audit_issues where page_id = $1 and issue_code = 'near_duplicate'", [ids[AREA]]);
+
+    await inspect(true);
+    expect(await findings()).toEqual([{ issue_code: "google_prefers_old_url", severity: "info", google_canonical: OLD }]);
+    expect((await scores()).get(ids[AREA])!.failed).not.toContain("duplicate_content");
+
+    await inspect(false);   // the old URL stopped redirecting here: a real duplicate again
+    expect(await findings()).toEqual([{ issue_code: "google_canonical_other", severity: "warning", google_canonical: OLD }]);
+    expect((await scores()).get(ids[AREA])!.failed).toContain("duplicate_content");
+
+    await svc(() => q("select public.record_url_inspection($1, $2::jsonb)", [ids[AREA], json({ verdict: "PASS", coverageState: "Submitted and indexed", googleCanonical: SITE + AREA })]));
+    expect(await findings()).toEqual([]);
+  });
 });

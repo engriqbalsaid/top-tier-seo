@@ -6,7 +6,7 @@ import { META_ISSUE_CHECKS } from "./analyze";
  *   content  page text (thin, near-duplicate, Google picked another canonical): AI rewrite of the page copy
  *            (intro, sections, FAQs, title, description, H1), or edit by hand
  *   redirect old URLs still in Google: fixed with a 301 in the Duplicate URL clusters card
- *   none     nothing to fix on the site (an old URL that already redirects in one 301)
+ *   none     nothing to fix on the site (an old URL that already redirects in one 301, or Google still choosing it)
  *   code     needs a change in the website code or hosting, not in a page's text: no edit form (this includes a
  *            missing H1: the website's H1 override only replaces an H1 the page already has)
  * Every edit becomes a change request in the Approval center; nothing reaches the website without approval.
@@ -26,7 +26,7 @@ export const ISSUE_DRAFT_CHECKS: Record<string, string> = { ...META_ISSUE_CHECKS
 export function issueFixKind(code: string): IssueFixKind {
   if (Object.hasOwn(META_ISSUE_CHECKS, code)) return "meta";
   if (Object.hasOwn(CONTENT_ISSUE_CHECKS, code)) return "content";
-  if (code === "old_url_impressions") return "none";
+  if (code === "old_url_impressions" || code === "google_prefers_old_url") return "none";
   if (code.startsWith("old_url_")) return "redirect";
   return "code";
 }

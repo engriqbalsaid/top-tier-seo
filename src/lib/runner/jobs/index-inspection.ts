@@ -1,6 +1,7 @@
 import { SCOPES, serviceAccountFromEnv, tokenProvider } from "@/lib/google/auth";
 import { inspectUrl } from "@/lib/google/gsc";
 import { parseSitemap, sitemapEntries, type SitemapUrl } from "@/lib/seo/sitemap";
+import { toPageRef } from "@/lib/seo/urls";
 import type { TaskContext, TaskHandler } from "../tasks";
 import { firstThenRest, idsParam, loadSettings, numParam, recordUsage } from "./common";
 
@@ -20,6 +21,29 @@ async function fetchOwnHost(ctx: TaskContext, url: string, siteHost: string): Pr
   const text = await res.text();
   if (text.length > MAX_SITEMAP_BYTES) throw new Error(`${url} is larger than 20 MB`);
   return text;
+}
+
+/**
+ * True when the URL Google chose as canonical is one of our own old URLs that now sends a single permanent
+ * redirect (301/308) straight to this page: Google has not yet moved to the new address, which is not duplicate
+ * content. Checked live, on the site's own host only; any error counts as false (the finding stays a duplicate).
+ */
+export async function oldUrlRedirectsHere(ctx: Pick<TaskContext, "fetch" | "signal">, chosen: string | undefined, pageUrl: string, siteOrigin: string): Promise<boolean> {
+  if (!chosen) return false;
+  const from = toPageRef(chosen, siteOrigin), page = toPageRef(pageUrl, siteOrigin);
+  if (!from || !page || from.url === page.url || !/^https?:$/.test(new URL(chosen).protocol)) return false;
+  try {
+    const res = await ctx.fetch(chosen, {
+      headers: { "user-agent": USER_AGENT }, redirect: "manual",
+      signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)]),
+    });
+    await res.body?.cancel().catch(() => undefined);
+    const location = res.headers.get("location");
+    if (![301, 308].includes(res.status) || !location) return false;
+    return toPageRef(new URL(location, chosen).href, siteOrigin)?.url === page.url;
+  } catch {
+    return false;
+  }
 }
 
 /** Follows a sitemap index one level deep (child sitemaps must be on the same host). */
@@ -80,7 +104,7 @@ export const indexInspection: TaskHandler = async (ctx) => {
     if (error) throw new Error(`Could not list pages: ${error.message}`);
     const pages = firstThenRest((firstRes.data ?? []) as { id: string; url: string }[], (restRes.data ?? []) as { id: string; url: string }[], max);
 
-    let requests = 0, inspected = 0, failures = 0, consecutive = 0;
+    let requests = 0, inspected = 0, failures = 0, consecutive = 0, oldUrlCanonicals = 0;
     const client = {
       siteUrl: settings.gsc_site_url, token: tokenProvider(serviceAccountFromEnv(ctx.env), SCOPES.searchConsole, ctx.fetch),
       fetchImpl: ctx.fetch, signal: ctx.signal, onRequest: () => { requests++; },
@@ -90,7 +114,12 @@ export const indexInspection: TaskHandler = async (ctx) => {
       for (const p of pages ?? []) {
         if (ctx.signal.aborted) break;
         try {
-          const result = await inspectUrl(client, p.url);
+          const result: Record<string, unknown> = { ...(await inspectUrl(client, p.url)) };
+          // Google still on our old address for this page (it redirects here): not a duplicate, see google_canonical_issue
+          if (await oldUrlRedirectsHere(ctx, result.googleCanonical as string | undefined, p.url, site.origin)) {
+            result.googleCanonicalRedirectsHere = true;
+            oldUrlCanonicals++;
+          }
           if (!ctx.dryRun) {
             const { error: recErr } = await ctx.db.rpc("record_url_inspection", { p_page_id: p.id, p_result: result });
             if (recErr) throw new Error(recErr.message);
@@ -109,12 +138,13 @@ export const indexInspection: TaskHandler = async (ctx) => {
     } finally {
       await recordUsage(ctx.db, "google_gsc", "url_inspection", requests);
     }
-    Object.assign(counts, { inspected, inspection_failures: failures, inspection_queue: pages?.length ?? 0 });
+    Object.assign(counts, { inspected, inspection_failures: failures, inspection_queue: pages?.length ?? 0, google_on_old_url: oldUrlCanonicals });
   }
 
   const summary = [
     counts.sitemap_urls !== undefined ? `Sitemap: ${counts.sitemap_urls} URLs (+${counts.sitemap_added ?? 0} / -${counts.sitemap_removed ?? 0})` : "Sitemap: failed",
     counts.inspected !== undefined ? `inspected ${counts.inspected} page(s)` : null,
+    Number(counts.google_on_old_url ?? 0) > 0 ? `${counts.google_on_old_url} still shown by Google under their old URL (redirect OK)` : null,
   ].filter(Boolean).join("; ");
   const anyWork = counts.sitemap_urls !== undefined || Number(counts.inspected ?? 0) > 0;
   return {
