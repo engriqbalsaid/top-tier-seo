@@ -32,7 +32,7 @@ describe("title/description changes", () => {
   });
 
   it("count the brand suffix the website adds when checking title length", () => {
-    expect(TITLE_IDEAL).toBe(54);
+    expect(TITLE_IDEAL).toBe(49);
     // " | Top Tier" (11) and " | توب تير" (10) are added unless the title already names the brand
     expect(shownTitleLength("Industrial Painting Dubai | Warehouses & Steel", "en")).toBe(57);
     expect(shownTitleLength("تسرب المياه من السقف في دبي: ماذا تفعل ومن يدفع؟", "ar")).toBe(58);
@@ -41,11 +41,15 @@ describe("title/description changes", () => {
     const c = changes();
     c[0].proposed.title = "x".repeat(54);
     expect(metaWarnings(c)).toEqual([]);
-    // 58 characters passed the old warning but shows as 69, which the Technical audit flags
+    // When the suffix would take a title past 60, the website shows the title as written (as it does on the live site)
     c[0].proposed.title = "Swimming Pool Maintenance in Jumeirah Village Circle | JVC";
-    expect(metaWarnings(c).join(" ")).toMatch(/English title shows as 69 characters with "\| Top Tier" added; keep it to 65 or fewer/);
+    expect(shownTitleLength(c[0].proposed.title, "en")).toBe(58);
     c[1].proposed.title = "تسرب المياه من السقف في دبي: ماذا تفعل ومن يتحمل التكلفة؟";
-    expect(metaWarnings(c).join(" ")).toMatch(/Arabic title shows as 67 characters/);
+    expect(shownTitleLength(c[1].proposed.title, "ar")).toBe(57);
+    expect(metaWarnings(c)).toEqual([]);
+    // 62 characters: Google cuts it off, so the change is rejected (the website's check rejects it too)
+    c[0].proposed.title = "Commercial Property Maintenance Services Dubai | AMC & Repairs";
+    expect(metaProblems(c).join(" ")).toMatch(/English title must be 10-60/);
   });
 
   it("reject a single language, bad lengths, non-Arabic Arabic, markup and no-ops", () => {
@@ -53,7 +57,7 @@ describe("title/description changes", () => {
     const c = changes();
     c[0].proposed.title = "Short"; c[1].proposed.title = "AC repair in Dubai"; c[1].proposed.description = "AC maintenance and repair in Dubai, in English by mistake <b>";
     const p = metaProblems(c).join(" ");
-    expect(p).toMatch(/English title must be 10-70/);
+    expect(p).toMatch(/English title must be 10-60/);
     expect(p).toMatch(/must be written in Arabic/);
     expect(p).toMatch(/must not contain < or >/);
     // one language may stay as it is; both unchanged is a no-op

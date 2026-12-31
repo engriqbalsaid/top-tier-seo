@@ -55,7 +55,7 @@ describe("English-only title and description changes", () => {
   });
 
   it("say what is wrong with lengths and no-op changes", () => {
-    expect(metaProblems([change({ proposed: { title: "Short", description: "Too short" } })], RAPID).join(" ")).toMatch(/title must be 10-70.*description must be 50-170/);
+    expect(metaProblems([change({ proposed: { title: "Short", description: "Too short" } })], RAPID).join(" ")).toMatch(/title must be 10-60.*description must be 50-170/);
     const same = change({ proposed: { ...change().current, description: "Old description that is long enough to pass the length check." },
       current: { title: "Leak Detection in Dubai", description: "Old description that is long enough to pass the length check." } });
     expect(metaProblems([same], RAPID)).toEqual(["Nothing changes: write the new title or description."]);
