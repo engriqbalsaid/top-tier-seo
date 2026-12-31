@@ -6,10 +6,12 @@ import { supports, TOP_TIER_PROFILE, type PublishProfile } from "./profiles";
 
 /** Top Tier's overrides file; other websites have their own (PublishProfile.overridesFile). */
 export const OVERRIDES_FILE = TOP_TIER_PROFILE.overridesFile;
-// Limits enforced by the website's `npm run i18n:check`. The site adds " | Top Tier" (" | توب تير" in Arabic) to every
-// title that does not already name the brand, and the Technical audit flags titles longer than TITLE_SHOWN_MAX as shown
-// on the page. TITLE_IDEAL is the longest English title that still fits once the suffix is added.
-export const TITLE_MIN = 10, TITLE_MAX = 70, TITLE_SHOWN_MAX = 65;
+// Limits enforced by the website's `npm run i18n:check` (TITLE_MAX in its src/i18n/seo-overrides.ts). Google shows
+// about 60 characters of a title, so the site adds " | Top Tier" (" | توب تير" in Arabic) only when the title does not
+// already name the brand and the result still fits in 60 (MAX_TITLE in its src/i18n/metadata.ts); otherwise it shows the
+// title as written. The Technical audit flags titles longer than TITLE_SHOWN_MAX as shown on the page. TITLE_IDEAL is
+// the longest English title that still gets the suffix.
+export const TITLE_MIN = 10, TITLE_MAX = 60, TITLE_SHOWN_MAX = 60;
 /** The longest English title that still fits once the website adds its brand suffix. */
 export const titleIdeal = (profile: PublishProfile = TOP_TIER_PROFILE) => TITLE_SHOWN_MAX - profile.brandSuffix.en.length;
 export const TITLE_IDEAL = titleIdeal();
@@ -19,10 +21,13 @@ export function titleHasBrand(title: string, profile: PublishProfile = TOP_TIER_
   return profile.brand.test(title);
 }
 
-/** Length of the title as the website shows it in the <title> tag (with the brand suffix added unless it names the brand). */
+/** Length of the title as the website shows it in the <title> tag: the brand suffix is added unless the title names the
+ * brand or the suffix would take it past TITLE_SHOWN_MAX (the website then shows the title as written). */
 export function shownTitleLength(title: string, locale: string, profile: PublishProfile = TOP_TIER_PROFILE): number {
   const t = title.trim();
-  return titleHasBrand(t, profile) ? t.length : t.length + profile.brandSuffix[locale === "ar" ? "ar" : "en"].length;
+  if (titleHasBrand(t, profile)) return t.length;
+  const withSuffix = t.length + profile.brandSuffix[locale === "ar" ? "ar" : "en"].length;
+  return withSuffix > TITLE_SHOWN_MAX ? t.length : withSuffix;
 }
 export const DESC_MIN = 50, DESC_MAX = 170;
 export const H1_MIN = 10, H1_MAX = 90;

@@ -33,7 +33,7 @@ export const ISSUE_INFO: Record<string, { title: string; fix: string }> = {
   canonical_missing: { title: "No canonical tag", fix: "Add <link rel=\"canonical\"> pointing to the page's own URL." },
   canonical_other: { title: "Canonical points to another URL", fix: "Make sure this is intended; otherwise point the canonical to the page itself." },
   title_missing: { title: "Missing title", fix: "Add a unique title of 30–60 characters with the main service and Dubai." },
-  title_too_long: { title: "Title longer than 65 characters", fix: "Shorten it so Google does not cut it off; keep the keyword near the start." },
+  title_too_long: { title: "Title longer than 60 characters", fix: "Shorten it so Google does not cut it off; keep the keyword near the start." },
   title_too_short: { title: "Title shorter than 20 characters", fix: "Describe the service and location in the title." },
   meta_missing: { title: "Missing meta description", fix: "Add a 120–160 character description with a clear call to action." },
   meta_too_long: { title: "Meta description longer than 165 characters", fix: "Shorten it to about 155 characters." },
@@ -151,7 +151,7 @@ export function analyzePage(html: string, page: PageMeta, fetch: FetchInfo, site
   if (!canonical) add("canonical_missing", "warning");
   else if (!sameUrl(canonical, toPageRef(fetch.finalUrl, siteOrigin)?.url ?? fetch.finalUrl)) add("canonical_other", "warning", { canonical });
   if (!title) add("title_missing", "critical");
-  else if (title.length > 65) add("title_too_long", "info", { length: title.length });
+  else if (title.length > 60) add("title_too_long", "info", { length: title.length });
   else if (title.length < 20) add("title_too_short", "info", { length: title.length });
   if (!meta) add("meta_missing", "warning");
   else if (meta.length > 165) add("meta_too_long", "info", { length: meta.length });
